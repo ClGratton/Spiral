@@ -432,8 +432,10 @@ void EditorLayer::OnAttach()
             m_SceneDebugView = Engine::SceneDebugView::GeometricNormal;
         else if (debugView == "shadow-caster")
             m_SceneDebugView = Engine::SceneDebugView::ShadowCaster;
+        else if (debugView == "ambient-occlusion")
+            m_SceneDebugView = Engine::SceneDebugView::AmbientOcclusion;
         else
-            throw std::runtime_error("Invalid --scene-debug-view; expected material-id, geometric-normal or shadow-caster");
+            throw std::runtime_error("Invalid --scene-debug-view; expected material-id, geometric-normal, shadow-caster or ambient-occlusion");
         m_ShowSelectedBounds = false;
     }
     m_RendererCapabilitySmokeRequested = args.HasFlag("--renderer-capability-smoke");
@@ -3479,12 +3481,16 @@ void EditorLayer::DrawMainMenuBar()
                 Engine::SceneDebugView::Lit,
                 Engine::SceneDebugView::MaterialId,
                 Engine::SceneDebugView::GeometricNormal,
-                Engine::SceneDebugView::ShadowCaster
+                Engine::SceneDebugView::ShadowCaster,
+                Engine::SceneDebugView::AmbientOcclusion
             };
             for (Engine::SceneDebugView view : views)
             {
                 const bool selected = m_SceneDebugView == view;
-                if (ImGui::MenuItem(Engine::ToString(view), nullptr, selected))
+                // Without ambient occlusion its view would only show white.
+                const bool available = view != Engine::SceneDebugView::AmbientOcclusion
+                    || m_ProjectSceneRendering.AmbientOcclusion != Engine::SceneAmbientOcclusion::Off;
+                if (ImGui::MenuItem(Engine::ToString(view), nullptr, selected, available || selected))
                     m_SceneDebugView = view;
             }
             ImGui::EndMenu();
@@ -5701,13 +5707,16 @@ void EditorLayer::PublishSceneRenderingSettings()
 bool EditorLayer::ApplyProjectSceneRenderingSettings(
     const Engine::SceneRenderingSettings& settings, EditorHistory::EditProperty property)
 {
-    return DiscreteEdit(EditorHistory::MakeEditLabel(property, "Project"), [this, &settings]()
-    {
-        if (settings == m_ProjectSceneRendering || !Engine::Renderer::SetSceneRenderingSettings(settings))
-            return false;
-        m_ProjectSceneRendering = settings;
-        return true;
-    });
+    return DiscreteEdit(EditorHistory::MakeEditLabel(property, "Project"),
+        [this, &settings]() { return ChangeProjectSceneRenderingSettings(settings); });
+}
+
+bool EditorLayer::ChangeProjectSceneRenderingSettings(const Engine::SceneRenderingSettings& settings)
+{
+    if (settings == m_ProjectSceneRendering || !Engine::Renderer::SetSceneRenderingSettings(settings))
+        return false;
+    m_ProjectSceneRendering = settings;
+    return true;
 }
 
 void EditorLayer::DrawSceneRenderingSettings()
@@ -5789,6 +5798,35 @@ void EditorLayer::DrawSceneRenderingSettings()
     drawChoice("Shadow edges", shadowFilters, m_ProjectSceneRendering.ShadowFilterTexels,
         EditProperty::RenderingShadowFilter,
         [](Engine::SceneRenderingSettings& settings, Engine::u32 value) { settings.ShadowFilterTexels = value; }, always);
+    ImGui::EndDisabled();
+
+    using Engine::SceneAmbientOcclusion;
+    static constexpr Choice occlusionLevels[] {
+        { "Off", static_cast<Engine::u32>(SceneAmbientOcclusion::Off) },
+        { "Low", static_cast<Engine::u32>(SceneAmbientOcclusion::Low) },
+        { "Medium", static_cast<Engine::u32>(SceneAmbientOcclusion::Medium) },
+        { "High", static_cast<Engine::u32>(SceneAmbientOcclusion::High) } };
+    drawChoice("Ambient occlusion", occlusionLevels, static_cast<Engine::u32>(m_ProjectSceneRendering.AmbientOcclusion),
+        EditProperty::RenderingAmbientOcclusion,
+        [](Engine::SceneRenderingSettings& settings, Engine::u32 value)
+        { settings.AmbientOcclusion = static_cast<SceneAmbientOcclusion>(value); }, always);
+    if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("Darkens corners and contact areas. Affects sky light only, not lamps or the sun.");
+    const auto drawAmount = [this](const char* label, double Engine::SceneRenderingSettings::* value,
+        double minimum, double maximum, const char* format, EditProperty property)
+    {
+        Engine::SceneRenderingSettings edited = m_ProjectSceneRendering;
+        const bool changed = ImGui::SliderScalar(label, ImGuiDataType_Double, &(edited.*value),
+            &minimum, &maximum, format, ImGuiSliderFlags_AlwaysClamp);
+        TrackedEdit(0, property, changed,
+            [property]() { return EditorHistory::MakeEditLabel(property, "Project"); },
+            [this, &edited]() { return ChangeProjectSceneRenderingSettings(edited); });
+    };
+    ImGui::BeginDisabled(m_ProjectSceneRendering.AmbientOcclusion == SceneAmbientOcclusion::Off);
+    drawAmount("Occlusion radius", &Engine::SceneRenderingSettings::AmbientOcclusionRadius, 0.05, 10.0, "%.2f m",
+        EditProperty::RenderingAmbientOcclusionRadius);
+    drawAmount("Occlusion strength", &Engine::SceneRenderingSettings::AmbientOcclusionStrength, 0.0, 4.0, "%.2f",
+        EditProperty::RenderingAmbientOcclusionStrength);
     ImGui::EndDisabled();
 
     const Engine::SceneRenderingStatus& status = Engine::Renderer::GetSceneRenderingStatus();
@@ -6395,10 +6433,11 @@ void EditorLayer::RunSceneRenderingSettingsSmoke()
     static const bool requested = Engine::Application::Get().GetSpecification()
         .CommandLineArgs.HasFlag("--scene-rendering-settings-smoke");
     static const Engine::SceneRenderingSettings initial = m_ProjectSceneRendering;
+    using Engine::SceneAmbientOcclusion;
     static const Engine::SceneRenderingSettings edits[] {
-        { 2, SceneEdgeCleanup::Fxaa, true, 2048, 5 },
+        { 2, SceneEdgeCleanup::Fxaa, true, 2048, 5, SceneAmbientOcclusion::High, 0.5, 1.5 },
         { 1, SceneEdgeCleanup::None, false, 512, 1 },
-        { 1, SceneEdgeCleanup::Cmaa2, true, 4096, 3 },
+        { 1, SceneEdgeCleanup::Cmaa2, true, 4096, 3, SceneAmbientOcclusion::Low, 2.0, 0.5 },
         { 8, SceneEdgeCleanup::None, true, 1024, 3 } };
     constexpr Engine::u32 editCount = static_cast<Engine::u32>(std::size(edits));
     if (!requested || m_SceneRenderingSmokeStep > 2 * editCount + 1 || m_FrameCounter < 2
@@ -7345,7 +7384,7 @@ bool EditorLayer::CreateNewProject(std::string name, const std::filesystem::path
     m_AssetRegistryPath = (projectRoot / "Assets" / "assets.spiralassets").string();
     m_ProjectFramePacingPolicy = {};
     m_ProjectColorPipelineSettings = Engine::NewProjectColorPipelineSettings();
-    m_ProjectSceneRendering = {};
+    m_ProjectSceneRendering = Engine::NewProjectSceneRenderingSettings();
     PublishSceneRenderingSettings();
     m_AssetRegistry = {};
     m_MaterialLibrary = {};

@@ -41,6 +41,45 @@ StructuredBuffer<uint4> SceneLightPayload : register(t0, space3);
 #if GE_SCENE_SHADOW_MAP
 Texture2D<float> SceneShadowDepth : register(t0, space2);
 SamplerState SceneShadowSampler : register(s0, space2);
+// Red is the visible share of the surroundings, green the view depth it was found at.
+Texture2D<float2> SceneAmbientOcclusionMap : register(t1, space2);
+
+// The map holds one surface per pixel, but with multisampling several can share a pixel. A surface
+// takes the value found at its own depth, from a neighbor if need be, so that no edge gets the
+// darkness of what is behind it. `slope` is the screen derivative of 1 / viewZ.
+float SceneAmbientVisibility(float2 position, float viewZ, float2 slope)
+{
+    uint width, height;
+    SceneAmbientOcclusionMap.GetDimensions(width, height);
+    const int2 pixel = int2(position);
+    const int2 last = int2(width, height) - 1;
+    const float2 centre = SceneAmbientOcclusionMap.Load(int3(clamp(pixel, 0, last), 0));
+    if (abs(centre.y / viewZ - 1.0f) <= min(0.002f + 0.5f * (abs(slope.x) + abs(slope.y)) * viewZ, 0.05f))
+        return centre.x;
+    float sum = 0.0f;
+    float count = 0.0f;
+    float nearest = 1.0f;
+    float nearestError = 0.1f;
+    [loop] for (int y = -1; y <= 1; ++y)
+    {
+        [loop] for (int x = -1; x <= 1; ++x)
+        {
+            const float2 found = SceneAmbientOcclusionMap.Load(int3(clamp(pixel + int2(x, y), 0, last), 0));
+            const float error = abs(found.y * (1.0f / viewZ + dot(slope, float2(x, y))) - 1.0f);
+            if (error < 0.01f)
+            {
+                sum += found.x;
+                count += 1.0f;
+            }
+            else if (error < nearestError)
+            {
+                nearestError = error;
+                nearest = found.x;
+            }
+        }
+    }
+    return count > 0.0f ? sum / count : nearest;
+}
 #endif
 
 float4 StoreSceneLinearHdr(float3 sceneLinear, float alpha, float preExposure)
@@ -602,7 +641,7 @@ float4 PSMain(VSOutput input, bool frontFacing : SV_IsFrontFace) : SV_Target0
         return float4(4.0f, 0.0f, 4.0f, 1.0f);
     preExposure = lightHeader.PreExposure;
 #endif
-    if (MaterialState.z > 3u)
+    if (MaterialState.z > 4u)
         return float4(4.0f, 0.0f, 4.0f, 1.0f);
 #if GE_SCENE_SHADOW_MAP
     if (!ValidateSceneShadowState())
@@ -665,6 +704,19 @@ float4 PSMain(VSOutput input, bool frontFacing : SV_IsFrontFace) : SV_Target0
             return float4(4.0f, 0.0f, 4.0f, 1.0f);
         return StoreSceneDebugColor(casterColor, preExposure);
     }
+    // Of the surroundings only: direct light has shadows of its own. Transparent surfaces are not
+    // in the map.
+    float screenVisibility = 1.0f;
+#if GE_SCENE_SHADOW_MAP
+    if (TextureIndices1.w == 1u && TextureState.z != 2u)
+    {
+        const float inverseDepth = 1.0f / input.ViewPosition.z;
+        screenVisibility = SceneAmbientVisibility(input.Position.xy, input.ViewPosition.z,
+            float2(ddx(inverseDepth), ddy(inverseDepth)));
+    }
+#endif
+    if (MaterialState.z == 4u)
+        return StoreSceneDebugColor(screenVisibility.xxx, preExposure);
     const float3 emissive = max(EmissiveAndStrength.rgb, 0.0f)
         * max(EmissiveAndStrength.a, 0.0f) * emissiveSample;
     if (TextureState.w == 1u)
@@ -745,12 +797,22 @@ float4 PSMain(VSOutput input, bool frontFacing : SV_IsFrontFace) : SV_Target0
         SkyIrradianceUpper.rgb, skyWeight) * SkyIrradianceUpper.w;
     const float ambientOcclusion = lerp(1.0f, saturate(ormSample.r),
         saturate(SurfaceFactors.w));
+    // The material's map and the screen describe the same crevices, so the darker one counts once.
+    float diffuseVisibility = ambientOcclusion;
+    float specularVisibility = ambientOcclusion;
+    if (TextureIndices1.w == 1u)
+    {
+        diffuseVisibility = min(ambientOcclusion, screenVisibility);
+        // Lagarde and de Rousiers 2014: a mirror is occluded only where its reflection is.
+        specularVisibility = min(ambientOcclusion, saturate(pow(saturate(dot(N, V)) + screenVisibility,
+            exp2(-16.0f * perceptualRoughness * perceptualRoughness - 1.0f)) - 1.0f + screenVisibility));
+    }
     float3 specularAlbedo = 0.0f.xxx;
     const float3 skySpecular = EvaluateInterimSkyReflection(
         lerp(0.04f.xxx, surfaceBaseColor, metallic), perceptualRoughness, N, V, specularAlbedo)
-        * SkyIrradianceUpper.w * ambientOcclusion;
+        * SkyIrradianceUpper.w * specularVisibility;
     const float3 skyDiffuse = surfaceBaseColor * (1.0f - metallic) * (1.0f - specularAlbedo)
-        * skyIrradiance * ambientOcclusion / 3.14159265359f;
+        * skyIrradiance * diffuseVisibility / 3.14159265359f;
     const float3 shaded = direct + skyDiffuse + skySpecular + emissive;
 #else
     // Shader-tool probes without the Scene payload retain deterministic

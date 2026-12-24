@@ -135,6 +135,7 @@ $RequiredMarkers = @(
     "SceneMaterialTextureShaderReadbackV1 backend=D3D12 roles=exact-pass colorSpace=sRGB-linear-pass samplers=declared-pass mip1=pass missing=semantic-defaults-pass invalid=error-resource-pass retention=exact-token-pass result=pass"
     "SceneNormalMapReadbackV1 backend=D3D12 cases=13 oracle=positions-and-uvs result=pass",
     "SceneReliefReadbackV1 backend=D3D12 cases=6 reference=modelled-dome result=pass",
+    "SceneAmbientOcclusionReadbackV1 backend=D3D12 scenes=5 reference=cpu-ray-traced result=pass",
     "SceneExposureReadbackV1 backend=D3D12 samples=4,1 flats=7"
     "exposureMode=Automatic"
     "SceneMaterialSlotReadbackV1 backend=D3D12 mesh=one materials=opaque,cut-out,two-sided-mapped result=pass"
@@ -144,7 +145,7 @@ $RequiredMarkers = @(
     "receiverExclusions=deferred graphLabel=Scene-Primary-Directional-Shadow-Map result=pass"
     "SceneSkyAtmosphereV1 backend=D3D12 model=Hillaire2020"
     "skyDome=procedural-fullscreen diffuseIrradiance=first-order-zonal graphLabel=Scene-Sky-Atmosphere result=pass"
-    "SceneViewportRenderGraphV1 backend=D3D12 passes=10 labels=light-payload-copy,primary-directional-shadow-map,clear,sky-atmosphere,raster,exposure-metering,tone-map,spatial-antialiasing,debug-overlay,output-handoff execution=pass reference=direct comparator=exact-byte-pass"
+    "SceneViewportRenderGraphV1 backend=D3D12 passes=13 labels=light-payload-copy,primary-directional-shadow-map,ambient-occlusion-geometry,ambient-occlusion,ambient-occlusion-denoise,clear,sky-atmosphere,raster,exposure-metering,tone-map,spatial-antialiasing,debug-overlay,output-handoff execution=pass reference=direct comparator=exact-byte-pass"
     "SceneColorPipelineV2 backend=D3D12 sceneLinear=pre-exposed-finite-RGBA16F exposurePlacement=before-storage toneMapExposure=none finiteClamp=65504 manualExposureEV100=13"
     "ColorPipelineSettingsSmokeV1 default=pass bounds=pass nonfinite=pass v3Migration=pass v4GradingMigration=pass v5SaveReopen=pass historyUndoRedo=pass restoreFailureAtomic=pass rendererPublication=pass"
     "v6Calibration=pass"
@@ -177,23 +178,23 @@ $InputLatencyMatch = [regex]::Match($JoinedLog, 'FrameLifecycleTelemetryV1 backe
 if (!$InputLatencyMatch.Success -or [uint64]$InputLatencyMatch.Groups[2].Value -ne [uint64]$InputLatencyMatch.Groups[1].Value -or [double]$InputLatencyMatch.Groups[3].Value -lt 0.0 -or [double]$InputLatencyMatch.Groups[4].Value -lt [double]$InputLatencyMatch.Groups[3].Value -or [double]$InputLatencyMatch.Groups[5].Value -lt [double]$InputLatencyMatch.Groups[4].Value) {
     throw "D3D12 render smoke did not publish ordered exact-frame input-to-simulation/submit/Present intervals."
 }
-if ($JoinedLog -notmatch 'RenderGraphRecordingV1 backend=D3D12 mode=worker workerPasses=2 overlap=(yes|no) submitted=10 result=pass') {
+if ($JoinedLog -notmatch 'RenderGraphRecordingV1 backend=D3D12 mode=worker workerPasses=2 overlap=(yes|no) submitted=13 result=pass') {
     throw "D3D12 render smoke did not prove the parallel RenderGraph recording marker."
 }
-$RetirementMatches = [regex]::Matches($JoinedLog, 'ProductionRenderGraphRetirementV1 backend=D3D12 frame=\d+ passes=10 cpuWaitBetween=no pending=\d+ result=pass')
+$RetirementMatches = [regex]::Matches($JoinedLog, 'ProductionRenderGraphRetirementV1 backend=D3D12 frame=\d+ passes=13 cpuWaitBetween=no pending=\d+ result=pass')
 if ($RetirementMatches.Count -lt 2) {
     throw "D3D12 render smoke did not prove asynchronous RenderGraph retirement across consecutive frames."
 }
-$TimestampScopeMatches = [regex]::Matches($JoinedLog, 'RenderGraphTimestampScopesV1 backend=D3D12 frame=\d+ scopes=10 raw=ready cpuWaitBetween=no result=pass')
+$TimestampScopeMatches = [regex]::Matches($JoinedLog, 'RenderGraphTimestampScopesV1 backend=D3D12 frame=\d+ scopes=13 raw=ready cpuWaitBetween=no result=pass')
 if ($TimestampScopeMatches.Count -lt 2) {
     throw "D3D12 render smoke did not prove completion-gated raw timestamp scopes across consecutive frames."
 }
-$GpuTimingMatches = [regex]::Matches($JoinedLog, 'RendererGpuTimingV1 backend=NVRHI D3D12 frame=\d+ passes=10 wholeMs=[0-9]+(?:\.[0-9]+)? status=Ready capability=GpuTimestamps result=pass')
+$GpuTimingMatches = [regex]::Matches($JoinedLog, 'RendererGpuTimingV1 backend=NVRHI D3D12 frame=\d+ passes=13 wholeMs=[0-9]+(?:\.[0-9]+)? status=Ready capability=GpuTimestamps result=pass')
 if ($GpuTimingMatches.Count -lt 2) {
     throw "D3D12 render smoke did not publish exact-frame GPU durations and promote the exercised capability path."
 }
 $InlineRecordingJoinedLog = $InlineRecordingLog -join "`n"
-if (($InlineRecordingJoinedLog -notmatch 'SceneRasterPreparationV1 mode=single-thread task=Frame.PrepareSceneRaster worker=caller') -or ($InlineRecordingJoinedLog -notmatch 'RenderGraphRecordingV1 backend=D3D12 mode=inline workerPasses=2 overlap=no submitted=9 result=pass') -or ($InlineRecordingJoinedLog -notmatch 'SceneViewportRenderGraphV1 backend=D3D12 passes=9 labels=light-payload-copy,primary-directional-shadow-map,clear,sky-atmosphere,raster,exposure-metering,tone-map,spatial-antialiasing,output-handoff execution=pass reference=direct comparator=exact-byte-pass') -or ($InlineRecordingJoinedLog -notmatch 'ProductionRenderGraphRetirementV1 backend=D3D12 frame=\d+ passes=9 cpuWaitBetween=no pending=\d+ result=pass')) {
+if (($InlineRecordingJoinedLog -notmatch 'SceneRasterPreparationV1 mode=single-thread task=Frame.PrepareSceneRaster worker=caller') -or ($InlineRecordingJoinedLog -notmatch 'RenderGraphRecordingV1 backend=D3D12 mode=inline workerPasses=2 overlap=no submitted=12 result=pass') -or ($InlineRecordingJoinedLog -notmatch 'SceneViewportRenderGraphV1 backend=D3D12 passes=12 labels=light-payload-copy,primary-directional-shadow-map,ambient-occlusion-geometry,ambient-occlusion,ambient-occlusion-denoise,clear,sky-atmosphere,raster,exposure-metering,tone-map,spatial-antialiasing,output-handoff execution=pass reference=direct comparator=exact-byte-pass') -or ($InlineRecordingJoinedLog -notmatch 'ProductionRenderGraphRetirementV1 backend=D3D12 frame=\d+ passes=12 cpuWaitBetween=no pending=\d+ result=pass')) {
     throw "D3D12 inline recording smoke did not preserve the deterministic recording and exact-byte viewport markers."
 }
 if ($JoinedLog -notmatch 'RHICompletionSmokeV1 backend=D3D12, tokenValidation=pass, query=nonblocking-(incomplete|complete), wait=pass, reuse=pass, result=pass') {
@@ -412,6 +413,11 @@ Assert-SceneAntialiasing $Editor "d3d12" (Join-Path $Root "output/captures/edito
 $PanelSmoke = Invoke-BoundedProcess -FilePath $Editor -Arguments @("--headless", "--editor-panel-ui-smoke") `
     -Label "panel and environment UI smoke" -TimeoutSeconds $ChildTimeoutSeconds
 if ($PanelSmoke.TimedOut -or $PanelSmoke.ExitCode -ne 0) { throw "The panel and environment UI smoke failed." }
+. (Join-Path $PSScriptRoot "TestSupport/SceneAmbientOcclusion.ps1")
+Assert-SceneAmbientOcclusion $Editor "d3d12" (Join-Path $Root "output/captures/editor-viewport.bmp") $ChildTimeoutSeconds {
+    param($FilePath, $Arguments, $Label, $Timeout)
+    Invoke-BoundedProcess -FilePath $FilePath -Arguments $Arguments -Label $Label -TimeoutSeconds $Timeout
+}
 . (Join-Path $PSScriptRoot "TestSupport/SceneEnvironment.ps1")
 Assert-SceneEnvironment $Editor "d3d12" (Join-Path $Root "output/captures/editor-viewport.bmp") $ChildTimeoutSeconds {
     param($FilePath, $Arguments, $Label, $Timeout)

@@ -155,6 +155,9 @@ namespace Engine
         output << "SceneShadows " << (manifest.SceneRendering.Shadows ? "on" : "off") << '\n';
         output << "SceneShadowResolution " << manifest.SceneRendering.ShadowResolution << '\n';
         output << "SceneShadowFilterTexels " << manifest.SceneRendering.ShadowFilterTexels << '\n';
+        output << "SceneAmbientOcclusion " << ToString(manifest.SceneRendering.AmbientOcclusion) << '\n';
+        output << "SceneAmbientOcclusionRadius " << manifest.SceneRendering.AmbientOcclusionRadius << '\n';
+        output << "SceneAmbientOcclusionStrength " << manifest.SceneRendering.AmbientOcclusionStrength << '\n';
         if (!output || output.str().size() > kMaximumProjectManifestBytes)
         {
             outError = "the serialized project manifest is invalid or oversized";
@@ -239,6 +242,10 @@ namespace Engine
         bool readSceneShadows = version < 8;
         bool readSceneShadowResolution = version < 8;
         bool readSceneShadowFilterTexels = version < 8;
+        // Before format 10 there was no ambient occlusion, so such a project keeps it off.
+        bool readAmbientOcclusion = version < 10;
+        bool readAmbientOcclusionRadius = version < 10;
+        bool readAmbientOcclusionStrength = version < 10;
         // Streams accept "-1" for an unsigned value, so parse the word instead.
         const auto readCount = [&input](u32& value)
         {
@@ -389,6 +396,25 @@ namespace Engine
                     return fail("the SceneShadowFilterTexels is not a whole number");
                 readSceneShadowFilterTexels = true;
             }
+            else if (version >= 10 && key == "SceneAmbientOcclusion")
+            {
+                std::string quality;
+                if (!(input >> quality) || !ParseSceneAmbientOcclusion(quality, manifest.SceneRendering.AmbientOcclusion))
+                    return fail("the SceneAmbientOcclusion is unknown");
+                readAmbientOcclusion = true;
+            }
+            else if (version >= 10 && key == "SceneAmbientOcclusionRadius")
+            {
+                if (!(input >> manifest.SceneRendering.AmbientOcclusionRadius))
+                    return fail("the SceneAmbientOcclusionRadius is not a finite number");
+                readAmbientOcclusionRadius = true;
+            }
+            else if (version >= 10 && key == "SceneAmbientOcclusionStrength")
+            {
+                if (!(input >> manifest.SceneRendering.AmbientOcclusionStrength))
+                    return fail("the SceneAmbientOcclusionStrength is not a finite number");
+                readAmbientOcclusionStrength = true;
+            }
             else if (const auto value = std::find_if(std::begin(automaticExposure), std::end(automaticExposure),
                          [&key](const auto& entry) { return entry.first == key; });
                 version >= 9 && value != std::end(automaticExposure))
@@ -409,6 +435,7 @@ namespace Engine
             && readExposureMode && readCameraAperture && readCameraShutter && readCameraISO
             && readSceneSampleCount && readSceneEdgeCleanup && readSceneShadows
             && readSceneShadowResolution && readSceneShadowFilterTexels
+            && readAmbientOcclusion && readAmbientOcclusionRadius && readAmbientOcclusionStrength
             && automaticExposureRead == std::size(automaticExposure)
             && readProjectRevision && !manifest.ScenePath.empty() && !manifest.AssetRegistryPath.empty();
         if (!complete)

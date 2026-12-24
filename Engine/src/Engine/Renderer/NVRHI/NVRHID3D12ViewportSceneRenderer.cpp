@@ -11,6 +11,7 @@
 #include "Engine/Renderer/SceneDebugOverlayPass.h"
 #include "Engine/Renderer/SceneShadowMap.h"
 #include "Engine/Renderer/SceneSurfaceConstants.h"
+#include "Engine/Renderer/SceneAmbientOcclusionPass.h"
 #include "Engine/Renderer/SceneExposurePass.h"
 #include "Engine/Renderer/SceneLightPayload.h"
 #include "Engine/Renderer/SceneRenderingSettings.h"
@@ -92,6 +93,13 @@ namespace Engine
     {
         static_assert(SceneLightPayloadPublication::Capacity
             == SubmittedRenderGraphFrameOwner::Capacity);
+        // The surface shader declares both textures. Without ambient occlusion it never reads the
+        // second one, so the shadow map stands in for it.
+        std::array<RHI::Texture*, 2> ReceiverTextures(RHI::Texture& shadowDepth) const
+        {
+            return { &shadowDepth, m_AmbientOcclusion.IsInitialized() ? &m_AmbientOcclusion.GetVisibility() : &shadowDepth };
+        }
+
         bool RecordBootstrapReference(
             RHI::Texture& hdrTexture,
             RHI::Texture& colorTexture,
@@ -169,7 +177,7 @@ namespace Engine
                     if (!m_TextureRuntime || !m_TextureRuntime->GetBindingTable()
                         || !lightPayload || !lightPayload->Gpu
                         || !commands->BindGraphicsSampledTextureTable(*m_TextureRuntime->GetBindingTable())
-                        || !commands->BindGraphicsSampledTexture(shadowDepth)
+                        || !commands->BindGraphicsSampledTextures(ReceiverTextures(shadowDepth))
                         || !commands->BindGraphicsReadOnlyStructuredBuffer(*lightPayload->Gpu))
                         return false;
                     commands->SetGraphicsConstantBuffer(1, *skyConstants.Buffer);
@@ -305,11 +313,21 @@ namespace Engine
             }
             if (!m_EdgeCleanup.IsInitialized())
                 m_Settings.Cleanup = SceneEdgeCleanup::None;
+            if (next.AmbientOcclusion == SceneAmbientOcclusion::Off)
+                m_AmbientOcclusion.Shutdown();
+            else if (!m_AmbientOcclusion.IsInitialized()
+                && !m_AmbientOcclusion.Initialize(*m_RHIDevice, m_TextureTableCapacity))
+                Log::Error("D3D12 Scene viewport runs without ambient occlusion because it could not start");
+            if (!m_AmbientOcclusion.IsInitialized())
+                m_Settings.AmbientOcclusion = SceneAmbientOcclusion::Off;
             m_AppliedRequest = next;
             Log::Info("SceneRenderingSettingsV1 backend=D3D12 samples=", m_Settings.SampleCount,
                 " cleanup=", ToString(m_Settings.Cleanup), " shadows=", m_Settings.Shadows ? "on" : "off",
                 " shadowResolution=", m_Settings.ShadowResolution,
-                " shadowFilter=", m_Settings.ShadowFilterTexels);
+                " shadowFilter=", m_Settings.ShadowFilterTexels,
+                " ambientOcclusion=", ToString(m_Settings.AmbientOcclusion),
+                " ambientOcclusionRadius=", m_Settings.AmbientOcclusionRadius,
+                " ambientOcclusionStrength=", m_Settings.AmbientOcclusionStrength);
             return true;
         }
 
@@ -330,6 +348,7 @@ namespace Engine
             m_Exposure.ReleaseAfterDeviceIdle();
             m_DebugOverlay.Shutdown();
             m_EdgeCleanup.Shutdown();
+            m_AmbientOcclusion.Shutdown();
             m_HdrColor.reset();
             m_ShadowDepth.reset();
             m_ShadowPipeline.reset();
@@ -349,7 +368,8 @@ namespace Engine
             const bool cleanupReady = !m_EdgeCleanup.IsInitialized() || (m_EdgeCleanup.GetInput()
                 && m_EdgeCleanup.GetInput()->GetDescription().Extent.Width == width
                 && m_EdgeCleanup.GetInput()->GetDescription().Extent.Height == height);
-            if (cleanupReady && m_HdrColor && m_HdrWidth == width && m_HdrHeight == height)
+            const bool occlusionReady = !m_AmbientOcclusion.IsInitialized() || m_AmbientOcclusion.HasSize(width, height);
+            if (cleanupReady && occlusionReady && m_HdrColor && m_HdrWidth == width && m_HdrHeight == height)
                 return true;
             if (m_SubmittedGraphFrames.GetPendingCount() != 0)
             {
@@ -357,6 +377,8 @@ namespace Engine
                 return false;
             }
             if (!cleanupReady && !m_EdgeCleanup.Resize(width, height))
+                return false;
+            if (!occlusionReady && !m_AmbientOcclusion.Resize(width, height))
                 return false;
             m_HdrColor.reset();
             RHI::TextureDescription description;
@@ -695,6 +717,7 @@ namespace Engine
                             Log::Error("D3D12 Scene viewport rejected debug visualization constants");
                             return false;
                         }
+                        cpuConstants[index].TextureIndices1[3] = m_AmbientOcclusion.IsInitialized() ? 1u : 0u;
                         std::memcpy((*constantBuffers)[index].Mapped, &cpuConstants[index],
                             sizeof(cpuConstants[index]));
                     }
@@ -833,6 +856,27 @@ namespace Engine
                 }
                 return true;
             });
+            Ref<RHI::Buffer> occlusionConstants;
+            RenderGraph::ResourceHandle visibility;
+            const bool ambientOcclusion = m_AmbientOcclusion.IsInitialized() && activePipeline
+                && constantBuffers && rasterFrame.HasValidView && !rasterFrame.Instances.empty();
+            if (ambientOcclusion)
+            {
+                occlusionConstants = m_AmbientOcclusion.AcquireConstants(
+                    m_Settings, rasterFrame.ProjectionScaleX, rasterFrame.ProjectionScaleY);
+                if (!occlusionConstants || !textureTable || !m_AmbientOcclusion.AddToGraph(*graph, *textureTable, occlusionConstants,
+                    [constantBuffers, draws](RHI::CommandList& commands)
+                    {
+                        for (const SceneMeshDraw& draw : draws)
+                        {
+                            commands.SetVertexBuffer(0, *draw.Bundle->VertexBuffer);
+                            commands.SetIndexBuffer(*draw.Bundle->IndexBuffer, RHI::IndexFormat::Uint32);
+                            commands.SetGraphicsConstantBuffer(0, *(*constantBuffers)[draw.ConstantIndex].Buffer);
+                            commands.DrawIndexed(draw.Primitive.IndexCount, 1, draw.Primitive.FirstIndex, draw.Primitive.BaseVertex, 0);
+                        }
+                    }, visibility))
+                    return false;
+            }
             const RenderGraph::PassHandle clearPass = graph->AddPass("Scene Viewport Graph Clear", RHI::QueueType::Graphics);
             graph->AddWrite(clearPass, hdrColor, RHI::ResourceState::RenderTarget);
             graph->AddWrite(clearPass, depth, RHI::ResourceState::DepthWrite);
@@ -863,7 +907,9 @@ namespace Engine
                     RHI::ShaderStage::Pixel);
             graph->AddRead(rasterPass, shadowDepth, RHI::ResourceState::ShaderResource,
                 RHI::ShaderStage::Pixel);
-            graph->SetPassCallback(rasterPass, [activePipeline, textureTable, lightPayload,
+            if (ambientOcclusion)
+                graph->AddRead(rasterPass, visibility, RHI::ResourceState::ShaderResource, RHI::ShaderStage::Pixel);
+            graph->SetPassCallback(rasterPass, [this, activePipeline, textureTable, lightPayload,
                 hdrColor, depth, shadowDepth, lightGpu, width, height,
                 &rasterFrame, constantBuffers, skyConstants, draws](RenderGraph::ExecutionContext& context)
             {
@@ -878,7 +924,7 @@ namespace Engine
                 commands.SetGraphicsPipeline(*activePipeline);
                 if (!textureTable || !graphLightPayload || !graphShadow
                     || !commands.BindGraphicsSampledTextureTable(*textureTable)
-                    || !commands.BindGraphicsSampledTexture(*graphShadow)
+                    || !commands.BindGraphicsSampledTextures(ReceiverTextures(*graphShadow))
                     || !commands.BindGraphicsReadOnlyStructuredBuffer(*graphLightPayload)) return false;
                 commands.SetGraphicsConstantBuffer(1, *skyConstants->Buffer);
                 commands.SetViewport({ 0.0f, 0.0f, static_cast<float>(width), static_cast<float>(height), 0.0f, 1.0f });
@@ -981,6 +1027,7 @@ namespace Engine
                 && graph->BindTexture(color, colorTexture)
                 && graph->BindTexture(depth, depthTexture)
                 && graph->BindTexture(shadowDepth, *m_ShadowDepth)
+                && (!ambientOcclusion || m_AmbientOcclusion.BindToGraph(*graph))
                 && (!edgeCleanup || graph->BindTexture(toneMapOutput, *edgeCleanup->GetInput()))
                 && (!lightPayload || (graph->BindBuffer(lightStaging, *lightPayload->Staging)
                     && graph->BindBuffer(lightGpu, *lightPayload->Gpu)));
@@ -1022,6 +1069,8 @@ namespace Engine
                     payloads.emplace_back(constantBufferSet);
                 payloads.emplace_back(skyConstants);
                 payloads.emplace_back(toneMapConstants);
+                if (occlusionConstants)
+                    payloads.emplace_back(occlusionConstants);
                 if (debugOverlayConstants)
                     payloads.emplace_back(debugOverlayConstants);
                 if (lightPayload)
@@ -1100,6 +1149,9 @@ namespace Engine
                     "Scene Viewport Graph Raster",
                     "Scene Viewport Graph Tone Map"
                 };
+                if (ambientOcclusion)
+                    expectedPassNames.insert(expectedPassNames.begin() + 2, { "Scene Ambient Occlusion Geometry",
+                        "Scene Ambient Occlusion", "Scene Ambient Occlusion Denoise" });
                 if (exposureMetered)
                     expectedPassNames.insert(expectedPassNames.end() - 1,
                         "Scene Viewport Graph Exposure Metering");
@@ -1165,7 +1217,9 @@ namespace Engine
                     && graphReadback.Data == referenceReadback.Data;
                 Log::Info("SceneViewportRenderGraphV1 backend=D3D12 passes=",
                     compiled.Passes.size(),
-                    " labels=light-payload-copy,primary-directional-shadow-map,clear,sky-atmosphere,raster,",
+                    " labels=light-payload-copy,primary-directional-shadow-map,",
+                    ambientOcclusion ? "ambient-occlusion-geometry,ambient-occlusion,ambient-occlusion-denoise," : "",
+                    "clear,sky-atmosphere,raster,",
                     exposureMetered ? "exposure-metering," : "", "tone-map,",
                     edgeCleanup ? "spatial-antialiasing," : "",
                     debugOverlayConstants ? "debug-overlay," : "",
@@ -1244,6 +1298,7 @@ namespace Engine
             {
                 request.ExpectedLayout.push_back({ "SceneShadowSampler", 's', 0, 2, RHI::ShaderStage::Pixel, "SamplerState", "sampler", 1, 0, 0, 0 });
                 request.ExpectedLayout.push_back({ "SceneShadowDepth", 't', 0, 2, RHI::ShaderStage::Pixel, "Texture2D", "float32", 1, 0, 1, 1 });
+                request.ExpectedLayout.push_back({ "SceneAmbientOcclusionMap", 't', 1, 2, RHI::ShaderStage::Pixel, "Texture2D", "float32x2", 1, 0, 1, 2 });
             }
             if (lightPayload) request.ExpectedLayout.push_back({ "SceneLightPayload", 't', 0, 3, RHI::ShaderStage::Pixel, "StructuredBuffer", "uint32x4", 1, 0, 1, 4 });
             if (lightPayload) request.ExpectedLayout.insert(request.ExpectedLayout.begin() + 1, MakeSkyConstantsLayout(1, RHI::ShaderStage::Pixel));
@@ -1482,6 +1537,7 @@ namespace Engine
                 m_TextureTableCapacity };
             pipelineDesc.FixedSampledTexture = RHI::FixedSampledTextureBinding {};
             pipelineDesc.FixedSampledTexture->PointSampling = true;
+            pipelineDesc.FixedSampledTexture->TextureCount = 2;
             pipelineDesc.FixedReadOnlyStructuredBuffer = RHI::FixedReadOnlyStructuredBufferBinding {};
             pipelineDesc.Topology = RHI::PrimitiveTopology::TriangleList;
             pipelineDesc.RasterCullMode = RHI::CullMode::None;
@@ -1632,6 +1688,7 @@ namespace Engine
         SceneRenderingSettings m_Settings;
         std::optional<SceneRenderingSettings> m_AppliedRequest;
         SpatialAntialiasingPass m_EdgeCleanup;
+        SceneAmbientOcclusionPass m_AmbientOcclusion;
         Scope<RHI::Texture> m_HdrColor;
         Scope<RHI::Texture> m_ShadowDepth;
         u32 m_HdrWidth = 0;

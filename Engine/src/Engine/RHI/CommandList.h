@@ -9,6 +9,7 @@
 #include "Engine/RHI/Texture.h"
 #include "Engine/RHI/TextureWrite.h"
 
+#include <span>
 #include <string_view>
 
 namespace Engine::RHI
@@ -189,12 +190,17 @@ namespace Engine::RHI
             (void)table;
             return false;
         }
-        // Binds the one renderer-internal SRV declared by the active graphics
-        // pipeline. The texture must already be in ShaderResource state.
-        virtual bool BindGraphicsSampledTexture(Texture& texture)
+        // Binds every renderer-internal SRV declared by the active graphics
+        // pipeline. The textures must already be in ShaderResource state.
+        virtual bool BindGraphicsSampledTextures(std::span<Texture* const> textures)
         {
-            (void)texture;
+            (void)textures;
             return false;
+        }
+        bool BindGraphicsSampledTexture(Texture& texture)
+        {
+            Texture* const textures[] { &texture };
+            return BindGraphicsSampledTextures(textures);
         }
         // Binds the one optional pixel-stage StructuredBuffer<uint4> declared
         // at t0,space3 by the active pipeline. This fixed call intentionally

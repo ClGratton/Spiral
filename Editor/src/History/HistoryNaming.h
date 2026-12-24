@@ -90,6 +90,9 @@ namespace EditorHistory
         RenderingShadows,
         RenderingShadowResolution,
         RenderingShadowFilter,
+        RenderingAmbientOcclusion,
+        RenderingAmbientOcclusionRadius,
+        RenderingAmbientOcclusionStrength,
         Count
     };
 

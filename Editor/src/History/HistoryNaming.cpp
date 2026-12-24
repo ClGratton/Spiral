@@ -82,6 +82,9 @@ namespace EditorHistory
             /* RenderingShadows */ { "Rendering", "Shadows" },
             /* RenderingShadowResolution */ { "Rendering", "Shadow Resolution" },
             /* RenderingShadowFilter */ { "Rendering", "Shadow Edges" },
+            /* RenderingAmbientOcclusion */ { "Rendering", "Ambient Occlusion" },
+            /* RenderingAmbientOcclusionRadius */ { "Rendering", "Occlusion Radius" },
+            /* RenderingAmbientOcclusionStrength */ { "Rendering", "Occlusion Strength" },
         };
         static_assert(sizeof(kInfo) / sizeof(kInfo[0]) == static_cast<size_t>(EditProperty::Count),
             "every EditProperty needs a label row");

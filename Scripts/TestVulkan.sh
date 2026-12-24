@@ -110,7 +110,7 @@ REQUIRED_MARKERS=(
     "receiverExclusions=deferred graphLabel=Scene-Primary-Directional-Shadow-Map result=pass"
     "SceneSkyAtmosphereV1 backend=Vulkan model=Hillaire2020"
     "skyDome=procedural-fullscreen diffuseIrradiance=first-order-zonal graphLabel=Scene-Sky-Atmosphere result=pass"
-    "SceneViewportRenderGraphV1 backend=Vulkan passes=8 labels=light-payload-copy,primary-directional-shadow-map,clear,sky-atmosphere,raster,tone-map,spatial-antialiasing,output-handoff execution=pass reference=direct comparator=exact-byte-pass"
+    "SceneViewportRenderGraphV1 backend=Vulkan passes=11 labels=light-payload-copy,primary-directional-shadow-map,ambient-occlusion-geometry,ambient-occlusion,ambient-occlusion-denoise,clear,sky-atmosphere,raster,tone-map,spatial-antialiasing,output-handoff execution=pass reference=direct comparator=exact-byte-pass"
     "SceneColorPipelineV2 backend=Vulkan sceneLinear=pre-exposed-finite-RGBA16F exposurePlacement=before-storage toneMapExposure=none finiteClamp=65504 manualExposureEV100=0"
     "ScenePreExposedHdrV1 backend=Vulkan placement=before-RGBA16F scale=exp2-negative-EV toneMapExposure=none finiteClamp=65504 hdrEV2=exact-half doubleApplication=rejected finiteEverywhere=pass singleApplication=pass result=pass"
     "SceneExposureControlV1 backend=Vulkan ev100=-2,0,+2 graph=exact-byte-pass monotonic=pass constants=immutable-retained-cached"
@@ -136,6 +136,7 @@ REQUIRED_MARKERS=(
     "SceneMaterialTextureShaderReadbackV1 backend=Vulkan roles=exact-pass colorSpace=sRGB-linear-pass samplers=declared-pass mip1=pass missing=semantic-defaults-pass invalid=error-resource-pass retention=exact-token-pass result=pass"
     "SceneNormalMapReadbackV1 backend=Vulkan cases=13 oracle=positions-and-uvs result=pass"
     "SceneReliefReadbackV1 backend=Vulkan cases=6 reference=modelled-dome result=pass"
+    "SceneAmbientOcclusionReadbackV1 backend=Vulkan scenes=5 reference=cpu-ray-traced result=pass"
     "SceneMaterialSlotReadbackV1 backend=Vulkan mesh=one materials=opaque,cut-out,two-sided-mapped result=pass"
     "RenderGraphExecutionSmokeV1 backend=Vulkan, barriers=3, callbacks=ordered-pass, undeclared=rejected, submission=pass, topology="
     "RenderGraphTransientAllocationSmokeV1 backend=Vulkan, mode=NonAliasedGpuRetiredPool, lifetime=compatible-sequential-pass, estimatedLogicalAllocatedBytes=64, estimatedLogicalPooledBytes=64, retirement=exact-token-pass, reuse=retired-pass, result=pass"
@@ -424,8 +425,8 @@ for ((ATTEMPT = 1; ATTEMPT <= ITERATIONS; ++ATTEMPT)); do
         exit "$DEBUG_VISUALIZATION_STATUS"
     fi
     if ! grep -Eq 'SceneDebugVisualizationV1 backend=Vulkan modes=Lit,MaterialId,GeometricNormal,ShadowCaster settings=immutable-prepared readback=exact-diagnostic selectedBounds=post-tone-map overlayPixels=[1-9][0-9]* fullOpacityBlendPixels=[1-9][0-9]* graphPasses=8-on,7-off emptyVisibleMeshes=sky-retained result=pass' "$DEBUG_VISUALIZATION_LOG" \
-        || ! grep -Fq 'SceneViewportRenderGraphV1 backend=Vulkan passes=8 labels=light-payload-copy,primary-directional-shadow-map,clear,sky-atmosphere,raster,tone-map,debug-overlay,output-handoff execution=pass reference=direct comparator=exact-byte-pass' "$DEBUG_VISUALIZATION_LOG" \
-        || ! grep -Fq 'SceneViewportRenderGraphV1 backend=Vulkan passes=7 labels=light-payload-copy,primary-directional-shadow-map,clear,sky-atmosphere,raster,tone-map,output-handoff execution=pass reference=direct comparator=exact-byte-pass' "$DEBUG_VISUALIZATION_LOG" \
+        || ! grep -Fq 'SceneViewportRenderGraphV1 backend=Vulkan passes=11 labels=light-payload-copy,primary-directional-shadow-map,ambient-occlusion-geometry,ambient-occlusion,ambient-occlusion-denoise,clear,sky-atmosphere,raster,tone-map,debug-overlay,output-handoff execution=pass reference=direct comparator=exact-byte-pass' "$DEBUG_VISUALIZATION_LOG" \
+        || ! grep -Fq 'SceneViewportRenderGraphV1 backend=Vulkan passes=10 labels=light-payload-copy,primary-directional-shadow-map,ambient-occlusion-geometry,ambient-occlusion,ambient-occlusion-denoise,clear,sky-atmosphere,raster,tone-map,output-handoff execution=pass reference=direct comparator=exact-byte-pass' "$DEBUG_VISUALIZATION_LOG" \
         || ! grep -Eq 'SceneSelectionBoundsOcclusionV1 backend=Vulkan depth=sampled-scene-depth blend=fixed-function-over occludedDefault=hidden backEdge=scene-color occludedOptIn=dim-25pct-1px frontEdge=full-selection-color frontEdgeWithOptIn=unchanged frontOnVisibleEdges=4 backProbe=[0-9]+,[0-9]+ frontProbe=[0-9]+,[0-9]+ frontOnChangedPixels=[1-9][0-9]* frontOnModelMismatches=0 rotatedVisibleEdges=[7-9] rotatedChangedPixels=[1-9][0-9]* rotatedModelMismatches=0 rotatedCornerLeakPixels=[0-8] result=pass' "$DEBUG_VISUALIZATION_LOG"; then
         echo "Dedicated Vulkan debug-visualization smoke did not prove immutable mode state, post-tone-map selected bounds, depth-tested selection-bounds occlusion (hidden by default, dim opt-in, front edge intact), conditional graph topology, and sky retention with zero visible meshes." >&2
         exit 1
@@ -535,14 +536,14 @@ for ((ATTEMPT = 1; ATTEMPT <= ITERATIONS; ++ATTEMPT)); do
         echo "Vulkan render smoke did not publish VulkanCompletionHistoryV1 diagnostics on attempt $ATTEMPT/$ITERATIONS." >&2
         exit 1
     fi
-    TIMESTAMP_SCOPE_COUNT=$(grep -Ec 'RenderGraphTimestampScopesV1 backend=Vulkan frame=[0-9]+ scopes=8 raw=ready cpuWaitBetween=no result=pass' "$LOG_FILE" || true)
+    TIMESTAMP_SCOPE_COUNT=$(grep -Ec 'RenderGraphTimestampScopesV1 backend=Vulkan frame=[0-9]+ scopes=11 raw=ready cpuWaitBetween=no result=pass' "$LOG_FILE" || true)
     if [[ "$TIMESTAMP_SCOPE_COUNT" -lt 2 ]]; then
         echo "Vulkan render smoke did not prove completion-gated raw timestamp scopes across consecutive frames on attempt $ATTEMPT/$ITERATIONS." >&2
         exit 1
     fi
     GPU_TIMING_COUNT=0
     while IFS= read -r GPU_TIMING_LINE; do
-        if [[ "$GPU_TIMING_LINE" =~ frame=([0-9]+)[[:space:]]passes=(7|8|9|10)[[:space:]]wholeMs=[0-9]+([.][0-9]+)?[[:space:]]status=Ready[[:space:]]capability=GpuTimestamps[[:space:]]result=pass ]]; then
+        if [[ "$GPU_TIMING_LINE" =~ frame=([0-9]+)[[:space:]]passes=(7|8|9|10|11|12|13)[[:space:]]wholeMs=[0-9]+([.][0-9]+)?[[:space:]]status=Ready[[:space:]]capability=GpuTimestamps[[:space:]]result=pass ]]; then
             GPU_TIMING_FRAME="${BASH_REMATCH[1]}"
             GPU_TIMING_PASSES="${BASH_REMATCH[2]}"
             if grep -Eq "RenderGraphTimestampScopesV1 backend=Vulkan frame=${GPU_TIMING_FRAME} scopes=${GPU_TIMING_PASSES} raw=ready cpuWaitBetween=no result=pass" "$LOG_FILE"; then

@@ -144,6 +144,7 @@ private:
     void PublishColorPipelineSettings();
     void PublishSceneRenderingSettings();
     void DrawSceneRenderingSettings();
+    bool ChangeProjectSceneRenderingSettings(const Engine::SceneRenderingSettings& settings);
     bool ApplyProjectSceneRenderingSettings(const Engine::SceneRenderingSettings& settings,
         EditorHistory::EditProperty property);
     Engine::EntityId GetSceneDebugSelectedEntityId() const;
@@ -475,7 +476,7 @@ private:
     Engine::FramePacingPolicy m_ProjectFramePacingPolicy;
     Engine::PresentationPolicy m_ProjectPresentationPolicy = Engine::PresentationPolicy::Synchronized;
     Engine::RendererColorPipelineSettings m_ProjectColorPipelineSettings = Engine::NewProjectColorPipelineSettings();
-    Engine::SceneRenderingSettings m_ProjectSceneRendering;
+    Engine::SceneRenderingSettings m_ProjectSceneRendering = Engine::NewProjectSceneRenderingSettings();
     // Command-line policy is session-only; project serialization always keeps
     // the project-owned request intact.
     std::optional<Engine::PresentationPolicy> m_RuntimePresentationPolicyOverride;
