@@ -62,6 +62,8 @@ function Invoke-BoundedProcess {
         $StartInfo.UseShellExecute = $false
         $StartInfo.RedirectStandardOutput = $true
         $StartInfo.RedirectStandardError = $true
+        # A detached caller has no standard input, and tools such as sha256sum fail without one.
+        $StartInfo.RedirectStandardInput = $true
         $StartInfo.CreateNoWindow = $true
         # Engine windows of a supervised child never take focus.
         $StartInfo.EnvironmentVariables["GE_BACKGROUND_WINDOW"] = "1"
@@ -72,6 +74,7 @@ function Invoke-BoundedProcess {
         if (!$Process.Start()) {
             throw "[$Label] Failed to start child process: $FilePath"
         }
+        $Process.StandardInput.Close()
 
         $StandardOutputReader = $Process.StandardOutput
         $StandardErrorReader = $Process.StandardError
