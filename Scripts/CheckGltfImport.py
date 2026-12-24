@@ -152,7 +152,7 @@ def compare(path, fields):
         wrong += ["material %d %s" % (slot, name) for name, good in checks.items() if not good]
     summary = "%d part(s), %d triangles, %.4g x %.4g x %.4g m, %d material(s)" % (
         parts, triangles, *(h - l for l, h in zip(low, high)), len(materials))
-    if painted:
+    if any(material["painted"] for material in materials):
         summary += "; vertex colours are not drawn by the engine, so those material colours are not compared"
     return wrong, summary
 

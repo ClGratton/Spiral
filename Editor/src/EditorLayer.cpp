@@ -6059,6 +6059,7 @@ void EditorLayer::RunGltfImportSmoke()
   ],
   "bufferViews": [ { "buffer": 0, "byteOffset": 0, "byteLength": 36 } ],
   "accessors": [ { "bufferView": 0, "componentType": 5126, "count": 3, "type": "VEC3" } ],
+  "scene": 0, "scenes": [ { "nodes": [0] } ], "nodes": [ { "mesh": 0 } ],
   "meshes": [ { "name": "Smoke Triangle", "primitives": [ { "attributes": { "POSITION": 0 }, "material": 0, "mode": 4 } ] } ],
   "materials": [ { "name": "Smoke Leaf", "doubleSided": true } ]
 })";
