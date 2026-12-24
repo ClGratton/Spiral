@@ -118,7 +118,8 @@ foreach ($Candidate in @("inter-frame", "submission-gate")) {
     if ($Candidate -eq "submission-gate" -and $PacingLog -notmatch "SmoothFrametimeNativeV1 backend=Vulkan candidate=SubmissionGate control=pre-vkQueueSubmit") { throw "Vulkan submission-gate smoke did not prove the pre-submit seam." }
 }
 
-foreach ($TargetChange in @(@{ Name = "below"; NewTarget = 10 }, @{ Name = "above"; NewTarget = 1000 })) {
+# Below: half a second per frame, which a busy computer keeps too, so the target is what limits.
+foreach ($TargetChange in @(@{ Name = "below"; NewTarget = 2 }, @{ Name = "above"; NewTarget = 1000 })) {
     $ChangeResult = Invoke-VulkanSmoke -FilePath $Executable -Arguments @("--vulkan-render-smoke", "--smooth-frametime-candidate-smoke", "--smooth-frametime-target-change-smoke", "--smooth-frametime-candidate=inter-frame", "--smooth-frametime-target-fps=5", "--smooth-frametime-target-change-fps=$($TargetChange.NewTarget)") -Label "Vulkan Smooth Frametime target change $($TargetChange.Name)" -TimeoutSeconds $ChildTimeoutSeconds
     if ($ChangeResult.TimedOut -or $ChangeResult.ExitCode -ne 0) { throw "Vulkan Smooth Frametime target-change $($TargetChange.Name) smoke failed." }
     $ChangeLog = $ChangeResult.Output -join "`n"
