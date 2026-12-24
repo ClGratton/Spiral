@@ -1,13 +1,12 @@
 #include "Engine/Core/Sha256.h"
 
 #include <algorithm>
-#include <bit>
 
 namespace Engine
 {
     namespace
     {
-        constexpr std::array<u32, 64> kConstants = {
+        constexpr u32 kConstants[64] = {
             0x428a2f98u, 0x71374491u, 0xb5c0fbcfu, 0xe9b5dba5u, 0x3956c25bu, 0x59f111f1u, 0x923f82a4u, 0xab1c5ed5u,
             0xd807aa98u, 0x12835b01u, 0x243185beu, 0x550c7dc3u, 0x72be5d74u, 0x80deb1feu, 0x9bdc06a7u, 0xc19bf174u,
             0xe49b69c1u, 0xefbe4786u, 0x0fc19dc6u, 0x240ca1ccu, 0x2de92c6fu, 0x4a7484aau, 0x5cb0a9dcu, 0x76f988dau,
@@ -19,6 +18,13 @@ namespace Engine
         };
 
         constexpr char kHexDigits[] = "0123456789abcdef";
+
+        // Plain arrays and one plain function: std::array and std::rotr cost several calls per use
+        // in a Debug build, and every cooked artifact and project commit is hashed here.
+        constexpr u32 RotateRight(u32 value, int bits)
+        {
+            return (value >> bits) | (value << (32 - bits));
+        }
     }
 
     Sha256Builder::Sha256Builder()
@@ -118,7 +124,7 @@ namespace Engine
 
     void Sha256Builder::ProcessBlock(const u8* block)
     {
-        std::array<u32, 64> words {};
+        u32 words[64] {};
         for (size_t index = 0; index < 16; ++index)
         {
             const size_t offset = index * 4;
@@ -127,11 +133,11 @@ namespace Engine
                 | (static_cast<u32>(block[offset + 2]) << 8)
                 | static_cast<u32>(block[offset + 3]);
         }
-        for (size_t index = 16; index < words.size(); ++index)
+        for (size_t index = 16; index < 64; ++index)
         {
-            const u32 s0 = std::rotr(words[index - 15], 7) ^ std::rotr(words[index - 15], 18)
+            const u32 s0 = RotateRight(words[index - 15], 7) ^ RotateRight(words[index - 15], 18)
                 ^ (words[index - 15] >> 3);
-            const u32 s1 = std::rotr(words[index - 2], 17) ^ std::rotr(words[index - 2], 19)
+            const u32 s1 = RotateRight(words[index - 2], 17) ^ RotateRight(words[index - 2], 19)
                 ^ (words[index - 2] >> 10);
             words[index] = words[index - 16] + s0 + words[index - 7] + s1;
         }
@@ -144,12 +150,12 @@ namespace Engine
         u32 f = m_State[5];
         u32 g = m_State[6];
         u32 h = m_State[7];
-        for (size_t index = 0; index < words.size(); ++index)
+        for (size_t index = 0; index < 64; ++index)
         {
-            const u32 sum1 = std::rotr(e, 6) ^ std::rotr(e, 11) ^ std::rotr(e, 25);
+            const u32 sum1 = RotateRight(e, 6) ^ RotateRight(e, 11) ^ RotateRight(e, 25);
             const u32 choice = (e & f) ^ (~e & g);
             const u32 temporary1 = h + sum1 + choice + kConstants[index] + words[index];
-            const u32 sum0 = std::rotr(a, 2) ^ std::rotr(a, 13) ^ std::rotr(a, 22);
+            const u32 sum0 = RotateRight(a, 2) ^ RotateRight(a, 13) ^ RotateRight(a, 22);
             const u32 majority = (a & b) ^ (a & c) ^ (b & c);
             const u32 temporary2 = sum0 + majority;
             h = g;
