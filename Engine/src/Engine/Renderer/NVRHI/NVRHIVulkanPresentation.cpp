@@ -307,6 +307,9 @@ namespace Engine
             if (VULKAN_HPP_DEFAULT_DISPATCHER.vkEndCommandBuffer(frame.CommandBuffer) != VK_SUCCESS)
                 return AbandonAcquiredFrame("vkEndCommandBuffer");
 
+            // Presentation holds this semaphore until its image is acquired again, so it
+            // belongs to the image, unlike the acquire semaphore.
+            const VkSemaphore renderComplete = m_WindowData.FrameSemaphores[m_WindowData.FrameIndex].RenderCompleteSemaphore;
             const VkPipelineStageFlags waitStage = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
             VkSubmitInfo submitInfo {};
             submitInfo.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO;
@@ -316,7 +319,7 @@ namespace Engine
             submitInfo.commandBufferCount = 1;
             submitInfo.pCommandBuffers = &frame.CommandBuffer;
             submitInfo.signalSemaphoreCount = 1;
-            submitInfo.pSignalSemaphores = &semaphores.RenderCompleteSemaphore;
+            submitInfo.pSignalSemaphores = &renderComplete;
             const FramePacingWaitResult pacing = Renderer::ApplySmoothFrametimeCandidate(SmoothFrametimeCandidate::SubmissionGate);
             const bool submissionGateActive = Renderer::GetLastFrameTiming().FramePacingPolicy.EffectiveMode == FramePacingMode::SmoothFrametime
                 && Renderer::GetLastFrameTiming().FramePacingPolicy.Candidate == SmoothFrametimeCandidate::SubmissionGate;
@@ -339,7 +342,7 @@ namespace Engine
             VkPresentInfoKHR presentInfo {};
             presentInfo.sType = VK_STRUCTURE_TYPE_PRESENT_INFO_KHR;
             presentInfo.waitSemaphoreCount = 1;
-            presentInfo.pWaitSemaphores = &semaphores.RenderCompleteSemaphore;
+            presentInfo.pWaitSemaphores = &renderComplete;
             presentInfo.swapchainCount = 1;
             presentInfo.pSwapchains = &m_WindowData.Swapchain;
             presentInfo.pImageIndices = &m_WindowData.FrameIndex;
