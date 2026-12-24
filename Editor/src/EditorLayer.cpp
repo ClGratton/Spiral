@@ -463,9 +463,25 @@ void EditorLayer::OnAttach()
         throw std::runtime_error("Renderer capability diagnostics smoke requires a native renderer device");
     }
     RefreshProjectLocation();
-    if (!OpenCommandLineProject(args)
-        && (!std::filesystem::exists(m_ProjectPath) || !LoadProject()))
-        EnsureDefaultSceneEntities();
+    if (!OpenCommandLineProject(args))
+    {
+        const bool found = std::filesystem::exists(m_ProjectPath);
+        const bool loaded = found && LoadProject();
+        // A script must not go on to test the built-in scene; a person keeps the window.
+        // A project named with --project already stops every run when it cannot be loaded.
+        bool unattended = Engine::Application::Get().GetSpecification().Window.Headless;
+        for (int index = 1; index < args.Count; ++index)
+        {
+            const std::string_view argument = args[index];
+            unattended |= argument.find("smoke") != std::string_view::npos
+                || argument.find("benchmark") != std::string_view::npos || argument.starts_with("--capture-viewport");
+        }
+        if (found && !loaded && unattended)
+            throw std::runtime_error("Automated run stopped: could not load the project " + m_ProjectPath
+                + ", its scene or one of its materials (see the error above).");
+        if (!loaded)
+            EnsureDefaultSceneEntities();
+    }
     MarkProjectSaved();
     // Capture aid: one unsaved change, so that closing this window shows the question.
     m_UnsavedPromptPreview = args.HasFlag("--editor-unsaved-preview");
