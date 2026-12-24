@@ -2,6 +2,8 @@
 
 #include "Engine/Core/Base.h"
 #include "Engine/Math/Math.h"
+#include "Engine/Renderer/SceneSkyScattering.h"
+#include "Engine/Renderer/SceneSkySettings.h"
 #include "Engine/Scene/Entity.h"
 #include "Engine/Scene/SceneRenderSnapshot.h"
 
@@ -11,35 +13,21 @@
 
 namespace Engine
 {
-    inline constexpr float kBasicSkyTurbidity = 3.0f;
-    inline constexpr float kBasicSkyGroundAlbedo = 0.1f;
-    inline constexpr float kBasicSunAngularRadiusDegrees = 0.266f;
-    inline constexpr float kBasicSunAngularRadiusRadians =
-        kBasicSunAngularRadiusDegrees * 0.01745329251994329577f;
-    inline constexpr double kBasicSkyReferenceSunIlluminanceLux = 100000.0;
+    // Below about 10 degrees the ground receives less than this share of the
+    // sun's light. The sky then stops following an authored illuminance that a
+    // real sun could not deliver, and dims towards sunset instead.
+    inline constexpr double kMinimumSunTransmittance = 0.15;
 
-    struct SceneSkyPerezCoefficients
-    {
-        float A = 0.0f;
-        float B = 0.0f;
-        float C = 0.0f;
-        float D = 0.0f;
-        float E = 0.0f;
-
-        bool operator==(const SceneSkyPerezCoefficients&) const = default;
-    };
-
-    // Immutable per-view inputs for the first analytic daytime sky. The model
-    // is deliberately fixed to an Earth-like baseline until the authorable
-    // environment and production-atmosphere work in Phase 8.
+    // Immutable per-view inputs for the clear daytime sky. The sun's authored lux and colour describe its light as it arrives
+    // at the ground, so direct lighting and the solar disk use them unchanged. The
+    // sky is lit by the white sun above the atmosphere that delivers those lux.
     struct SceneSkyAtmosphereFrame
     {
         bool Enabled = false;
         EntityId SunEntity = kInvalidEntityId;
         u32 SunLightIndex = std::numeric_limits<u32>::max();
-        float Turbidity = kBasicSkyTurbidity;
-        float GroundAlbedo = kBasicSkyGroundAlbedo;
-        float SunAngularRadiusRadians = kBasicSunAngularRadiusRadians;
+        SceneSkySettings Settings;
+        float SunAngularRadiusRadians = 0.0f;
         float SunZenithRadians = 0.0f;
         float TanHalfVerticalFov = 0.0f;
         float AspectRatio = 0.0f;
@@ -50,12 +38,11 @@ namespace Engine
         Math::Vec3 GroundRadiance;
         Math::Vec3 UpperDiffuseIrradiance;
         Math::Vec3 LowerDiffuseIrradiance;
-        float ZenithChromaticityX = 0.0f;
-        float ZenithChromaticityY = 0.0f;
-        float ZenithLuminanceCdPerSquareMeter = 0.0f;
-        SceneSkyPerezCoefficients LuminancePerez;
-        SceneSkyPerezCoefficients ChromaticityXPerez;
-        SceneSkyPerezCoefficients ChromaticityYPerez;
+        float CameraAltitudeMeters = 0.0f;
+        // Illuminance of the sun above the atmosphere, in lux.
+        float SunIlluminanceAboveAtmosphere = 0.0f;
+        // Per lux of SunIlluminanceAboveAtmosphere.
+        SkyScatteringTable Scattering;
     };
 
     // Exact b0/space0 payload consumed by SkyAtmosphere.hlsl.
@@ -64,20 +51,18 @@ namespace Engine
         float ProjectionAndExposure[4] {};
         float SunDirectionAndCosRadius[4] {};
         float ViewUpAndEnabled[4] {};
-        float ZenithxyYAndSunTheta[4] {};
-        float LuminancePerezABCD[4] {};
-        float ChromaticityXPerezABCD[4] {};
-        float ChromaticityYPerezABCD[4] {};
-        float PerezE[4] {};
         float SunRadiance[4] {};
         float GroundRadiance[4] {};
+        float RayleighExtinction[4] {};
+        float MieExtinction[4] {};
+        float SkyTable[3 * kSkyElevationCount * kSkyAzimuthCount][4] {};
     };
 
-    static_assert(sizeof(SceneSkyAtmosphereGpuConstants) == 160);
+    static_assert(sizeof(SceneSkyAtmosphereGpuConstants) == 3952);
 
     bool TryPrepareSceneSkyAtmosphere(const SceneRenderSnapshot& snapshot,
         size_t viewIndex, SceneSkyAtmosphereFrame& outFrame,
-        std::string& outError);
+        std::string& outError, const SceneSkySettings& settings = {});
     bool IsValidSceneSkyAtmosphereFrame(const SceneSkyAtmosphereFrame& frame);
     bool TryBuildSceneSkyAtmosphereGpuConstants(
         const SceneSkyAtmosphereFrame& frame, float preExposure,

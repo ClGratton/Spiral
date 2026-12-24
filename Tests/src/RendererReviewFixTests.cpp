@@ -713,8 +713,9 @@ namespace SpiralTests
             && Check(currentMs * 20.0 < previousMs, "retaining and amending the newest frames must be an order of magnitude cheaper than the front-to-back scan");
     }
 
-    // Measurement only: the cost of one sky preparation (512-sample irradiance
-    // integral), reported for the review record; the value must stay finite.
+    // Measurement only: the cost of one sky preparation while the sun moves every
+    // frame (scattering table and 512-sample irradiance integral) and while it
+    // stands still, reported for the review record; the value must stay finite.
     bool TestSceneSkyAtmospherePreparationCostIsReported()
     {
         SceneRenderSnapshot snapshot;
@@ -733,11 +734,23 @@ namespace SpiralTests
         std::string error;
         constexpr int kIterations = 400;
         bool prepared = true;
-        const auto begin = std::chrono::steady_clock::now();
-        for (int iteration = 0; iteration < kIterations; ++iteration)
-            prepared = prepared && TryPrepareSceneSkyAtmosphere(snapshot, 0, frame, error);
-        const double perCallMicroseconds = std::chrono::duration<double, std::micro>(std::chrono::steady_clock::now() - begin).count() / kIterations;
-        std::cout << "SceneSkyAtmospherePrepareCost microsecondsPerCall=" << perCallMicroseconds << '\n';
+        const auto measure = [&](float degreesPerFrame)
+        {
+            const auto begin = std::chrono::steady_clock::now();
+            for (int iteration = 0; iteration < kIterations; ++iteration)
+            {
+                snapshot.Lights[0].Transform.RotationDegrees.X += degreesPerFrame;
+                prepared = prepared && TryPrepareSceneSkyAtmosphere(snapshot, 0, frame, error);
+            }
+            return std::chrono::duration<double, std::micro>(std::chrono::steady_clock::now() - begin).count() / kIterations;
+        };
+        const auto firstBegin = std::chrono::steady_clock::now();
+        prepared = TryPrepareSceneSkyAtmosphere(snapshot, 0, frame, error);
+        const double firstMicroseconds = std::chrono::duration<double, std::micro>(std::chrono::steady_clock::now() - firstBegin).count();
+        const double perCallMicroseconds = measure(0.01f);
+        const double stillMicroseconds = measure(0.0f);
+        std::cout << "SceneSkyAtmospherePrepareCost microsecondsPerCall=" << perCallMicroseconds
+            << " stillSun=" << stillMicroseconds << " first=" << firstMicroseconds << '\n';
         return Check(prepared && frame.Enabled && std::isfinite(frame.UpperDiffuseIrradiance.X) && frame.UpperDiffuseIrradiance.X > 0.0f,
             "sky preparation must stay finite and enabled");
     }

@@ -73,6 +73,7 @@
 #include "HistoryStoreTests.h"
 #include "CommandsCoreTests.h"
 #include "SelectionLayoutTests.h"
+#include "SkyScatteringTests.h"
 #include "GizmoInteractionTests.h"
 #include "GizmoSessionTests.h"
 #include "MathRayTests.h"
@@ -7183,8 +7184,8 @@ namespace
         { return std::abs(left - right) <= tolerance; };
         const bool model = accepted && error.empty() && full.Enabled
             && full.SunEntity == 41 && full.SunLightIndex == 1
-            && near(full.Turbidity, 3.0f, 0.0f)
-            && near(full.GroundAlbedo, 0.1f, 0.0f)
+            && near(full.Settings.Turbidity, 3.0f, 0.0f)
+            && near(full.Settings.GroundColor.Y, 0.1f, 0.0f)
             && near(full.SunAngularRadiusRadians,
                 Math::DegreesToRadians(0.266f), 0.0000001f)
             && near(full.SunZenithRadians,
@@ -7192,16 +7193,14 @@ namespace
             && near(full.SurfaceToSunWorld.X, 0.0f, 0.000001f)
             && near(full.SurfaceToSunWorld.Y, 0.70710677f, 0.000001f)
             && near(full.SurfaceToSunWorld.Z, -0.70710677f, 0.000001f)
-            && near(full.LuminancePerez.A, -0.9269f, 0.00001f)
-            && near(full.LuminancePerez.B, -0.6387f, 0.00001f)
-            && near(full.LuminancePerez.C, 5.2570f, 0.00001f)
-            && near(full.LuminancePerez.D, -2.2153f, 0.00001f)
-            && near(full.LuminancePerez.E, 0.1693f, 0.00001f)
-            && full.ZenithChromaticityX > 0.2f
-            && full.ZenithChromaticityX < 0.4f
-            && full.ZenithChromaticityY > 0.2f
-            && full.ZenithChromaticityY < 0.4f
-            && full.ZenithLuminanceCdPerSquareMeter > 1000.0f
+            // Path-traced reference (Tests/Reference/SkyPathTracer.cpp), sun at 45
+            // degrees: 0.62479 of the sunlight above the atmosphere reaches the ground,
+            // and the sky adds 0.13417, 0.1713, 0.23143 of it as diffuse light.
+            && near(full.SunIlluminanceAboveAtmosphere, 100000.0f / 0.62479f, 1600.0f)
+            && near(full.UpperDiffuseIrradiance.X, 0.13417f * 100000.0f / 0.62479f, 2150.0f)
+            && near(full.UpperDiffuseIrradiance.Y, 0.1713f * 100000.0f / 0.62479f, 2750.0f)
+            && near(full.UpperDiffuseIrradiance.Z, 0.23143f * 100000.0f / 0.62479f, 3700.0f)
+            && full.CameraAltitudeMeters == 1.0f
             && full.UpperDiffuseIrradiance.X > 0.0f
             && full.UpperDiffuseIrradiance.Y > 0.0f
             && full.UpperDiffuseIrradiance.Z > 0.0f
@@ -7229,10 +7228,9 @@ namespace
         const bool halfAccepted = TryPrepareSceneSkyAtmosphere(
             halfSnapshot, 0, half, error);
         const bool scales = halfAccepted && half.Enabled
-            && near(half.ZenithChromaticityX, full.ZenithChromaticityX, 0.0f)
-            && near(half.ZenithChromaticityY, full.ZenithChromaticityY, 0.0f)
-            && near(half.ZenithLuminanceCdPerSquareMeter,
-                full.ZenithLuminanceCdPerSquareMeter * 0.5f, 0.01f)
+            && half.Scattering.Multiple == full.Scattering.Multiple
+            && near(half.SunIlluminanceAboveAtmosphere,
+                full.SunIlluminanceAboveAtmosphere * 0.5f, 0.01f)
             && near(half.SunRadiance.X, full.SunRadiance.X * 0.5f, 8.0f)
             && near(half.UpperDiffuseIrradiance.X,
                 full.UpperDiffuseIrradiance.X * 0.5f, 0.02f)
@@ -7244,16 +7242,16 @@ namespace
         SceneSkyAtmosphereGpuConstants gpu;
         const bool gpuBuilt = TryBuildSceneSkyAtmosphereGpuConstants(
                 full, 1.0f / 2048.0f, gpu, error)
-            && sizeof(SceneSkyAtmosphereGpuConstants) == 160
+            && sizeof(SceneSkyAtmosphereGpuConstants) == 3952
             && gpu.ProjectionAndExposure[0] == full.TanHalfVerticalFov
             && gpu.ProjectionAndExposure[1] == full.AspectRatio
             && gpu.ProjectionAndExposure[2] == 1.0f / 2048.0f
             && gpu.ViewUpAndEnabled[3] == 1.0f
-            && gpu.ZenithxyYAndSunTheta[2]
-                == full.ZenithLuminanceCdPerSquareMeter
-            && gpu.PerezE[0] == full.LuminancePerez.E
-            && gpu.PerezE[1] == full.ChromaticityXPerez.E
-            && gpu.PerezE[2] == full.ChromaticityYPerez.E;
+            && gpu.ProjectionAndExposure[3] == full.CameraAltitudeMeters
+            && gpu.SkyTable[0][0] == full.Scattering.Rayleigh[0][0] * full.SunIlluminanceAboveAtmosphere
+            && gpu.SkyTable[80][1] == full.Scattering.Mie[0][1] * full.SunIlluminanceAboveAtmosphere
+            && gpu.SkyTable[239][2] == full.Scattering.Multiple[79][2] * full.SunIlluminanceAboveAtmosphere
+            && gpu.MieExtinction[1] == GetSkyExtinction().Mie[1];
 
         SceneSurfaceConstants surface;
         const bool surfaceApplied = TryApplySceneSkyIrradianceConstants(
@@ -7296,10 +7294,10 @@ namespace
             && preservedGpu.ViewUpAndEnabled[3] == 77.0f;
 
         return Expect(model,
-                "the first directional produces the fixed Preetham daylight and finite upper/lower irradiance")
+                "the first directional lights the fixed clear sky and finite upper/lower irradiance")
             && Expect(tintedBounce, "the ground returns the tinted sun as well as the sky")
             && Expect(scales,
-                "analytic sky luminance, sun radiance, and diffuse irradiance scale linearly with authored lux")
+                "sky luminance, sun radiance, and diffuse irradiance scale linearly with authored lux")
             && Expect(gpuBuilt && surfaceApplied,
                 "sky GPU and exact 512-byte surface constants preserve model, exposure, and irradiance inputs")
             && Expect(disabledClears,
@@ -14110,6 +14108,10 @@ int main(int argc, char** argv)
         INTEGRATION_TEST("Generated scene populations save only what loads back identically", SpiralTests::TestSceneGeneratedPopulationsSaveOnlyWhatLoadsBack),
         INTEGRATION_TEST("Deadline waiter charges only the waiting thread's CPU time", SpiralTests::TestDeadlineWaiterChargesOnlyTheWaitingThreadsCpu),
         INTEGRATION_TEST("Frame pacing capture retain and amend cost is independent of capture size", SpiralTests::TestFramePacingCaptureAmendAndRecordCostIsIndependentOfCaptureSize),
+        FAST_TEST("Sky scattering matches the path-traced reference", SpiralTests::TestSkyScatteringMatchesThePathTracedReference),
+        FAST_TEST("Sky sun transmittance matches the spectral reference", SpiralTests::TestSkySunTransmittanceMatchesTheReference),
+        FAST_TEST("Sky illuminance follows the sun from noon to the horizon", SpiralTests::TestSkyIlluminanceFollowsTheSunFromNoonToTheHorizon),
+        FAST_TEST("Sky and haze settings change the frame and reject bad values", SpiralTests::TestSkySettings),
         INTEGRATION_TEST("Sky atmosphere preparation cost is reported and stays finite", SpiralTests::TestSceneSkyAtmospherePreparationCostIsReported),
         FAST_TEST("Texture GPU resource cache publishes exact immutable generations", TestTextureGpuResourceCache),
         INTEGRATION_TEST("Scene version 5 canonical persistence", TestSceneVersionFiveCanonicalPersistence),

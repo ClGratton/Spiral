@@ -131,7 +131,7 @@ $RequiredMarkers = @(
     "SceneShadowMapV1 backend=D3D12"
     "stabilization=texel-snapped filter=3x3-pcf"
     "receiverExclusions=deferred graphLabel=Scene-Primary-Directional-Shadow-Map result=pass"
-    "SceneSkyAtmosphereV1 backend=D3D12 model=Preetham1999"
+    "SceneSkyAtmosphereV1 backend=D3D12 model=Hillaire2020"
     "skyDome=procedural-fullscreen diffuseIrradiance=first-order-zonal graphLabel=Scene-Sky-Atmosphere result=pass"
     "SceneViewportRenderGraphV1 backend=D3D12 passes=8 labels=light-payload-copy,primary-directional-shadow-map,clear,sky-atmosphere,raster,tone-map,debug-overlay,output-handoff execution=pass reference=direct comparator=exact-byte-pass"
     "SceneColorPipelineV2 backend=D3D12 sceneLinear=pre-exposed-finite-RGBA16F exposurePlacement=before-storage toneMapExposure=none finiteClamp=65504 manualExposureEV100=13"
