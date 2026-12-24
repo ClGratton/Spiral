@@ -67,6 +67,31 @@ namespace Engine
                 return 1;
             return CallNextHookEx(nullptr, code, wParam, lParam);
         }
+
+        // GLFW answers every session end query with yes, so the main window asks first.
+        // https://learn.microsoft.com/windows/win32/shutdown/shutdown-changes-for-windows-vista
+        constexpr wchar_t kEventCallbackProperty[] = L"SpiralEventCallback";
+        WNDPROC s_GLFWWindowProcedure = nullptr;
+
+        LRESULT CALLBACK SessionEndProcedure(HWND window, UINT message, WPARAM wParam, LPARAM lParam)
+        {
+            auto* callback = static_cast<Window::EventCallbackFn*>(GetPropW(window, kEventCallbackProperty));
+            if (message == WM_QUERYENDSESSION && callback && *callback)
+            {
+                ShutdownBlockReasonDestroy(window);
+                SessionEndQueryEvent event;
+                (*callback)(event);
+                if (!event.Handled)
+                    return TRUE;
+                ShutdownBlockReasonCreate(window, L"The project has unsaved changes.");
+                return FALSE;
+            }
+            if (message == WM_ENDSESSION)
+                ShutdownBlockReasonDestroy(window);
+            if (message == WM_NCDESTROY)
+                RemovePropW(window, kEventCallbackProperty);
+            return CallWindowProcW(s_GLFWWindowProcedure, window, message, wParam, lParam);
+        }
 #endif
     }
 
@@ -192,6 +217,11 @@ namespace Engine
         }
 
         glfwSetWindowUserPointer(m_Window, &m_Data);
+#if defined(_WIN32)
+        SetPropW(glfwGetWin32Window(m_Window), kEventCallbackProperty, &m_Data.EventCallback);
+        s_GLFWWindowProcedure = reinterpret_cast<WNDPROC>(SetWindowLongPtrW(glfwGetWin32Window(m_Window),
+            GWLP_WNDPROC, reinterpret_cast<LONG_PTR>(SessionEndProcedure)));
+#endif
 
         glfwSetWindowCloseCallback(m_Window, [](GLFWwindow* window)
         {
@@ -337,8 +367,16 @@ namespace Engine
             return;
         glfwSetWindowShouldClose(m_Window, GLFW_FALSE);
         // The question must be visible: a close from the taskbar can hit a minimized window.
-        if (glfwGetWindowAttrib(m_Window, GLFW_ICONIFIED))
-            glfwRestoreWindow(m_Window);
+        if (!glfwGetWindowAttrib(m_Window, GLFW_ICONIFIED))
+            return;
+#if defined(_WIN32)
+        if (m_Specification.Background)
+        {
+            ShowWindow(glfwGetWin32Window(m_Window), SW_SHOWNOACTIVATE);
+            return;
+        }
+#endif
+        glfwRestoreWindow(m_Window);
     }
 
     void GLFWWindow::SetTitle(const std::string& title)

@@ -164,6 +164,7 @@ private:
     // Atmosphere solves slower than this hold a dragged value until release.
     float m_SlowSkySolveMilliseconds = 50.0f;
     void CommitAbandonedEnvironmentEdit();
+    void CommitHeldEnvironment();
     void RunEnvironmentSmoke();
     bool DrawMaterialAssetControls(Engine::AssetHandle handle);
     void HandleAssetWatchEvents();
@@ -221,11 +222,20 @@ private:
     void PerformProjectAction(ProjectAction action);
     void DrawUnsavedChangesDialog();
     void RunUnsavedChangesSmoke();
+    // Stores whatever an edit in progress has not stored yet: before a close, a save or a question.
+    void CommitPendingEdits();
+    void RunCloseSmokeFrame();
+    bool RefuseSaveOverUnreadableProject();
+    void OpenStartupProject();
     EditorUnsaved::ProjectMark m_SavedMark;
     ProjectAction m_PendingAction = ProjectAction::None;
     bool m_OpenUnsavedPrompt = false;
     std::string m_UnsavedPromptError;
     bool m_UnsavedPromptPreview = false;
+    std::string m_UnreadableProjectPath;
+    bool m_CloseSmokeRequested = false;
+    int m_CloseSmokeFrame = 0;
+    Engine::u64 m_CloseSmokeRevision = 0;
 
     // ---- Undo history (EditorLayerHistory.cpp) ----
     HistoryStoreType& History() { return *m_HistoryStore; }
