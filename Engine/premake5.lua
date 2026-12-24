@@ -176,7 +176,9 @@ project "Engine"
         "BASISD_SUPPORT_PVRTC2=0",
         "BASISD_SUPPORT_ETC2_EAC_A8=0",
         "BASISD_SUPPORT_ETC2_EAC_RG11=0",
-        "BASISD_SUPPORT_FXT1=0"
+        "BASISD_SUPPORT_FXT1=0",
+        -- libspng is compiled into Engine; without this its header declares DLL imports.
+        "SPNG_STATIC"
     }
 
     filter "system:windows"

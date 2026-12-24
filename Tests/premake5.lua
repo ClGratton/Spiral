@@ -111,6 +111,7 @@ project "EngineTests"
     filter "system:windows"
         systemversion "latest"
         defines { "GE_PLATFORM_WINDOWS" }
+        links { "gdi32", "user32", "shell32", "opengl32", "d3d12", "dxgi", "dxguid" }
 
     filter { "system:windows", "action:vs*" }
         buildoptions { "/bigobj" }

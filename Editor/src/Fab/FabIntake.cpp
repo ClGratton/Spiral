@@ -212,7 +212,7 @@ namespace Fab
             const size_t edgeBytes = static_cast<size_t>(std::min<u64>(edge.size(), file.Size()));
             if (!file.ReadAt(0, edge.data(), edgeBytes))
                 return false;
-            const auto* opening = std::find_if_not(edge.begin(), edge.begin() + edgeBytes, IsJsonWhitespace);
+            const auto opening = std::find_if_not(edge.begin(), edge.begin() + edgeBytes, IsJsonWhitespace);
             if (opening == edge.begin() + edgeBytes || *opening != '{')
                 return false;
             if (!file.ReadAt(file.Size() - edgeBytes, edge.data(), edgeBytes))
