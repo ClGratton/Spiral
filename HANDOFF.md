@@ -1063,3 +1063,13 @@ Debug build passes (vs2022). Automated runs (smoke/capture/benchmark args, scrip
 - Evidence: EngineTests 323/324, 1 skipped (`output/windows-fab/slice2-suite1.log`); `Scripts/TestEditorFabImport.ps1` passes in the unmodified Editor (`output/fab-import/smoke.log`, `reopen-d3d12.log`, `imported-model-d3d12.png`); headed D3D12 import of a ZIP and a zone-marked folder through the typed control (`live-import-editor.png`, `live-placed-reopened.png`).
 - Not proven: a real Fab download, a folder extracted by Explorer itself (the stream was written by the tests), and mouse or drag-and-drop input in the panel.
 - Placing a mesh puts it at the origin, inside the default cube of a new project, so a small model is hidden until it is moved.
+
+### Import and validation hardening on Windows (2026-12-24, Claude, local commits, not pushed)
+
+- Closes the four findings of `output/windows-fab/audit/findings.md`. Each one failed a new test first (`output/windows-fab/hardening/red-tests.log`). Linux was NOT compiled or run.
+- Freeze: project validation runs as a `std::packaged_task`, so its future becomes ready with a result, an exception, or when the job is dropped; a failure shows in the panel and the console. The import worker has the same protection (`PhaseGuard`), but no test can make its job disappear, so that part is by code only.
+- Names on disk become text with `Engine::PathToUtf8` (`Core/PathText.h`), never `path.string()`, which throws outside the ANSI code page.
+- Junctions: project validation refuses them like links. The generation move and the first manifest in a subdirectory (found while fixing) hold an entry inside the target directory, because NTFS does not turn a non-empty directory into a junction.
+- Lock: a delete-on-close `.spiral-commit.lock` in the project root replaces the global mutex. An account that can write to the project can still block a commit; one that cannot no longer can. An older Editor build running at the same time does not see the new lock.
+- Evidence: EngineTests 324/325, 1 skipped (`suite-final.log`), `TestEditorFabImport.ps1` passes (`smoke.log`), both in `output/windows-fab/hardening/`.
+- Open: a project FOLDER named outside the ANSI code page still cannot be opened with `--project` (`EditorLayerFab.cpp`, `CanonicalProjectPath`); it throws at startup. A disk read that never returns still blocks closing the Editor. No second Windows account was used.
