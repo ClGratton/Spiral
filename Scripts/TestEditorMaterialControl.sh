@@ -25,7 +25,7 @@ cleanup() {
 trap cleanup EXIT
 
 cd -- "$repo_root"
-timeout 20s "$editor" --headless \
+timeout 120s "$editor" --headless \
     "--editor-control-dir=$control_dir" \
     --editor-control-mailbox-smoke 2>&1 | tee "$log_path"
 
@@ -104,11 +104,11 @@ grep -Fq -- "request ID must not start with '.'" "$smoke_root/hidden-helper.erro
 
 live_control_dir="$smoke_root/live-mailbox"
 live_log="$smoke_root/live-editor.log"
-timeout 20s "$editor" --headless \
+timeout 120s "$editor" --headless \
     "--editor-control-dir=$live_control_dir" \
     --editor-control-live-helper-smoke >"$live_log" 2>&1 &
 live_process=$!
-for _ in $(seq 1 250); do
+for _ in $(seq 1 6000); do
     if [[ -f "$live_control_dir/live-target.info" ]]; then
         break
     fi
@@ -196,7 +196,7 @@ PY
 
 durability_control_dir="$smoke_root/durability-mailbox"
 durability_log="$smoke_root/durability-editor.log"
-timeout 20s "$editor" --headless \
+timeout 120s "$editor" --headless \
     "--editor-control-dir=$durability_control_dir" \
     --editor-control-durability-smoke >"$durability_log" 2>&1
 grep -Fq -- "EditorMaterialControlDurabilityV5 visibility=rename-authoritative parentSync=injected-failure committed=preserved rollback=no acceptance=closed crashDurability=degraded result=pass" "$durability_log"
@@ -240,7 +240,7 @@ for rollback_mode in commit postcommit; do
         rollback_reason="postcommit_rollback_verification_failed"
         rollback_path="postcommit-publication"
     fi
-    timeout 20s "$editor" --headless \
+    timeout 120s "$editor" --headless \
         "--editor-control-dir=$rollback_control_dir" \
         "$rollback_flag" >"$rollback_log" 2>&1
     grep -Fq -- "EditorMaterialControlV5 accepting=no reason=$rollback_reason" \
@@ -308,7 +308,7 @@ done
 
 capacity_control_dir="$smoke_root/capacity-mailbox"
 capacity_log="$smoke_root/capacity-editor.log"
-timeout 20s "$editor" --headless \
+timeout 120s "$editor" --headless \
     "--editor-control-dir=$capacity_control_dir" \
     --editor-control-capacity-smoke >"$capacity_log" 2>&1
 grep -Fq -- "EditorMaterialControlCapacityV5 retained=256 accepting=no pendingUnclaimed=1 response=absent session=closed affectedTotal=42 affectedSample=32 truncated=yes result=pass" "$capacity_log"

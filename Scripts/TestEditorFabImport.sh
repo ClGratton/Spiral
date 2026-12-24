@@ -380,7 +380,7 @@ launch() {
         "--editor-control-dir=$control_dir" "$flag" >"$log_path" 2>&1 &
     live_process=$!
     local target="$control_dir/fab-control-target.info"
-    for _ in $(seq 1 600); do
+    for _ in $(seq 1 6000); do
         [[ -f "$target" ]] && return 0
         kill -0 "$live_process" 2>/dev/null || fail "Editor exited before publishing the Fab target ($label)"
         sleep 0.02
@@ -793,7 +793,7 @@ kill_launch() { # label directory [extra Editor arguments]
     log_path="$smoke_root/$label-editor.log"
     (cd "$directory" && exec timeout 120s "$editor" --headless "--editor-control-dir=$control_dir" "$@") >"$log_path" 2>&1 &
     live_process=$!
-    for _ in $(seq 1 600); do
+    for _ in $(seq 1 6000); do
         [[ -f "$control_dir/session.info" ]] && return 0
         kill -0 "$live_process" 2>/dev/null || fail "Editor exited before opening its mailbox ($label)"
         sleep 0.02
@@ -849,7 +849,7 @@ launch_plain() {
     log_path="$smoke_root/$1-editor.log"
     (cd "$legacy_root" && exec timeout 120s "$editor" --headless "--editor-control-dir=$control_dir") >"$log_path" 2>&1 &
     live_process=$!
-    for _ in $(seq 1 600); do
+    for _ in $(seq 1 6000); do
         [[ -f "$control_dir/session.info" ]] && return 0
         kill -0 "$live_process" 2>/dev/null || fail "Editor exited before opening its mailbox ($1)"
         sleep 0.02

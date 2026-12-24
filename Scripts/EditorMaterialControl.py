@@ -944,7 +944,7 @@ def _build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--control-dir", required=True, type=Path)
     parser.add_argument("--expected-project", required=True, type=Path)
     parser.add_argument("--request-id", required=True)
-    parser.add_argument("--timeout-seconds", type=float, default=5.0)
+    parser.add_argument("--timeout-seconds", type=float, default=30.0)
     subcommands = parser.add_subparsers(dest="command", required=True)
     for name in ("inspect", "set"):
         action = subcommands.add_parser(name)
