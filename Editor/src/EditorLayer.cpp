@@ -428,6 +428,7 @@ void EditorLayer::OnAttach()
     }
     RefreshProjectLocation();
     InitializeRecovery(args);
+    m_AssetWatcher.SetPathResolver([this](std::string_view path) { return ResolveAssetSource(path); });
     if (!OpenCommandLineProject(args))
         OpenStartupProject();
     MarkProjectSaved();
@@ -568,6 +569,9 @@ void EditorLayer::OnAttach()
 
 void EditorLayer::OnDetach()
 {
+    // Cancels a copy that is still running and removes it.
+    m_SaveAs.reset();
+    m_SaveAsListing.reset();
     ShutdownRecovery();
     // The browser must close before ImGui and the renderer tear down.
     ShutdownFabIntegration();
@@ -642,11 +646,22 @@ void EditorLayer::OnUpdate(Engine::Timestep timestep)
     RunViewportClickSmoke();
     RunExposureCutSmoke();
     AdvanceSceneOriginRasterSmoke();
-    HandleAssetWatchEvents();
+    // While the project is copied, outside changes wait (SaveProjectAs copies one moment).
+    if (!m_SaveAs)
+        HandleAssetWatchEvents();
+    // Not with the other frame tests: this one also runs headless, where nothing is drawn.
+    if (m_RecoveryTest.starts_with("save-as:") && m_FrameCounter >= 5)
+    {
+        RunSaveAsTest(std::filesystem::path(m_RecoveryTest.substr(8)));
+        m_RecoveryTest.clear();
+        m_DiscardOnExit = true;
+        Engine::Application::Get().Close();
+    }
     AdvanceFocusAnimation(timestep);
     UpdateViewportNavigation(timestep);
 
-    UpdateFabIntegration();
+    if (!m_SaveAs)
+        UpdateFabIntegration();
     m_EditorMaterialControl.EnsureProjectIdentity(m_ProjectPath);
     RunEditorFabControlSmokeBeforeDrain();
     RunEditorMaterialControlSmokeBeforeDrain();
@@ -654,11 +669,12 @@ void EditorLayer::OnUpdate(Engine::Timestep timestep)
     RunEditorMaterialControlDurabilitySmokeBeforeDrain();
     RunEditorMaterialControlRollbackFailureSmokeBeforeDrain();
     const Engine::u64 applicationFrame = Engine::Application::Get().GetFrameIndex();
-    m_EditorMaterialControl.Drain(applicationFrame,
-        [this](const EditorMaterialControlRequest& request, Engine::u64 frame)
-        {
-            return ExecuteEditorMaterialControlRequest(request, frame);
-        });
+    if (!m_SaveAs)
+        m_EditorMaterialControl.Drain(applicationFrame,
+            [this](const EditorMaterialControlRequest& request, Engine::u64 frame)
+            {
+                return ExecuteEditorMaterialControlRequest(request, frame);
+            });
     RunEditorFabControlSmokeAfterDrain();
     RunEditorMaterialControlSmokeAfterDrain();
     RunEditorMaterialControlLiveHelperSmokeAfterDrain();
@@ -3132,6 +3148,15 @@ void EditorLayer::OnEvent(Engine::Event& event)
     if ((event.GetEventType() == Engine::EventType::WindowClose
             || event.GetEventType() == Engine::EventType::SessionEndQuery) && ImGui::GetCurrentContext())
     {
+        // A copy in progress is cancelled first; the close goes on once it is gone.
+        if (m_SaveAs)
+        {
+            CancelSaveAs();
+            const bool closing = event.GetEventType() == Engine::EventType::WindowClose;
+            m_CloseAfterSaveAs = closing;
+            event.Handled = closing || HasUnsavedChanges();
+            return;
+        }
         CommitPendingEdits();
         // The system may end the session whatever the answer is: copy at the next frame.
         m_RecoveryNow = event.GetEventType() == Engine::EventType::SessionEndQuery;
@@ -3142,6 +3167,9 @@ void EditorLayer::OnEvent(Engine::Event& event)
         }
         return;
     }
+    // Nothing changes the project while it is being copied.
+    if (m_SaveAs)
+        return;
     if (m_FabBrowser.OnEvent(event))
     {
         event.Handled = true;
@@ -6334,7 +6362,18 @@ void EditorLayer::RunSceneRenderSnapshotSmoke()
 
 bool EditorLayer::ImportGltfAsset(const std::filesystem::path& sourcePath)
 {
-    m_LastGltfImport = Engine::GltfImporter::Import(sourcePath, m_AssetRegistry);
+    // A model inside the project that is registered by its place in it is the same model
+    // when it is named by its full path, as after Save As.
+    std::filesystem::path source = sourcePath;
+    if (m_ProjectPathsRelativeToManifest && source.is_absolute())
+    {
+        const std::filesystem::path inside = source.lexically_normal().lexically_relative(m_ProjectRoot);
+        if (!inside.empty() && *inside.begin() != ".."
+            && m_AssetRegistry.FindAssetByPath(Engine::AssetType::Mesh, inside.generic_string()) != Engine::kInvalidAssetHandle)
+            source = inside;
+    }
+    m_LastGltfImport = Engine::GltfImporter::Import(source, m_AssetRegistry,
+        [this](std::string_view path) { return ResolveAssetSource(path); });
     if (!m_LastGltfImport.Succeeded)
     {
         m_ConsoleLines.emplace_back("glTF import failed: " + m_LastGltfImport.Error);
@@ -6346,7 +6385,7 @@ bool EditorLayer::ImportGltfAsset(const std::filesystem::path& sourcePath)
     {
         // A material that is already there may hold the user's edits, so a re-import leaves it alone.
         const Engine::MaterialAsset& imported = m_LastGltfImport.Materials[slot];
-        const std::filesystem::path materialPath = GetImportedMaterialPath(m_LastGltfImport.MeshAsset, sourcePath, slot);
+        const std::filesystem::path materialPath = GetImportedMaterialPath(m_LastGltfImport.MeshAsset, source, slot);
         const Engine::AssetHandle materialAsset = m_AssetRegistry.RegisterAsset(
             Engine::AssetType::Material, materialPath.generic_string(), imported.Name);
         if (m_MaterialLibrary.Get(materialAsset)
@@ -7643,6 +7682,7 @@ bool EditorLayer::LoadProject()
     PublishPresentationPolicy();
     PublishColorPipelineSettings();
     PublishSceneRenderingSettings();
+    RecookMissingModels(loadedRegistry);
     m_AssetRegistry = std::move(loadedRegistry);
     m_MaterialLibrary = std::move(loadedMaterials);
     Engine::Renderer::PublishArtifactResolvers(m_AssetRegistry, m_MaterialLibrary);
