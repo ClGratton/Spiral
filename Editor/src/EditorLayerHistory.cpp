@@ -370,6 +370,7 @@ void EditorLayer::ResetHistoryForProject(HistoryLabel baseLabel)
 {
     m_EditGestureTracker.Reset();
     m_EditGestureBefore.reset();
+    m_HeldEnvironment.reset();
     History().Reset(std::move(baseLabel));
     m_CameraEpoch = 0;
     m_LastEvictionNotice.clear();

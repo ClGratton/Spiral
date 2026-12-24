@@ -159,6 +159,11 @@ private:
     void DrawEnvironmentControls(Engine::Entity entity, const std::string& entityName);
     std::optional<Engine::SceneEnvironmentComponent> m_HeldEnvironment;
     Engine::Entity m_HeldEnvironmentEntity;
+    EditorHistory::EditProperty m_HeldEnvironmentProperty {};
+    // Atmosphere solves slower than this hold a dragged value until release.
+    float m_SlowSkySolveMilliseconds = 50.0f;
+    void CommitAbandonedEnvironmentEdit();
+    void RunEnvironmentSmoke();
     bool DrawMaterialAssetControls(Engine::AssetHandle handle);
     void HandleAssetWatchEvents();
     void RunAssetWatchSmokeMutation();

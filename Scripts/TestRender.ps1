@@ -400,6 +400,9 @@ Assert-SceneAntialiasing $Editor "d3d12" (Join-Path $Root "output/captures/edito
     param($FilePath, $Arguments, $Label, $Timeout)
     Invoke-BoundedProcess -FilePath $FilePath -Arguments $Arguments -Label $Label -TimeoutSeconds $Timeout
 }
+$PanelSmoke = Invoke-BoundedProcess -FilePath $Editor -Arguments @("--headless", "--editor-panel-ui-smoke") `
+    -Label "panel and environment UI smoke" -TimeoutSeconds $ChildTimeoutSeconds
+if ($PanelSmoke.TimedOut -or $PanelSmoke.ExitCode -ne 0) { throw "The panel and environment UI smoke failed." }
 . (Join-Path $PSScriptRoot "TestSupport/SceneEnvironment.ps1")
 Assert-SceneEnvironment $Editor "d3d12" (Join-Path $Root "output/captures/editor-viewport.bmp") $ChildTimeoutSeconds {
     param($FilePath, $Arguments, $Label, $Timeout)

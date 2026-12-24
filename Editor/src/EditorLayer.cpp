@@ -3106,6 +3106,7 @@ void EditorLayer::OnUiRender()
     DrawNewProjectDialog();
     DrawClearHistoryPopup();
     DrawFabIntegration();
+    CommitAbandonedEnvironmentEdit();
     EndOfFrameEditGestureFlush();
     PersistPanelVisibilityIfChanged();
 
@@ -4253,9 +4254,8 @@ void EditorLayer::DrawEnvironmentControls(Engine::Entity entity, const std::stri
         ImGui::TextWrapped("This scene has no directional light, so no sky or haze is drawn.");
 
     // A held value is one the drag shows but the Scene does not have yet.
-    if (!ImGui::IsAnyItemActive() || m_HeldEnvironmentEntity != entity)
-        m_HeldEnvironment.reset();
-    Engine::SceneEnvironmentComponent environment = m_HeldEnvironment.value_or(*sceneEntity->Environment);
+    Engine::SceneEnvironmentComponent environment = m_HeldEnvironment && m_HeldEnvironmentEntity == entity
+        ? *m_HeldEnvironment : *sceneEntity->Environment;
 
     const auto edit = [&](EditProperty property, bool edited)
     {
@@ -4267,7 +4267,7 @@ void EditorLayer::DrawEnvironmentControls(Engine::Entity entity, const std::stri
     // to repeat every frame of a drag (Debug builds), they apply on release.
     const auto editAir = [&](EditProperty property, bool edited)
     {
-        if (Engine::GetLastSkySolveMilliseconds() > 50.0f)
+        if (Engine::GetLastSkySolveMilliseconds() > m_SlowSkySolveMilliseconds)
         {
             if (ImGui::IsItemDeactivatedAfterEdit())
             {
@@ -4278,6 +4278,7 @@ void EditorLayer::DrawEnvironmentControls(Engine::Entity entity, const std::stri
             {
                 m_HeldEnvironment = environment;
                 m_HeldEnvironmentEntity = entity;
+                m_HeldEnvironmentProperty = property;
                 edited = false;
             }
         }
@@ -4322,6 +4323,21 @@ void EditorLayer::DrawEnvironmentControls(Engine::Entity entity, const std::stri
         ImGui::TextDisabled("Turn Haze on to set its strength.");
     ImGui::EndDisabled();
     ImGui::PopID();
+}
+
+// A held value normally reaches the Scene when its widget reports the release. A widget
+// that stops being drawn (the selection changed mid-edit) cannot, so it is stored here.
+void EditorLayer::CommitAbandonedEnvironmentEdit()
+{
+    if (!m_HeldEnvironment || (ImGui::IsAnyItemActive() && m_SelectedEntity == m_HeldEnvironmentEntity))
+        return;
+    const Engine::SceneEnvironmentComponent environment = *m_HeldEnvironment;
+    m_HeldEnvironment.reset();
+    const Engine::SceneEntity* owner = m_ActiveScene.TryGetEntity(m_HeldEnvironmentEntity);
+    if (!owner || !owner->Environment)
+        return;
+    DiscreteEdit(EditorHistory::MakeEditLabel(m_HeldEnvironmentProperty, owner->Name), [&]()
+    { return m_ActiveScene.AddEnvironmentComponent(m_HeldEnvironmentEntity, environment) != nullptr; });
 }
 
 bool EditorLayer::DrawMaterialAssetControls(Engine::AssetHandle handle)

@@ -15,7 +15,9 @@
 #include <chrono>
 #include <filesystem>
 #include <fstream>
+#include <functional>
 #include <iterator>
+#include <map>
 #include <stdexcept>
 #include <string>
 
@@ -252,6 +254,7 @@ bool EditorLayer::RunPanelUiSmokeFrame()
         m_PanelUiSmokeContext = nullptr;
         m_PanelVisible.fill(true);
         m_PanelVisiblePersisted = m_PanelVisible;
+        RunEnvironmentSmoke();
         Engine::Log::Info("PanelUiSmokeV1 frames=", kFrames,
             " panels=hierarchy,inspector,viewport,content,console,profiler,history hidden=each-once"
             " selection=cleared-stays-empty scrollRequest=consumed-or-dropped"
@@ -259,4 +262,244 @@ bool EditorLayer::RunPanelUiSmokeFrame()
         Engine::Application::Get().Close();
     }
     return true;
+}
+
+// Runs after the panel UI smoke, in its own ImGui context: the real Inspector, driven only
+// through ImGui's input queue, with the atmosphere solve treated once as fast and once as slow.
+void EditorLayer::RunEnvironmentSmoke()
+{
+    using EditorHistory::EditProperty;
+    using Environment = Engine::SceneEnvironmentComponent;
+    ImGuiContext* const previous = ImGui::GetCurrentContext();
+    ImGuiContext* const context = ImGui::CreateContext();
+    ImGui::SetCurrentContext(context);
+    ImGuiIO& io = ImGui::GetIO();
+    io.IniFilename = nullptr;
+    io.DisplaySize = ImVec2(1280.0f, 1600.0f);
+    unsigned char* pixels = nullptr;
+    int width = 0;
+    int height = 0;
+    io.Fonts->GetTexDataAsRGBA32(&pixels, &width, &height);
+
+    std::string step = "setup";
+    const auto expect = [&step](bool condition, const char* what)
+    {
+        if (!condition)
+            throw std::runtime_error("Environment smoke failed (" + step + "): " + what);
+    };
+    std::map<EditProperty, ImRect> widgets;
+    m_WidgetProbe = [&widgets](EditProperty property, const ImVec2& minimum, const ImVec2& maximum)
+    { widgets[property] = ImRect(minimum, maximum); };
+    ImGuiWindow* inspector = nullptr;
+    const auto frame = [&](int count = 1)
+    {
+        while (count-- > 0)
+        {
+            io.DeltaTime = 1.0f; // far apart, so two clicks are never a double click
+            ImGui::NewFrame();
+            ImGui::SetNextWindowPos(ImVec2(0.0f, 0.0f));
+            ImGui::SetNextWindowSize(ImVec2(520.0f, 1550.0f));
+            DrawInspectorPanel();
+            CommitAbandonedEnvironmentEdit();
+            EndOfFrameEditGestureFlush();
+            ImGui::Render();
+            inspector = ImGui::FindWindowByName("Inspector");
+        }
+    };
+    const auto moveTo = [&](ImVec2 position) { io.AddMousePosEvent(position.x, position.y); frame(2); };
+    const auto button = [&](bool down) { io.AddMouseButtonEvent(0, down); frame(2); };
+    const auto click = [&](ImVec2 position) { moveTo(position); button(true); button(false); };
+    const auto press = [&](ImGuiKey key)
+    {
+        io.AddKeyEvent(key, true);
+        frame(2);
+        io.AddKeyEvent(key, false);
+        frame(2);
+    };
+
+    const std::filesystem::path fixture = std::filesystem::temp_directory_path()
+        / ("spiral-environment-" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
+    expect(CreateNewProject("Environment Smoke", fixture), "could not create the fixture project");
+    const Engine::Entity sky = m_ActiveScene.GetEnvironmentEntity();
+    expect(static_cast<bool>(sky), "a new project has no environment");
+    m_SelectedEntity = sky;
+    frame(3);
+
+    const auto stored = [&](Engine::Entity entity) { return *m_ActiveScene.TryGetEntity(entity)->Environment; };
+    const auto rendered = [&] { return m_ActiveScene.ExtractRenderSnapshot(0, {}).Environment; };
+    const auto same = [](const Environment& a, const Environment& b)
+    {
+        return a.SkyEnabled == b.SkyEnabled && a.Turbidity == b.Turbidity && a.GroundColor.X == b.GroundColor.X
+            && a.GroundColor.Y == b.GroundColor.Y && a.GroundColor.Z == b.GroundColor.Z
+            && a.SunAngularRadiusDegrees == b.SunAngularRadiusDegrees && a.HazeEnabled == b.HazeEnabled
+            && a.HazeStrength == b.HazeStrength;
+    };
+    const auto shown = [&] { return m_HeldEnvironment.value_or(stored(sky)); };
+    // The frame of a labelled widget, without its label.
+    const auto box = [&](EditProperty property, const char* label)
+    {
+        expect(widgets.contains(property), "a widget was not drawn");
+        ImRect rect = widgets[property];
+        rect.Max.x -= ImGui::CalcTextSize(label).x + ImGui::GetStyle().ItemInnerSpacing.x;
+        return rect;
+    };
+    const auto at = [](const ImRect& rect, float fraction)
+    { return ImVec2(rect.Min.x + rect.GetWidth() * fraction, rect.GetCenter().y); };
+    // One gesture must be exactly one undo entry that restores what was there.
+    const auto oneEntry = [&](const Environment& before, const Environment& after, size_t depth)
+    {
+        expect(!same(before, after), "nothing changed");
+        expect(!m_HeldEnvironment, "a value is still held");
+        expect(same(stored(sky), after), "the value shown is not the value stored");
+        expect(same(rendered(), after), "the value shown is not the value rendered");
+        expect(History().UndoDepth() == depth + 1, "not exactly one undo entry");
+        expect(HasUnsavedChanges(), "the project is not marked unsaved");
+        expect(Undo() && same(stored(sky), before) && !HasUnsavedChanges(), "undo did not restore the saved value");
+        expect(Redo() && same(stored(sky), after), "redo did not restore the edit");
+        expect(SaveProject() && !HasUnsavedChanges(), "save failed");
+        m_SelectedEntity = sky; // undo and redo restore the recorded selection
+        frame(2);
+    };
+
+    for (const bool slow : { false, true })
+    {
+        m_SlowSkySolveMilliseconds = slow ? -1.0f : 1.0e9f;
+        const std::string speed = slow ? "slow " : "fast ";
+        const auto drag = [&](const std::string& name, ImVec2 from, ImVec2 to, bool live, bool switchSelection)
+        {
+            step = speed + name;
+            const Environment before = stored(sky);
+            const size_t depth = History().UndoDepth();
+            moveTo(from);
+            button(true);
+            moveTo(to);
+            const Environment atRelease = shown();
+            expect(same(stored(sky), live ? atRelease : before), live ? "did not apply live" : "was not held");
+            if (switchSelection)
+            {
+                m_SelectedEntity = m_PlayerStartEntity;
+                frame(2);
+            }
+            button(false);
+            frame(2);
+            m_SelectedEntity = sky;
+            frame(2);
+            oneEntry(before, atRelease, depth);
+        };
+
+        const ImRect sun = box(EditProperty::EnvironmentSunRadius, "Sun Size");
+        drag("sun drag", at(sun, 0.2f), at(sun, slow ? 0.6f : 0.4f), true, false);
+        const ImRect air = box(EditProperty::EnvironmentTurbidity, "Air Turbidity");
+        drag("turbidity drag", at(air, 0.3f), at(air, slow ? 0.9f : 0.7f), !slow, false);
+        drag("turbidity drag, selection switched", at(air, 0.2f), at(air, 0.5f), !slow, true);
+
+        const ImRect ground = box(EditProperty::EnvironmentGroundColor, "Ground Color");
+        const float swatch = ImGui::GetFrameHeight();
+        drag("ground number drag", at(ground, 0.1f), ImVec2(at(ground, 0.1f).x + 40.0f, ground.GetCenter().y), !slow, false);
+        step = speed + "picker";
+        click(ImVec2(ground.Max.x - swatch * 0.5f, ground.GetCenter().y));
+        expect(!context->OpenPopupStack.empty(), "the colour picker did not open");
+        const ImVec2 popup = context->OpenPopupStack.back().Window->Pos;
+        const float offset = slow ? 20.0f : 0.0f;
+        drag("picker drag", ImVec2(popup.x + 30.0f, popup.y + 60.0f + offset),
+            ImVec2(popup.x + 90.0f, popup.y + 90.0f + offset), !slow, false);
+        expect(!context->OpenPopupStack.empty(), "the colour picker closed during a drag");
+        drag("second picker drag", ImVec2(popup.x + 100.0f, popup.y + 100.0f),
+            ImVec2(popup.x + 60.0f, popup.y + 50.0f + offset), !slow, false);
+        click(ImVec2(900.0f, 1500.0f));
+        expect(context->OpenPopupStack.empty(), "the colour picker did not close");
+
+        // Ctrl+click turns a slider into a text field.
+        const auto type = [&](const char* text)
+        {
+            io.AddKeyEvent(ImGuiMod_Ctrl, true);
+            frame(2);
+            click(at(air, 0.5f));
+            io.AddKeyEvent(ImGuiMod_Ctrl, false);
+            frame(2);
+            io.AddInputCharactersUTF8(text);
+            frame(3);
+        };
+        const auto typed = [&](const char* name, const char* text, float value, const std::function<void()>& leave)
+        {
+            step = speed + name;
+            const Environment before = stored(sky);
+            const size_t depth = History().UndoDepth();
+            type(text);
+            leave();
+            frame(3);
+            m_SelectedEntity = sky;
+            frame(2);
+            Environment after = before;
+            after.Turbidity = value;
+            oneEntry(before, after, depth);
+        };
+        typed("typed, Enter", slow ? "2" : "7", slow ? 2.0f : 7.0f, [&] { press(ImGuiKey_Enter); });
+        typed("typed, clicked away", slow ? "3" : "8", slow ? 3.0f : 8.0f, [&] { click(ImVec2(400.0f, 1500.0f)); });
+        typed("typed, selection switched", slow ? "4" : "6", slow ? 4.0f : 6.0f,
+            [&] { m_SelectedEntity = m_PlayerStartEntity; });
+        expect(!m_ActiveScene.TryGetEntity(m_PlayerStartEntity)->Environment, "the value reached another entity");
+
+        step = speed + "typed, then another checkbox";
+        const Environment before = stored(sky);
+        const size_t depth = History().UndoDepth();
+        type("5");
+        click(ImVec2(widgets[EditProperty::EnvironmentHaze].Min.x + swatch * 0.5f,
+            widgets[EditProperty::EnvironmentHaze].GetCenter().y));
+        frame(3);
+        expect(stored(sky).Turbidity == 5.0f && stored(sky).HazeEnabled != before.HazeEnabled,
+            "the typed value or the click was lost");
+        expect(History().UndoDepth() > depth && History().UndoDepth() <= depth + 2, "wrong number of undo entries");
+        while (History().UndoDepth() > depth)
+            expect(Undo(), "undo failed");
+        expect(same(stored(sky), before), "undo did not restore both");
+        m_SelectedEntity = sky;
+        frame(2);
+    }
+
+    step = "add component";
+    m_SlowSkySolveMilliseconds = 1.0e9f;
+    expect(SaveProject(), "save failed");
+    CreateSceneEntity();
+    const Engine::Entity second = m_SelectedEntity;
+    expect(second != sky && !m_ActiveScene.TryGetEntity(second)->Environment, "no empty entity to add to");
+    frame(3);
+    const size_t depth = History().UndoDepth();
+    // Add Component is the last, full-width item of the Inspector.
+    click(ImVec2(inspector->Pos.x + 100.0f, inspector->DC.CursorMaxPos.y - ImGui::GetFrameHeight() * 0.5f));
+    expect(!context->OpenPopupStack.empty(), "the Add Component menu did not open");
+    const ImGuiWindow* menu = context->OpenPopupStack.back().Window;
+    // Third of Camera, Light, Scene Environment, Mesh Renderer on an empty entity.
+    click(ImVec2(menu->Pos.x + 30.0f, menu->Pos.y + ImGui::GetStyle().WindowPadding.y
+        + ImGui::GetTextLineHeightWithSpacing() * 2.0f + ImGui::GetTextLineHeight() * 0.5f));
+    expect(m_ActiveScene.TryGetEntity(second)->Environment.has_value() && History().UndoDepth() == depth + 1,
+        "Scene Environment was not added as one entry");
+    expect(HasUnsavedChanges(), "adding a component is not marked unsaved");
+    expect(Undo() && !m_ActiveScene.TryGetEntity(second)->Environment && Redo(), "undo of the added component");
+
+    step = "second environment";
+    frame(3);
+    const Environment first = stored(sky);
+    const ImRect sun = box(EditProperty::EnvironmentSunRadius, "Sun Size");
+    click(at(sun, 0.8f));
+    expect(stored(second).SunAngularRadiusDegrees > 3.0f && same(stored(sky), first) && same(rendered(), first),
+        "the second environment changed the first or the rendered sky");
+
+    step = "delete and save";
+    m_SelectedEntity = sky;
+    const Environment other = stored(second);
+    expect(DeleteSelectedEntity() && same(rendered(), other), "deleting the first did not hand the sky over");
+    expect(Undo() && same(rendered(), first), "undo of the delete");
+    expect(SaveProject() && LoadProject() && same(rendered(), first) && same(stored(second), other),
+        "the environments did not come back from disk");
+
+    m_WidgetProbe = nullptr;
+    m_HeldEnvironment.reset();
+    m_SlowSkySolveMilliseconds = 50.0f;
+    ImGui::SetCurrentContext(previous);
+    ImGui::DestroyContext(context);
+    std::error_code ignored;
+    std::filesystem::remove_all(fixture, ignored);
+    Engine::Log::Info("EnvironmentUiSmokeV1 speeds=fast,slow drags=sun,turbidity,ground,picker typed=enter,click,selection"
+        " addComponent=ok second=isolated delete=undone reload=ok result=pass");
 }
