@@ -391,7 +391,7 @@ namespace Engine
                 std::string boundsError;
                 if (!ValidateGltfBufferBounds(*m_Data, boundsError))
                     return Fail(std::move(boundsError));
-                if (cgltf_validate(m_Data.get()) != cgltf_result_success)
+                if (ValidateGltfStructure(*m_Data) != cgltf_result_success)
                     return Fail("glTF structure is invalid");
                 return true;
             }

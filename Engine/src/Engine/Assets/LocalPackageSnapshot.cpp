@@ -1,4 +1,5 @@
 #include "Engine/Assets/LocalPackageSnapshot.h"
+#include "Engine/Assets/GltfBounds.h"
 
 #include "Engine/Assets/WindowsFile.h"
 #include "Engine/Core/Sha256.h"
@@ -1934,7 +1935,7 @@ namespace Engine
             std::unique_ptr<cgltf_data, decltype(&cgltf_free)> document(rawDocument, cgltf_free);
             if (document->file_type != cgltf_file_type_gltf || !document->asset.version
                 || std::strcmp(document->asset.version, "2.0") != 0
-                || cgltf_validate(document.get()) != cgltf_result_success)
+                || ValidateGltfStructure(*document) != cgltf_result_success)
             {
                 error = "glTF structure is invalid";
                 return false;

@@ -1407,6 +1407,21 @@ namespace
             passed &= ExpectReject(fixture, "R-SCENE zero scenes", package, "no default scene");
         }
         {
+            // Two nodes no scene reaches: valid as a chain, invalid once the second closes a cycle.
+            Package package = MakeQuadPackage();
+            const size_t first = package.Doc.Nodes.size();
+            package.Doc.Nodes.push_back("{\"children\":[" + std::to_string(first + 1) + "]}");
+            package.Doc.Nodes.push_back("{}");
+            Prepared prepared;
+            PrepareFixture(fixture, package, prepared);
+            passed &= Expect(prepared, "unreachable node chain");
+            package.Doc.Nodes.back() = "{\"children\":[" + std::to_string(first) + "]}";
+            LocalPackageSnapshot snapshot;
+            std::string error;
+            passed &= Check(!CreateSnapshot(fixture, package, snapshot, error) && Contains(error, "glTF structure is invalid"),
+                "an unreachable node cycle is rejected");
+        }
+        {
             Package package = MakeQuadPackage(0);
             Gltf& doc = package.Doc;
             doc.AddImage(PngOf(2, 2, std::vector<Pixel>(4, Pixel { 1, 2, 3, 255 })), "image/png");

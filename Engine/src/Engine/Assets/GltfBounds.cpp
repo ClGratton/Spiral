@@ -2,9 +2,8 @@
 
 #include "Engine/Core/Base.h"
 
-#include "cgltf.h"
-
 #include <limits>
+#include <vector>
 
 namespace Engine
 {
@@ -98,5 +97,35 @@ namespace Engine
         }
         error.clear();
         return true;
+    }
+
+    cgltf_result ValidateGltfStructure(cgltf_data& data)
+    {
+        // A walk stops at the first node an earlier walk already cleared; meeting its own mark is a cycle.
+        std::vector<cgltf_size> walk(data.nodes_count, 0);
+        for (cgltf_size index = 0; index < data.nodes_count; ++index)
+        {
+            const cgltf_node* node = &data.nodes[index];
+            for (; node && walk[node - data.nodes] == 0; node = node->parent)
+                walk[node - data.nodes] = index + 1;
+            if (node && walk[node - data.nodes] == index + 1)
+                return cgltf_result_invalid_gltf;
+        }
+        for (cgltf_size scene = 0; scene < data.scenes_count; ++scene)
+            for (cgltf_size root = 0; root < data.scenes[scene].nodes_count; ++root)
+                if (data.scenes[scene].nodes[root]->parent)
+                    return cgltf_result_invalid_gltf;
+
+        // Both parent rules are settled, so cgltf checks everything else without its quadratic walk.
+        std::vector<cgltf_node*> parents(data.nodes_count);
+        for (cgltf_size index = 0; index < data.nodes_count; ++index)
+        {
+            parents[index] = data.nodes[index].parent;
+            data.nodes[index].parent = nullptr;
+        }
+        const cgltf_result result = cgltf_validate(&data);
+        for (cgltf_size index = 0; index < data.nodes_count; ++index)
+            data.nodes[index].parent = parents[index];
+        return result;
     }
 }

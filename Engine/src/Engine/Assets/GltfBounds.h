@@ -1,8 +1,8 @@
 #pragma once
 
-#include <string>
+#include "cgltf.h"
 
-struct cgltf_data;
+#include <string>
 
 namespace Engine
 {
@@ -20,4 +20,9 @@ namespace Engine
     //     has 1..count entries of unsigned indices, and fits its index and value bufferViews.
     // On failure `error` begins with "glTF structure is invalid" and names the violated rule.
     bool ValidateGltfBufferBounds(const cgltf_data& data, std::string& error);
+
+    // cgltf_validate with the same verdict in linear time. cgltf 1.15 looks for node cycles by
+    // walking every node's whole ancestor chain, so a small hostile file with one deep chain
+    // costs quadratic time. Call this instead of cgltf_validate. `data` is left unchanged.
+    cgltf_result ValidateGltfStructure(cgltf_data& data);
 }

@@ -322,7 +322,7 @@ namespace Engine
             return result;
         }
 
-        parseResult = cgltf_validate(document.get());
+        parseResult = ValidateGltfStructure(*document);
         if (parseResult != cgltf_result_success)
         {
             result.Error = "glTF validation failed: " + GetResultName(parseResult);
