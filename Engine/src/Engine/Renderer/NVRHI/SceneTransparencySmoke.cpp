@@ -821,6 +821,8 @@ namespace Engine
             occluding.AmbientOcclusionStrength = 2.0;
             if (!Renderer::SetSceneRenderingSettings(occluding))
                 return finish(false, "ambient occlusion settings");
+            // First of all, when no frame has drawn the map yet.
+            report("glass-alone-has-no-occlusion", WorstDifference(glassWithout, draw(glassOnly)), 0, "");
             const Picture occluded = draw(crevice);
             atLeast("occlusion-matters", WorstDifference(unoccluded, occluded), 20);
             report("empty-pane-leaves-the-occlusion-behind-it", WorstDifference(occluded, withPane(litEmpty)), 0, "");
@@ -844,7 +846,6 @@ namespace Engine
                         result[channel] += 0.5 * (1.0 - reflected) * b[channel];
                     return result;
                 });
-            report("glass-alone-has-no-occlusion", WorstDifference(glassWithout, draw(glassOnly)), 0, "");
 
             // Metered exposure and a picked background: it is not light, so it keeps its colour
             // beside glass and through it, from the first frame on, however bright the light is.

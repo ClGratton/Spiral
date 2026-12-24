@@ -91,7 +91,7 @@ namespace Engine
         // The surface shader declares both textures. Without ambient occlusion it never reads the
         // second one, so the shadow map stands in for it. `mapDrawn` is false in a frame without
         // solid surfaces, which has no map.
-        std::array<RHI::Texture*, 2> ReceiverTextures(RHI::Texture& shadowDepth, bool mapDrawn = true) const
+        std::array<RHI::Texture*, 2> ReceiverTextures(RHI::Texture& shadowDepth, bool mapDrawn) const
         {
             return { &shadowDepth, mapDrawn && m_AmbientOcclusion.IsInitialized() ? &m_AmbientOcclusion.GetVisibility() : &shadowDepth };
         }
@@ -174,7 +174,7 @@ namespace Engine
                     if (!m_TextureRuntime || !m_TextureRuntime->GetBindingTable()
                         || !lightPayload || !lightPayload->Gpu
                         || !commands->BindGraphicsSampledTextureTable(*m_TextureRuntime->GetBindingTable())
-                        || !commands->BindGraphicsSampledTextures(ReceiverTextures(shadowDepth))
+                        || !commands->BindGraphicsSampledTextures(ReceiverTextures(shadowDepth, !draws.empty()))
                         || !commands->BindGraphicsReadOnlyStructuredBuffer(*lightPayload->Gpu))
                         return false;
                     commands->SetGraphicsConstantBuffer(1, *skyConstants.Buffer);
@@ -933,7 +933,7 @@ namespace Engine
                 RHI::ShaderStage::Pixel);
             if (ambientOcclusion)
                 graph->AddRead(rasterPass, visibility, RHI::ResourceState::ShaderResource, RHI::ShaderStage::Pixel);
-            graph->SetPassCallback(rasterPass, [this, activePipeline, textureTable, lightPayload,
+            graph->SetPassCallback(rasterPass, [this, ambientOcclusion, activePipeline, textureTable, lightPayload,
                 hdrColor, depth, shadowDepth, lightGpu, width, height,
                 &rasterFrame, constantBuffers, skyConstants, draws](RenderGraph::ExecutionContext& context)
             {
@@ -948,7 +948,7 @@ namespace Engine
                 commands.SetGraphicsPipeline(*activePipeline);
                 if (!textureTable || !graphLightPayload || !graphShadow
                     || !commands.BindGraphicsSampledTextureTable(*textureTable)
-                    || !commands.BindGraphicsSampledTextures(ReceiverTextures(*graphShadow))
+                    || !commands.BindGraphicsSampledTextures(ReceiverTextures(*graphShadow, ambientOcclusion))
                     || !commands.BindGraphicsReadOnlyStructuredBuffer(*graphLightPayload)) return false;
                 commands.SetGraphicsConstantBuffer(1, *skyConstants->Buffer);
                 commands.SetViewport({ 0.0f, 0.0f, static_cast<float>(width), static_cast<float>(height), 0.0f, 1.0f });

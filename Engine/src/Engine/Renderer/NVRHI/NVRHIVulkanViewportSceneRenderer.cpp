@@ -69,7 +69,7 @@ namespace Engine
         // The surface shader declares both textures. Without ambient occlusion it never reads the
         // second one, so the shadow map stands in for it. `mapDrawn` is false in a frame without
         // solid surfaces, which has no map.
-        std::array<RHI::Texture*, 2> ReceiverTextures(RHI::Texture& shadowDepth, bool mapDrawn = true) const
+        std::array<RHI::Texture*, 2> ReceiverTextures(RHI::Texture& shadowDepth, bool mapDrawn) const
         {
             return { &shadowDepth, mapDrawn && m_AmbientOcclusion.IsInitialized() ? &m_AmbientOcclusion.GetVisibility() : &shadowDepth };
         }
@@ -150,7 +150,7 @@ namespace Engine
                     if (!m_TextureRuntime || !m_TextureRuntime->GetBindingTable()
                         || !lightPayload || !lightPayload->Gpu
                         || !commands->BindGraphicsSampledTextureTable(*m_TextureRuntime->GetBindingTable())
-                        || !commands->BindGraphicsSampledTextures(ReceiverTextures(shadowDepth))
+                        || !commands->BindGraphicsSampledTextures(ReceiverTextures(shadowDepth, !draws.empty()))
                         || !commands->BindGraphicsReadOnlyStructuredBuffer(*lightPayload->Gpu)) return false;
                     commands->SetGraphicsConstantBuffer(1, *skyConstants.Buffer);
                     commands->SetViewport({ 0.0f, 0.0f, static_cast<float>(width), static_cast<float>(height), 0.0f, 1.0f }); commands->SetScissorRect({ 0, 0, static_cast<int>(width), static_cast<int>(height) });
@@ -803,14 +803,14 @@ namespace Engine
             graph->AddRead(rasterPass, shadowDepth, RHI::ResourceState::ShaderResource, RHI::ShaderStage::Pixel);
             if (ambientOcclusion)
                 graph->AddRead(rasterPass, visibility, RHI::ResourceState::ShaderResource, RHI::ShaderStage::Pixel);
-            graph->SetPassCallback(rasterPass, [this, textureTable, hdrColor, depth, lightGpu, shadowDepth, width, height, &frame, constantBufferSet, skyConstants, draws](RenderGraph::ExecutionContext& context)
+            graph->SetPassCallback(rasterPass, [this, ambientOcclusion, textureTable, hdrColor, depth, lightGpu, shadowDepth, width, height, &frame, constantBufferSet, skyConstants, draws](RenderGraph::ExecutionContext& context)
             {
                 RHI::Texture* graphColor = context.GetTexture(hdrColor); RHI::Texture* graphDepth = context.GetTexture(depth); RHI::Texture* graphShadow = context.GetTexture(shadowDepth); RHI::CommandList& commands = context.GetCommandList();
                 RHI::Buffer* graphLightPayload = context.GetBuffer(lightGpu);
                 if (!graphColor || !graphDepth || !commands.BindViewportOutputs(*graphColor, graphDepth)) return false;
                 // Nothing to draw, and then no ambient occlusion to bind either.
                 if (!frame.HasValidView || frame.Instances.empty()) return true;
-                commands.SetGraphicsPipeline(*m_Pipeline); if (!textureTable || !graphLightPayload || !graphShadow || !commands.BindGraphicsSampledTextureTable(*textureTable) || !commands.BindGraphicsSampledTextures(ReceiverTextures(*graphShadow)) || !commands.BindGraphicsReadOnlyStructuredBuffer(*graphLightPayload)) return false; commands.SetGraphicsConstantBuffer(1, *skyConstants->Buffer); commands.SetViewport({ 0.0f, 0.0f, static_cast<float>(width), static_cast<float>(height), 0.0f, 1.0f }); commands.SetScissorRect({ 0, 0, static_cast<int>(width), static_cast<int>(height) });
+                commands.SetGraphicsPipeline(*m_Pipeline); if (!textureTable || !graphLightPayload || !graphShadow || !commands.BindGraphicsSampledTextureTable(*textureTable) || !commands.BindGraphicsSampledTextures(ReceiverTextures(*graphShadow, ambientOcclusion)) || !commands.BindGraphicsReadOnlyStructuredBuffer(*graphLightPayload)) return false; commands.SetGraphicsConstantBuffer(1, *skyConstants->Buffer); commands.SetViewport({ 0.0f, 0.0f, static_cast<float>(width), static_cast<float>(height), 0.0f, 1.0f }); commands.SetScissorRect({ 0, 0, static_cast<int>(width), static_cast<int>(height) });
                 for (const SceneMeshDraw& draw : draws) { commands.SetVertexBuffer(0, *draw.Bundle->VertexBuffer); commands.SetIndexBuffer(*draw.Bundle->IndexBuffer, RHI::IndexFormat::Uint32); commands.SetGraphicsConstantBuffer(0, *constantBufferSet->Allocations[draw.ConstantIndex].Buffer); commands.DrawIndexed(draw.Primitive.IndexCount, 1, draw.Primitive.FirstIndex, draw.Primitive.BaseVertex, 0); ++frame.IssuedDrawCount; }
                 return true;
             });
