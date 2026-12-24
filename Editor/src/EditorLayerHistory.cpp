@@ -486,7 +486,10 @@ void EditorLayer::DrawClearHistoryPopup()
     {
         FlushEditGesture();
         const size_t cleared = History().EntryCount();
+        const bool wasSaved = !HasUnsavedChanges();
         History().Reset(EditorHistory::MakeHistoryLabel("History cleared", "", EditorHistory::HistorySource::System));
+        if (wasSaved)
+            MarkProjectSaved();
         m_LastEvictionNotice.clear();
         AnnounceHistory("History cleared (" + std::to_string(cleared) + (cleared == 1 ? " entry)" : " entries)"));
         ImGui::CloseCurrentPopup();

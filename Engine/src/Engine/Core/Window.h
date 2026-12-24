@@ -53,6 +53,9 @@ namespace Engine
         virtual u32 GetWidth() const = 0;
         virtual u32 GetHeight() const = 0;
         virtual const std::string& GetTitle() const = 0;
+        virtual void SetTitle(const std::string& title) = 0;
+        // Withdraws a close request that a layer refused.
+        virtual void CancelClose() = 0;
         virtual bool ShouldClose() const = 0;
         virtual void RequestClose() = 0;
         virtual void SetSize(u32 width, u32 height) = 0;

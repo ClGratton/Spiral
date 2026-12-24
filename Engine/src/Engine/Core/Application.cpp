@@ -793,7 +793,6 @@ namespace Engine
             m_OpticalTriggerId = "mouse-button-" + std::to_string(button) + "-" + std::to_string(++m_OpticalTriggerSequence);
         }
         EventDispatcher dispatcher(event);
-        dispatcher.Dispatch<WindowCloseEvent>(GE_BIND_EVENT_FN(Application::OnWindowClose));
         dispatcher.Dispatch<WindowResizeEvent>(GE_BIND_EVENT_FN(Application::OnWindowResize));
 
         for (auto it = m_LayerStack.rbegin(); it != m_LayerStack.rend(); ++it)
@@ -802,6 +801,15 @@ namespace Engine
                 break;
 
             (*it)->OnEvent(event);
+        }
+
+        // Layers go first so that one can refuse a window close (unsaved work).
+        if (event.GetEventType() == EventType::WindowClose)
+        {
+            if (event.Handled)
+                m_Window->CancelClose();
+            else
+                dispatcher.Dispatch<WindowCloseEvent>(GE_BIND_EVENT_FN(Application::OnWindowClose));
         }
     }
 

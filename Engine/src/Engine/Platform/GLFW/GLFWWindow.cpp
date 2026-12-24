@@ -331,6 +331,23 @@ namespace Engine
             glfwPollEvents();
     }
 
+    void GLFWWindow::CancelClose()
+    {
+        if (!m_Window)
+            return;
+        glfwSetWindowShouldClose(m_Window, GLFW_FALSE);
+        // The question must be visible: a close from the taskbar can hit a minimized window.
+        if (glfwGetWindowAttrib(m_Window, GLFW_ICONIFIED))
+            glfwRestoreWindow(m_Window);
+    }
+
+    void GLFWWindow::SetTitle(const std::string& title)
+    {
+        m_Data.Title = title;
+        if (m_Window)
+            glfwSetWindowTitle(m_Window, title.c_str());
+    }
+
     bool GLFWWindow::ShouldClose() const
     {
         return m_Window && glfwWindowShouldClose(m_Window);

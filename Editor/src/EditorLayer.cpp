@@ -464,6 +464,9 @@ void EditorLayer::OnAttach()
     if (!OpenCommandLineProject(args)
         && (!std::filesystem::exists(m_ProjectPath) || !LoadProject()))
         EnsureDefaultSceneEntities();
+    MarkProjectSaved();
+    // Capture aid: one unsaved change, so that closing this window shows the question.
+    m_UnsavedPromptPreview = args.HasFlag("--editor-unsaved-preview");
     InitializeFabIntegration();
     PublishFramePacingPolicy();
     PublishPresentationPolicy();
@@ -3090,6 +3093,10 @@ void EditorLayer::OnUiRender()
     DrawProfilerPanel();
     DrawHistoryPanel();
     DrawProjectPanel();
+    if (m_UnsavedPromptPreview && m_FrameCounter == 2)
+        m_ProjectFramePacingPolicy.SmoothTargetFramesPerSecond += 1.0;
+    DrawUnsavedChangesDialog();
+    UpdateWindowTitle();
     DrawNewProjectDialog();
     DrawClearHistoryPopup();
     DrawFabIntegration();
@@ -3134,6 +3141,13 @@ void EditorLayer::OnEvent(Engine::Event& event)
     }
     // The page gets first refusal: it consumes events only while it owns keyboard
     // focus or pointer capture, and then no Editor shortcut or navigation sees them.
+    // Window close button and Alt+F4. Without a UI there is nothing to ask with.
+    if (event.GetEventType() == Engine::EventType::WindowClose && ImGui::GetCurrentContext() && HasUnsavedChanges())
+    {
+        RequestProjectAction(ProjectAction::Exit);
+        event.Handled = true;
+        return;
+    }
     if (m_FabBrowser.OnEvent(event))
     {
         event.Handled = true;
@@ -3426,12 +3440,9 @@ void EditorLayer::DrawMainMenuBar()
     if (ImGui::BeginMenu("File"))
     {
         if (ImGui::MenuItem("New Project"))
-            m_ShowNewProjectDialog = true;
+            RequestProjectAction(ProjectAction::NewProject);
         if (ImGui::MenuItem("Open Project"))
-        {
-            m_FabImport.AbandonForProjectChange();
-            LoadProject();
-        }
+            RequestProjectAction(ProjectAction::OpenProject);
         if (ImGui::MenuItem("Save Project"))
             SaveProject();
         if (ImGui::MenuItem("Save Scene"))
@@ -3440,7 +3451,7 @@ void EditorLayer::DrawMainMenuBar()
             SaveAssetRegistry();
         ImGui::Separator();
         if (ImGui::MenuItem("Exit"))
-            Engine::Application::Get().Close();
+            RequestProjectAction(ProjectAction::Exit);
         ImGui::EndMenu();
     }
 
@@ -3747,6 +3758,8 @@ void EditorLayer::DrawMainMenuBar()
         ImGui::EndMenu();
     }
 
+    ImGui::Separator();
+    ImGui::TextUnformatted(ProjectLabel().c_str());
     DrawHistoryStatus();
 
     ImGui::EndMenuBar();
@@ -7080,6 +7093,7 @@ bool EditorLayer::SaveProject()
         return false;
     }
 
+    MarkProjectSaved();
     Engine::Log::Info("Project saved: ", m_ProjectPath);
     Engine::Log::Info("Frame pacing policy saved: ",
         Engine::DescribeFramePacingPolicy(m_GameFramePacingSettings.Resolve(m_ProjectFramePacingPolicy)));
@@ -7110,6 +7124,7 @@ bool EditorLayer::CreateNewProject(std::string name, const std::filesystem::path
 
     const HistorySnapshot previousState = CaptureBeforeSnapshot();
     const HistoryStoreType::Mark previousHistory = History().SaveMark();
+    const EditorUnsaved::ProjectMark previousSavedMark = m_SavedMark;
     const Engine::u64 previousCameraEpoch = m_CameraEpoch;
     const std::string previousProjectPath = m_ProjectPath;
     const FabEditor::ProjectFabState previousFabProject = m_FabProject;
@@ -7155,6 +7170,7 @@ bool EditorLayer::CreateNewProject(std::string name, const std::filesystem::path
             Engine::Log::Error("Project-creation rollback could not restore history state");
         if (!Engine::Renderer::SetColorPipelineSettings(previousPublishedColorPipelineSettings))
             Engine::Log::Error("Project-creation rollback could not restore renderer color settings");
+        m_SavedMark = previousSavedMark;
         if (!History().LoadMark(previousHistory))
             Engine::Log::Error("Project-creation rollback could not restore the undo history");
         m_CameraEpoch = previousCameraEpoch;
@@ -7173,6 +7189,7 @@ bool EditorLayer::CreateNewProject(std::string name, const std::filesystem::path
             Engine::Log::Error("Project-creation rollback could not restore history state");
         if (!Engine::Renderer::SetColorPipelineSettings(previousPublishedColorPipelineSettings))
             Engine::Log::Error("Project-creation rollback could not restore renderer color settings");
+        m_SavedMark = previousSavedMark;
         if (!History().LoadMark(previousHistory))
             Engine::Log::Error("Project-creation rollback could not restore the undo history");
         m_CameraEpoch = previousCameraEpoch;
@@ -7375,6 +7392,7 @@ bool EditorLayer::LoadProject()
     SyncEditorCameraStateFromMainCamera(true);
     ResetFusionNavigationPivotFromSelectionOrScene();
 
+    MarkProjectSaved();
     Engine::Log::Info("Project loaded: ", m_ProjectPath);
     Engine::Log::Info("Frame pacing policy loaded: ",
         Engine::DescribeFramePacingPolicy(m_GameFramePacingSettings.Resolve(m_ProjectFramePacingPolicy)));

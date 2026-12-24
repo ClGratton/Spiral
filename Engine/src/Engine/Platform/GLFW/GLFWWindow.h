@@ -18,6 +18,8 @@ namespace Engine
         u32 GetHeight() const override { return m_Data.Height; }
         const std::string& GetTitle() const override { return m_Data.Title; }
         bool ShouldClose() const override;
+        void CancelClose() override;
+        void SetTitle(const std::string& title) override;
         void RequestClose() override;
         void SetSize(u32 width, u32 height) override;
         void SwapBuffers() override;
