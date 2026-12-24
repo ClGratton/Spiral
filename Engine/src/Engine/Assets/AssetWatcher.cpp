@@ -8,7 +8,11 @@
 #include <unordered_set>
 #include <utility>
 
-#if defined(GE_PLATFORM_LINUX)
+#if defined(_WIN32)
+    #define WIN32_LEAN_AND_MEAN
+    #define NOMINMAX
+    #include <Windows.h>
+#elif defined(GE_PLATFORM_LINUX)
     #include <sys/stat.h>
 #endif
 
@@ -161,10 +165,28 @@ namespace Engine
     AssetWatcher::Snapshot AssetWatcher::Capture(const std::filesystem::path& path)
     {
         Snapshot snapshot;
+        ++m_FileQueryCount;
+
+#if defined(_WIN32)
+        // One attribute query without opening the file. MSVC's directory_entry also opens it to
+        // read the hard link count, which doubles the cost. A link still needs its target opened.
+        WIN32_FILE_ATTRIBUTE_DATA data {};
+        if (!::GetFileAttributesExW(path.c_str(), GetFileExInfoStandard, &data))
+            return snapshot;
+        if ((data.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) == 0)
+        {
+            const auto join = [](DWORD high, DWORD low) { return (static_cast<std::uint64_t>(high) << 32) | low; };
+            snapshot.Exists = true;
+            // file_time_type counts the same 100 ns ticks since 1601 as FILETIME.
+            snapshot.LastWriteTime = std::filesystem::file_time_type(std::filesystem::file_time_type::duration(
+                static_cast<std::int64_t>(join(data.ftLastWriteTime.dwHighDateTime, data.ftLastWriteTime.dwLowDateTime))));
+            if ((data.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) == 0)
+                snapshot.Size = join(data.nFileSizeHigh, data.nFileSizeLow);
+            return snapshot;
+        }
+#endif
 
 #if !defined(GE_PLATFORM_LINUX)
-        // One attribute query: MSVC's directory_entry caches existence, type, size and time,
-        // where the four path-based calls each opened the file again.
         std::error_code error;
         const std::filesystem::directory_entry entry(path, error);
         if (error || !entry.exists(error) || error)
