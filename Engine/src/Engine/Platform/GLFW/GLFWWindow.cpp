@@ -24,6 +24,7 @@
     #include <GLFW/glfw3native.h>
 #endif
 
+#include <cstdio>
 #include <cstdlib>
 #include <stdexcept>
 #include <string>
@@ -169,7 +170,18 @@ namespace Engine
             SetWindowLongPtrW(handle, GWL_EXSTYLE, (GetWindowLongPtrW(handle, GWL_EXSTYLE) | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW) & ~WS_EX_APPWINDOW);
             // Right of every monitor: the person keeps the whole desktop, and rendering and present still run.
             const int offscreenX = GetSystemMetrics(SM_XVIRTUALSCREEN) + GetSystemMetrics(SM_CXVIRTUALSCREEN) + 100;
-            SetWindowPos(handle, HWND_BOTTOM, offscreenX, GetSystemMetrics(SM_YVIRTUALSCREEN), 0, 0, SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW);
+            int x = offscreenX;
+            int y = GetSystemMetrics(SM_YVIRTUALSCREEN);
+            // The caller may name another place, such as a virtual monitor: "x,y".
+            int requestedX = 0;
+            int requestedY = 0;
+            const char* position = std::getenv("GE_BACKGROUND_WINDOW_POSITION");
+            if (position && std::sscanf(position, "%d,%d", &requestedX, &requestedY) == 2)
+            {
+                x = requestedX;
+                y = requestedY;
+            }
+            SetWindowPos(handle, HWND_BOTTOM, x, y, 0, 0, SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW);
         }
         glfwWindowHint(GLFW_VISIBLE, GLFW_TRUE);
 #endif
