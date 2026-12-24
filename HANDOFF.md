@@ -22,7 +22,8 @@ Goal: a demo scene in the Editor that looks like a real lit 3D scene, then real 
 - MSAA shipped without the CMAA2 that contract section 8 pairs with it, because the coordinator had not read that section. CMAA2 is being added. A brief-checking hook was added and removed the same day: it proved that a line was copied, not understood. See Think First in `Docs/COORDINATOR.md`.
 - User decisions: default MSAA plus CMAA2; FXAA, TAA, and DLAA as options; every feature ships with its setting (`DESIGN.md`).
 - Merged locally, not pushed: scattering sky with haze (`c8f4a2f`) and tangents, normal maps, two-sided shading (`e822f1a`; 336 of 337 tests pass, 1 skipped, on its branch). Sky still weak: large flat glow around the sun, dull noon, hard line between ground and sky, black sky at night. `SceneSkySettings.h` has no Editor control yet.
-- In progress: (F) several materials per model and cut-out materials in imports, `G:/Spiral-worktrees/surface-detail`, branch `model-materials-20261224`.
+- Merged locally, not pushed: several materials per model and cut-outs (341 of 342 tests pass, 1 skipped, on its branch). `--capture-viewport-frame=N` captures after the panel layout has settled.
+- In progress: (I) accept ordinary published glTF files (optional extensions, texture transforms, vertex colors, static models with animations), tested on real sample models, `G:/Spiral-worktrees/surface-detail`, branch `tolerant-import-20261224`.
 - Merged locally, not pushed: the unsaved work question (`0930d0a`). Physical Alt+F4 is untested.
 - In progress: (H) scene environment component for sky and haze, `G:/Spiral-worktrees/antialiasing`, branch `scene-environment-20261224`.
 - Test captures of two frames show the panel with the previous frame's camera shape (1560x822 against 850x613), so objects look 0.73 as wide as they are. Let captures wait one more frame.
