@@ -153,6 +153,7 @@ namespace Engine
 
         const auto stateIt = m_ViewStates.find(request.StableViewId);
         ViewState candidate = stateIt == m_ViewStates.end() ? ViewState {} : stateIt->second;
+        const bool cut = !candidate.Initialized || request.DiscontinuousRelocation;
         const bool policyOrModeChanged = !candidate.Initialized
             || candidate.Mode != policy.OriginMode
             || candidate.Policy.Version != policy.Version
@@ -172,6 +173,7 @@ namespace Engine
             view.TranslationOriginPosition = cameraPosition;
             view.HasCanonicalTranslationOrigin = true;
             view.TemporalHistoryInvalidated = policyOrModeChanged || request.DiscontinuousRelocation;
+            view.Cut = cut;
             if (!view.Valid)
                 return {};
 
@@ -244,6 +246,7 @@ namespace Engine
         view.TranslationOriginPosition = originPosition;
         view.HasCanonicalTranslationOrigin = true;
         view.TemporalHistoryInvalidated = policyOrModeChanged || originChanged || request.DiscontinuousRelocation;
+        view.Cut = cut;
         return view;
     }
 

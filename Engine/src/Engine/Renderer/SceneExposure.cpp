@@ -99,6 +99,15 @@ namespace Engine
         return Hold(settings);
     }
 
+    double AutomaticExposure::Settle(const RendererColorPipelineSettings& settings)
+    {
+        Hold(settings);
+        m_Adapted = std::clamp(m_Metered,
+            settings.AutomaticMinimumEV100, settings.AutomaticMaximumEV100);
+        m_TakeOver = false;
+        return Hold(settings);
+    }
+
     bool AutomaticExposure::Observe(const SceneExposureMeasurement& measurement, u64 cut)
     {
         using Kind = SceneExposureMeasurement::Kind;

@@ -6202,6 +6202,9 @@ namespace
         request.DiscontinuousRelocation = true;
         const CameraView teleported = tracker.BuildView(request, snappedPolicy);
         request.DiscontinuousRelocation = false;
+        // The exposure of a view starts over at a cut, not when its floating origin moves.
+        if (!initial.Cut || !crossedForwardBand.TemporalHistoryInvalidated || crossedForwardBand.Cut || !teleported.Cut)
+            return false;
 
         TrackedCameraViewRequest secondView = request;
         secondView.StableViewId = 202;

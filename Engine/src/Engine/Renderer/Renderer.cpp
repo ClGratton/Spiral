@@ -83,6 +83,7 @@ namespace Engine
         SystemFramePacingClock s_FramePacingClock;
         SmoothFrametimePacer s_SmoothFrametimePacer;
         AtomicSharedPointer<SceneRenderSnapshot> s_SceneRenderSnapshot;
+        std::atomic<u64> s_SceneCutCount { 0 };
         AtomicSharedPointer<SceneRasterFrame> s_PreparedSceneRasterFrame;
         AtomicSharedPointer<SceneRasterFrame> s_SceneRasterFrame;
         Scope<RenderBackend> s_Backend;
@@ -765,6 +766,12 @@ namespace Engine
         return backend && backend->CaptureUiDrawDataOffscreen(drawData, width, height, outRgba);
     }
 
+    bool Renderer::ReadbackViewportColor(RHI::TextureReadback& outReadback)
+    {
+        NVRHIRenderBackend* backend = GetNVRHIBackend();
+        return backend && backend->ReadbackViewportColor(outReadback);
+    }
+
     UiTextureError Renderer::GetLastUiTextureError()
     {
         const NVRHIRenderBackend* backend = dynamic_cast<const NVRHIRenderBackend*>(s_Backend.get());
@@ -1104,9 +1111,16 @@ namespace Engine
 
     void Renderer::PublishSceneRenderSnapshot(SceneRenderSnapshot snapshot)
     {
+        if (!snapshot.Views.empty() && snapshot.Views.front().Camera.Cut)
+            ++s_SceneCutCount;
         std::shared_ptr<const SceneRenderSnapshot> published =
             std::make_shared<const SceneRenderSnapshot>(std::move(snapshot));
         s_SceneRenderSnapshot.Store(std::move(published));
+    }
+
+    u64 Renderer::GetSceneCutCount()
+    {
+        return s_SceneCutCount;
     }
 
     std::shared_ptr<const SceneRenderSnapshot> Renderer::GetSceneRenderSnapshot()

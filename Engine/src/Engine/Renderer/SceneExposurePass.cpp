@@ -7,8 +7,10 @@
 #include "Engine/Scene/SceneRenderSnapshot.h"
 
 #include <algorithm>
+#include <cmath>
 #include <cstring>
 #include <filesystem>
+#include <utility>
 
 namespace Engine
 {
@@ -19,6 +21,10 @@ namespace Engine
         constexpr u32 kGroupPixels = 32;
         // A view that was not lit for this long starts over instead of fading.
         constexpr double kLongestPauseSeconds = 1.0;
+        // A frame that is not shown yet is right within this.
+        constexpr double kSettledFrameStops = 0.02;
+        constexpr u32 kMostRenders = 5;
+        constexpr u32 kLongestWaitMilliseconds = 5000;
         static_assert(sizeof(SceneExposureHistogram) == kHistogramBytes);
     }
 
@@ -168,45 +174,67 @@ namespace Engine
 
     RendererColorPipelineSettings SceneExposurePass::BeginFrame(RHI::Device& device,
         const RendererColorPipelineSettings& project, const SceneRenderSnapshot* snapshot,
-        u32 sampleCount, bool meter)
+        const SceneRasterFrame* prepared, u32 sampleCount, bool surfaces)
     {
         m_Recording = nullptr;
         Collect(device);
+        const bool again = std::exchange(m_Again, false);
         if (project.ExposureMode != RendererExposureMode::Automatic)
         {
             // The GPU objects stay until the device is idle.
             m_Exposure.Reset();
             m_LastAdapted.reset();
             m_CutPending = true;
+            m_Settling = false;
             Renderer::PublishSceneExposureEV100(EffectiveExposureEV100(project));
             return project;
         }
-        if (snapshot && snapshot->FrameIndex != m_LastFrameIndex)
+        if (snapshot)
         {
-            const bool jumped = !snapshot->Views.empty()
-                && snapshot->Views.front().Camera.TemporalHistoryInvalidated;
-            m_CutPending = m_CutPending || jumped || snapshot->MainCameraEntity != m_LastCamera;
-            m_LastFrameIndex = snapshot->FrameIndex;
+            const u64 cutCount = Renderer::GetSceneCutCount();
+            m_CutPending = m_CutPending || cutCount != m_LastCutCount
+                || snapshot->MainCameraEntity != m_LastCamera || surfaces != m_LastSurfaces;
+            // Another shape shows other parts of the scene, for example when a panel
+            // opens. The outputs of that size are new, so the GPU was idle anyway.
+            if (!snapshot->Views.empty())
+            {
+                const Math::Mat4& projection = snapshot->Views.front().Camera.Projection;
+                const float aspect = projection.Values[5] / projection.Values[0];
+                m_CutPending = m_CutPending || !(std::abs(aspect - m_LastAspect) <= m_LastAspect * 1.0e-4f);
+                m_LastAspect = aspect;
+            }
+            m_LastCutCount = cutCount;
             m_LastCamera = snapshot->MainCameraEntity;
+            m_LastSurfaces = surfaces;
         }
 
-        double exposure = 0.0;
-        if (!meter)
-            exposure = m_Exposure.Hold(project);
-        else
+        const bool scene = snapshot && prepared && prepared->HasValidView;
+        m_Project = project;
+        m_FrameLit = scene && prepared->DebugVisualization.View == SceneDebugView::Lit;
+        if (!again)
         {
             const auto now = std::chrono::steady_clock::now();
             const double elapsed = m_LastAdapted
                 ? std::chrono::duration<double>(now - *m_LastAdapted).count() : 0.0;
-            exposure = m_Exposure.Advance(
-                project, m_CutPending || elapsed > kLongestPauseSeconds, elapsed);
-            m_LastAdapted = now;
-            m_CutPending = false;
+            const bool cut = scene && (m_CutPending || (m_FrameLit && elapsed > kLongestPauseSeconds));
+            if (cut || m_FrameLit)
+            {
+                m_Exposure.Advance(project, cut, elapsed);
+                m_LastAdapted = now;
+            }
+            m_CutPending = m_CutPending && !scene;
+            m_Settling = cut || (m_FrameLit && m_Exposure.AwaitsFirst());
+            m_Renders = 0;
+            m_SettleStart = now;
+        }
+        m_FrameEV100 = m_Exposure.Hold(project);
+        if (m_FrameLit || m_Settling)
+        {
             if (!m_Histogram && !m_Failed && !Initialize(device, sampleCount))
             {
                 m_Failed = true;
                 m_Histogram.reset();
-                Log::Error("Automatic exposure could not start on this GPU; the exposure stays at EV100 ", exposure);
+                Log::Error("Automatic exposure could not start on this GPU; the exposure stays at EV100 ", m_FrameEV100);
             }
             const auto free = std::find_if(m_Slots.begin(), m_Slots.end(),
                 [](const Slot& slot) { return !slot.Token.IsValid(); });
@@ -216,14 +244,48 @@ namespace Engine
                     free->Readback = CreateReadback(device);
                 if (free->Readback)
                 {
-                    free->EV100 = exposure;
+                    free->EV100 = m_FrameEV100;
                     free->Cut = m_Exposure.GetCut();
                     m_Recording = &*free;
                 }
             }
         }
-        Renderer::PublishSceneExposureEV100(exposure);
-        return ColorPipelineSettingsAtEV100(project, exposure);
+        m_Settling = m_Settling && m_Recording;
+        Renderer::PublishSceneExposureEV100(m_FrameEV100);
+        return ColorPipelineSettingsAtEV100(project, m_FrameEV100);
+    }
+
+    bool SceneExposurePass::SettleFrame(RHI::Device& device)
+    {
+        if (!m_Settling)
+            return false;
+        // All of the frame, so that it can be rendered again with the resources it
+        // just used. An idle device is not enough: a token can complete after it.
+        for (const RHI::CompletionToken& token : m_FrameTokens)
+            if (!device.WaitForCompletion(token, kLongestWaitMilliseconds))
+            {
+                Log::Error("Automatic exposure could not wait for its frame");
+                m_Settling = false;
+                return false;
+            }
+        Collect(device);
+        ++m_Renders;
+        const double wanted = m_Exposure.Settle(m_Project);
+        // The metered value does not depend on the exposure unless the light left the
+        // range a half float stores. Each render then moves the range by that much.
+        const bool right = std::abs(wanted - m_FrameEV100) <= kSettledFrameStops
+            || m_Renders == kMostRenders;
+        if (right)
+        {
+            m_Settling = false;
+            if (m_Renders > 1)
+                Log::Info("SceneExposureCutV1 cut=", m_Exposure.GetCut(), " EV100=", wanted, " renders=", m_Renders,
+                    " milliseconds=", std::chrono::duration<double, std::milli>(
+                        std::chrono::steady_clock::now() - m_SettleStart).count());
+        }
+        // A diagnostic view was replaced by the lit one for the meter.
+        m_Again = !right || !m_FrameLit;
+        return m_Again;
     }
 
     void SceneExposurePass::Submitted(const RenderGraph::CompileResult& compiled,
@@ -233,6 +295,8 @@ namespace Engine
             if (compiled.Passes[index].Pass.Index == pass.Index && index < executed.Completions.size())
                 m_Recording->Token = executed.Completions[index];
         m_Recording = nullptr;
+        if (m_Settling)
+            m_FrameTokens = executed.Completions;
     }
 
     void SceneExposurePass::ReleaseAfterDeviceIdle()
