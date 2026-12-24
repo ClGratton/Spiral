@@ -15,6 +15,7 @@
 #include <fstream>
 #include <stdexcept>
 #include <string>
+#include <utility>
 
 EditorUnsaved::ProjectMark EditorLayer::CurrentProjectMark() const
 {
@@ -306,7 +307,9 @@ void EditorLayer::RunUnsavedChangesSmoke()
 
     // Started on a manifest that cannot be read: the stand-in scene must not replace it.
     std::ofstream(m_ProjectPath, std::ios::trunc) << "damaged";
+    const bool attended = std::exchange(m_AttendedRun, true); // a run nobody watches stops here instead
     OpenStartupProject();
+    m_AttendedRun = attended;
     std::string kept;
     const bool saveRefused = !SaveProject() && !SaveAssetRegistry();
     std::getline(std::ifstream(m_ProjectPath), kept);

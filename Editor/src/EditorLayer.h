@@ -276,7 +276,6 @@ private:
     bool m_CloseAfterSaveAs = false;
     bool m_HoldSaveAs = false; // tests: the copy waits half way
     std::filesystem::path ResolveAssetSource(std::string_view path) const;
-    void RecookMissingModels(Engine::AssetRegistry& registry);
     // Save, or Save As when the project's own file cannot be read.
     void SaveProjectFromMenu();
     std::vector<ProjectMove> m_ProjectMoves;
@@ -298,6 +297,7 @@ private:
     void UpdateRecovery();
     void ShutdownRecovery();
     void RemoveRecoveredCopies();
+    void RemoveUnusedImports();
     bool RestoreRecoveryCopy(const EditorRecovery::Copy& copy, std::string& error);
     void DrawRecoveryDialog();
     void DrawEditorPreferences();
@@ -335,6 +335,7 @@ private:
     double m_RecoveryTestIdleFrame = 0.0;
     std::chrono::steady_clock::time_point m_RecoveryTestFrame {};
     EditorRecovery::Store m_Recovery;
+    EditorRecovery::Store m_WaitingCopies; // unattended runs: what others left, only read
     bool m_CloseSmokeRequested = false;
     int m_CloseSmokeFrame = 0;
     Engine::u64 m_CloseSmokeRevision = 0;
@@ -573,7 +574,6 @@ private:
     std::string m_ScenePath = "output/scenes/sample.spiral";
     std::string m_AssetRegistryPath = "output/assets/sample.assets";
     std::string m_AssetWatchSmokePath = "output/assets/watch-smoke.mesh";
-    std::string m_GltfImportSmokePath = "output/assets/gltf-smoke/triangle.gltf";
     std::string m_MaterialAssetSmokePath = "output/assets/material-smoke.spiralmat";
     std::array<std::string, 3> m_SceneOriginRasterCapturePaths = {
         "output/captures/scene-origin-a.bmp",
@@ -583,6 +583,8 @@ private:
     Engine::AssetRegistry m_AssetRegistry;
     Engine::AssetWatcher m_AssetWatcher;
     Engine::GltfImportResult m_LastGltfImport;
+    // The imported files that this Editor may still go back to; they stay on disk meanwhile.
+    std::vector<Engine::NativeFile> m_HeldImports;
     Engine::MaterialLibrary m_MaterialLibrary;
     Engine::FramePacingPolicy m_ProjectFramePacingPolicy;
     Engine::PresentationPolicy m_ProjectPresentationPolicy = Engine::PresentationPolicy::Synchronized;

@@ -146,6 +146,13 @@ namespace Engine
     // failure `lock` carries Exists when another holder has it.
     bool TryLockDirectory(const NativeFile& directory, NativeFile& lock);
 
+    // Keeps a real directory on disk against RemoveDirectoryUnlessHeld, from any process, until the
+    // result closes or the process dies. Closed when there is nothing to hold.
+    NativeFile HoldDirectory(const std::filesystem::path& path);
+    // Renames the directory to `doomed`, a free name beside it, and removes that tree; false leaves a
+    // held directory whole under its own name.
+    bool RemoveDirectoryUnlessHeld(const std::filesystem::path& path, const std::filesystem::path& doomed);
+
     // Flushes a private, finished tree. Windows also refuses hard links and alternate data streams,
     // which would let bytes outside the verified set travel with the tree.
     bool FlushTree(const std::filesystem::path& directory, std::string& error);

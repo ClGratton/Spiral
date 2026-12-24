@@ -10,6 +10,7 @@
 #include <algorithm>
 #include <cstdlib>
 #include <ctime>
+#include <iterator>
 #include <system_error>
 
 namespace
@@ -79,11 +80,15 @@ void EditorLayer::InitializeRecovery(const Engine::ApplicationCommandLineArgs& a
     // automated run by its arguments, also when GE_BACKGROUND_WINDOW=0 shows its window.
     m_AttendedRun = !folder.empty() || (!specification.Window.Headless && !specification.Window.Background
         && !Engine::Application::Get().GetWindow().IsBackground());
-    if (!m_AttendedRun)
-        return;
     std::error_code error;
-    m_Recovery.SetRoot(!folder.empty() ? fs::absolute(fs::path(std::string(folder)), error) : (UserDataFolder().empty()
-        ? fs::path() : UserDataFolder() / "Recovery"));
+    const fs::path root = !folder.empty() ? fs::absolute(fs::path(std::string(folder)), error)
+        : UserDataFolder().empty() ? fs::path() : UserDataFolder() / "Recovery";
+    if (!m_AttendedRun)
+    {
+        m_WaitingCopies.SetRoot(root);
+        return;
+    }
+    m_Recovery.SetRoot(root);
 }
 
 bool EditorLayer::IsEditInProgress() const
@@ -169,6 +174,24 @@ EditorRecovery::Content EditorLayer::MakeRecoveryContent()
     }
     content.EditCount = edits;
     return content;
+}
+
+// Removes the imports that the project, just saved, does not name. A recovery copy whose
+// question is not answered yet may name one, also when this run asks no questions.
+void EditorLayer::RemoveUnusedImports()
+{
+    Engine::AssetRegistry saved = m_AssetRegistry;
+    saved.SetCookedArtifactBasePath(ResolveProjectPath(m_AssetRegistryPath, false).parent_path());
+    EditorRecovery::FindResult waiting = (m_Recovery.Enabled() ? m_Recovery : m_WaitingCopies).Find(RecoveryProjectPath());
+    if (!waiting.Notes.empty())
+        return; // a copy that cannot be read may name any of them
+    std::vector<std::vector<Engine::NativeFile>> named;
+    for (EditorRecovery::Copy& copy : waiting.Copies)
+    {
+        copy.Registry.SetCookedArtifactBasePath(saved.GetCookedArtifactBasePath());
+        named.push_back(Engine::HoldLocalImports(copy.Registry));
+    }
+    Engine::RemoveLocalImportLeftovers(saved, Engine::LocalImportLeftovers::Unnamed);
 }
 
 void EditorLayer::RemoveRecoveredCopies()
@@ -304,6 +327,9 @@ bool EditorLayer::RestoreRecoveryCopy(const EditorRecovery::Copy& copy, std::str
         error = "its project settings are not valid";
         return false;
     }
+    // Undo and redo go to either side of this step, so no save may remove the imports of one.
+    std::vector<Engine::NativeFile> held = Engine::HoldLocalImports(state->AssetRegistry);
+    std::move(held.begin(), held.end(), std::back_inserter(m_HeldImports));
     if (copy.HasScene)
         AdoptDefaultEntitiesFromLoadedScene();
     m_ProjectFramePacingPolicy = copy.Manifest.FramePacingPolicy;

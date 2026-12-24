@@ -74,8 +74,8 @@ namespace Engine
     // Highest material slot used plus one; 1 for an ordinary single-material mesh.
     u32 GetMeshMaterialSlotCount(const MeshArtifact& artifact);
     std::filesystem::path GetCookedMeshArtifactPath(AssetHandle asset);
-    // A nonempty cooked root selects one immutable generation. Empty retains
-    // the legacy mutable import location used by existing cookers.
+    // A nonempty cooked root selects one immutable generation of a project. Empty
+    // is the Editor's shared folder, for generated content and earlier versions' imports.
     std::filesystem::path GetCookedMeshArtifactPath(AssetHandle asset,
         std::string_view cookedRoot, const std::filesystem::path& cookedArtifactBase);
     // The default Editor scene and the bounded backend raster fixtures share

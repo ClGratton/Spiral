@@ -436,7 +436,7 @@ namespace Engine
     bool AssetRegistry::LoadFromFile(const std::filesystem::path& path)
     {
         std::error_code pathError;
-        std::ifstream input(std::filesystem::absolute(path, pathError).lexically_normal());
+        std::ifstream input = OpenAtomicallyReplacedFile(std::filesystem::absolute(path, pathError).lexically_normal());
         if (pathError || !input)
         {
             Log::Error("Could not open asset registry for reading: ", PathToUtf8(path));

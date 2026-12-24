@@ -16,6 +16,7 @@
 #elif defined(GE_PLATFORM_LINUX) || defined(GE_PLATFORM_MACOS)
     #include <cstring>
     #include <fcntl.h>
+    #include <stdio.h>
     #include <sys/stat.h>
     #include <sys/syscall.h>
     #include <sys/types.h>
@@ -45,6 +46,34 @@ namespace Engine
             u32 m_Attempts = 0;
         };
 
+        std::string SystemReason(DWORD error)
+        {
+            switch (error)
+            {
+                case ERROR_SHARING_VIOLATION:
+                case ERROR_LOCK_VIOLATION: return "another program is using it";
+                case ERROR_ACCESS_DENIED: return "another program is using it, or this user may not change it";
+                case ERROR_WRITE_PROTECT: return "the disk is write-protected";
+                case ERROR_HANDLE_DISK_FULL:
+                case ERROR_DISK_FULL: return "the disk is full";
+                default: return "Windows error " + std::to_string(error);
+            }
+        }
+
+        // No Windows rename is one step for other openers: until it returns, the target's name can be
+        // missing (measured up to 86 ms when a busy PC preempts the writer inside it). This event
+        // exists for the length of the call, so a reader can tell that from a file that is not there.
+        constexpr wchar_t kReplacingFileEvent[] = L"Local\\SpiralReplacingFile";
+
+        bool IsReplacementInFlight()
+        {
+            const HANDLE replacing = ::OpenEventW(SYNCHRONIZE, FALSE, kReplacingFileEvent);
+            if (!replacing)
+                return ::GetLastError() != ERROR_FILE_NOT_FOUND;
+            ::CloseHandle(replacing);
+            return true;
+        }
+
         // Replacing a file must not silently change who can read it.
         bool CopyExistingDacl(const std::filesystem::path& from, const std::filesystem::path& to)
         {
@@ -68,6 +97,43 @@ namespace Engine
         }
     }
 #endif
+
+    bool ReplaceFileWith(const std::filesystem::path& temporary, const std::filesystem::path& path,
+        std::string& outError)
+    {
+#if defined(_WIN32)
+        // Someone who holds the old file without delete sharing blocks the rename briefly; retry for ~2 s.
+        for (RetryWindow retry;;)
+        {
+            const HANDLE replacing = ::CreateEventW(nullptr, TRUE, FALSE, kReplacingFileEvent);
+            const DWORD moveError = ::MoveFileExW(temporary.c_str(), path.c_str(),
+                MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH) ? ERROR_SUCCESS : ::GetLastError();
+            if (replacing)
+                ::CloseHandle(replacing);
+            if (moveError == ERROR_SUCCESS)
+                break;
+            const DWORD attributes = ::GetFileAttributesW(path.c_str());
+            const bool fixed = attributes != INVALID_FILE_ATTRIBUTES
+                && (attributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_READONLY));
+            if (fixed || (moveError != ERROR_ACCESS_DENIED && moveError != ERROR_SHARING_VIOLATION) || !retry.Wait())
+            {
+                outError = "could not replace the file: " + (!fixed ? SystemReason(moveError)
+                    : attributes & FILE_ATTRIBUTE_DIRECTORY ? "a folder has its name" : "it is marked read-only");
+                return false;
+            }
+        }
+#else
+        std::error_code renameError;
+        std::filesystem::rename(temporary, path, renameError);
+        if (renameError)
+        {
+            outError = "could not replace the file: " + renameError.message();
+            return false;
+        }
+#endif
+        outError.clear();
+        return true;
+    }
 
     bool WriteFileAtomically(const std::filesystem::path& path, std::string_view bytes,
         std::string& outError, bool* outDirectoryDurable)
@@ -109,7 +175,7 @@ namespace Engine
         }
         if (output == INVALID_HANDLE_VALUE)
         {
-            outError = "could not exclusively create the temporary file";
+            outError = "could not create the temporary file: " + SystemReason(::GetLastError());
             return false;
         }
         size_t offset = 0;
@@ -121,9 +187,9 @@ namespace Engine
             if (!::WriteFile(output, bytes.data() + offset, requested, &written, nullptr)
                 || written != requested)
             {
+                outError = "could not write the temporary file: " + SystemReason(::GetLastError());
                 ::CloseHandle(output);
                 ::DeleteFileW(temporary.c_str());
-                outError = "could not write the temporary file";
                 return false;
             }
             offset += written;
@@ -136,29 +202,12 @@ namespace Engine
             outError = "could not flush the temporary file";
             return false;
         }
-        // One rename, so a reader never finds the name missing (ReplaceFileW has that window).
-        // A reader that holds the old file without delete sharing blocks it briefly; retry for ~2 s.
-        bool published = false;
-        if (CopyExistingDacl(path, temporary))
-        {
-            RetryWindow retry;
-            do
-            {
-                published = ::MoveFileExW(temporary.c_str(), path.c_str(),
-                    MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH) != FALSE;
-                if (published)
-                    break;
-                const DWORD moveError = ::GetLastError();
-                if ((moveError != ERROR_ACCESS_DENIED && moveError != ERROR_SHARING_VIOLATION)
-                    || std::filesystem::is_directory(path, filesystemError))
-                    break;
-            } while (retry.Wait());
-        }
+        outError = "could not keep the file's access rights";
+        const bool published = CopyExistingDacl(path, temporary) && ReplaceFileWith(temporary, path, outError);
         if (!published)
         {
             ::CloseHandle(output);
             ::DeleteFileW(temporary.c_str());
-            outError = "could not atomically publish the file";
             return false;
         }
         // Windows always caches metadata, and MOVEFILE_WRITE_THROUGH promises a flush only for a move
@@ -223,10 +272,10 @@ namespace Engine
             }
             if (written < 0 && errno == EINTR)
                 continue;
+            outError = std::string("could not write the temporary file: ") + std::strerror(errno);
             close(output);
             unlinkat(parent, temporaryName.c_str(), 0);
             close(parent);
-            outError = "could not write the temporary file";
             return false;
         }
         const bool flushed = fsync(output) == 0;
@@ -240,9 +289,9 @@ namespace Engine
         }
         if (renameat(parent, temporaryName.c_str(), parent, targetName.c_str()) != 0)
         {
+            outError = std::string("could not replace the file: ") + std::strerror(errno);
             unlinkat(parent, temporaryName.c_str(), 0);
             close(parent);
-            outError = "could not atomically publish the file";
             return false;
         }
         directoryDurable = fsync(parent) == 0;
@@ -264,13 +313,24 @@ namespace Engine
         std::ifstream input(path, mode);
 #if defined(_WIN32)
         // shortcut: a permanently denied file also waits ~2 s before failing.
-        for (RetryWindow retry; !input && errno == EACCES;)
+        u32 absent = 0;
+        for (RetryWindow retry; !input;)
         {
-            std::error_code error;
-            if (std::filesystem::is_directory(path, error))
-                break;
-            if (!retry.Wait())
-                break;
+            const int openError = errno;
+            if (openError == ENOENT && !IsReplacementInFlight())
+            {
+                // The rename may have ended after the open failed; a file missing again does not exist.
+                if (++absent == 3)
+                    break;
+            }
+            else
+            {
+                absent = 0;
+                std::error_code error;
+                if ((openError != ENOENT && openError != EACCES) || std::filesystem::is_directory(path, error)
+                    || !retry.Wait())
+                    break;
+            }
             input.clear();
             input.open(path, mode);
         }
@@ -288,7 +348,7 @@ namespace Engine
             return DirectoryPublishStatus::Failed;
         }
 
-#if defined(GE_PLATFORM_LINUX)
+#if defined(GE_PLATFORM_LINUX) || defined(GE_PLATFORM_MACOS)
         std::error_code filesystemError;
         if (!finalDirectory.parent_path().empty())
         {
@@ -332,9 +392,14 @@ namespace Engine
             return DirectoryPublishStatus::Failed;
         }
 
+#if defined(GE_PLATFORM_MACOS)
+        const long renamed = ::renameatx_np(sourceParent, sourceName.c_str(),
+            finalParent, finalName.c_str(), RENAME_EXCL);
+#else
         constexpr unsigned int renameNoReplace = 1;
         const long renamed = ::syscall(SYS_renameat2, sourceParent, sourceName.c_str(),
             finalParent, finalName.c_str(), renameNoReplace);
+#endif
         const int renameError = renamed == 0 ? 0 : errno;
         DirectoryPublishStatus status = DirectoryPublishStatus::Published;
         if (renamed != 0)
@@ -344,7 +409,8 @@ namespace Engine
                 outError = "the final directory already exists";
                 status = DirectoryPublishStatus::AlreadyExists;
             }
-            else if (renameError == EINVAL || renameError == ENOSYS || renameError == EOPNOTSUPP)
+            else if (renameError == EINVAL || renameError == ENOSYS || renameError == EOPNOTSUPP
+                || renameError == ENOTSUP)
             {
                 outError = std::string("no-replace directory publication is unsupported here: ")
                     + std::strerror(renameError);

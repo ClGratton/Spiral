@@ -22,6 +22,7 @@
 #include <cmath>
 #include <cstdio>
 #include <filesystem>
+#include <map>
 #include <fstream>
 #include <iomanip>
 #include <limits>
@@ -273,12 +274,15 @@ namespace
             << "FabBrowser " << (settings.FabBrowserEnabled ? "Enabled" : "Disabled") << '\n'
             << "RecoveryCopySeconds " << settings.RecoveryCopySeconds << '\n';
         std::string error;
-        return Engine::WriteFileAtomically(path, output.str(), error);
+        if (Engine::WriteFileAtomically(path, output.str(), error))
+            return true;
+        Engine::Log::Error("Could not write editor settings ", Engine::PathToUtf8(path), ": ", error);
+        return false;
     }
 
     bool ReadEditorSettings(const std::filesystem::path& path, EditorSettings& outSettings)
     {
-        std::ifstream input(path);
+        std::ifstream input = Engine::OpenAtomicallyReplacedFile(path);
         if (!input)
             return false;
 
@@ -6130,44 +6134,129 @@ void EditorLayer::RunGltfImportSmoke()
   "meshes": [ { "name": "Smoke Triangle", "primitives": [ { "attributes": { "POSITION": 0 }, "material": 0, "mode": 4 } ] } ],
   "materials": [ { "name": "Smoke Leaf", "doubleSided": true } ]
 })";
-    constexpr std::array<float, 9> trianglePositions = {
-        0.0f, 0.0f, 0.0f,
-        1.0f, 0.0f, 0.0f,
-        0.0f, 1.0f, 0.0f
+    // A project of its own: this one is saved, copied and reopened.
+    namespace fs = std::filesystem;
+    const fs::path fixture = fs::temp_directory_path()
+        / ("spiral-gltf-import-" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
+    const auto cleanUp = [&]
+    {
+        std::error_code ignored;
+        m_HeldImports.clear();
+        fs::remove_all(fixture, ignored);
     };
-    const std::filesystem::path bufferPath = std::filesystem::path(m_GltfImportSmokePath).replace_extension(".bin");
+    const auto expect = [&](bool condition, const std::string& what)
+    {
+        if (condition)
+            return;
+        cleanUp();
+        throw std::runtime_error("glTF import smoke: " + what + (m_LastGltfImport.Error.empty() ? "" : " (" + m_LastGltfImport.Error + ")"));
+    };
+    const auto readFolder = [](const fs::path& folder)
+    {
+        std::map<fs::path, std::string> files;
+        for (const auto& entry : fs::recursive_directory_iterator(folder))
+            if (entry.is_regular_file())
+            {
+                std::ifstream input(entry.path(), std::ios::binary);
+                files[entry.path().lexically_relative(folder)].assign(std::istreambuf_iterator<char>(input), {});
+            }
+        return files;
+    };
+    const auto modelWidth = [this]
+    {
+        Engine::MeshArtifact artifact;
+        std::string error;
+        if (!Engine::Renderer::ResolvePublishedMeshArtifact(m_LastGltfImport.MeshAsset, artifact, error)
+            || artifact.Vertices.size() != 3 || artifact.Indices.size() != 3)
+            return -1.0f;
+        return std::abs(artifact.Vertices[0].Position[0] - artifact.Vertices[1].Position[0])
+            + std::abs(artifact.Vertices[1].Position[0] - artifact.Vertices[2].Position[0]);
+    };
 
-    if (!WriteTextFile(m_GltfImportSmokePath, source)
-        || !WriteBinaryFile(bufferPath, trianglePositions.data(), sizeof(trianglePositions))
-        || !ImportGltfAsset(m_GltfImportSmokePath))
-        throw std::runtime_error("glTF import smoke failed: " + m_LastGltfImport.Error);
+    expect(CreateNewProject("Import Smoke", fixture), "could not create the fixture project");
+    const fs::path root = m_ProjectRoot;
+    // The name is unique because the last check puts a file named by it into the Editor's shared folder.
+    const fs::path model = root / "Models" / (fixture.filename().string() + ".gltf");
+    const auto writeModel = [&](float width)
+    {
+        const std::array<float, 9> positions { 0.0f, 0.0f, 0.0f, width, 0.0f, 0.0f, 0.0f, 1.0f, 0.0f };
+        return WriteTextFile(model, source)
+            && WriteBinaryFile(model.parent_path() / "triangle.bin", positions.data(), sizeof(positions));
+    };
+    expect(writeModel(1.0f), "could not write the model");
+    const auto beforeImport = readFolder(root);
+    expect(ImportGltfAsset(model) && m_LastGltfImport.PartCount == 1 && m_LastGltfImport.VertexCount == 3
+        && m_LastGltfImport.TriangleCount == 1 && fs::exists(m_LastGltfImport.CookedPath) && modelWidth() == 2.0f,
+        "the model did not import");
+    expect(!m_LastGltfImport.CookedPath.lexically_relative(root).empty()
+        && *m_LastGltfImport.CookedPath.lexically_relative(root).begin() == "Assets", "the model was not stored in the project");
+    const Engine::AssetHandle mesh = m_LastGltfImport.MeshAsset;
+    const fs::path materialPath = GetImportedMaterialPath(mesh, m_LastGltfImport.SourcePath, 0);
+    const Engine::AssetHandle material = m_AssetRegistry.FindAssetByPath(
+        Engine::AssetType::Material, materialPath.generic_string());
+    const auto twoSided = [&]
+    {
+        const Engine::MaterialAsset* asset = m_MaterialLibrary.Get(material);
+        return asset && asset->Name == "Smoke Leaf" && asset->TwoSided;
+    };
+    expect(twoSided() && HasUnsavedChanges(), "the material did not arrive, or the import does not count as unsaved");
 
-    m_GltfImportSmokeCompleted = m_LastGltfImport.PartCount == 1
-        && m_LastGltfImport.VertexCount == 3
-        && m_LastGltfImport.TriangleCount == 1
-        && std::filesystem::exists(m_LastGltfImport.CookedPath);
-    Engine::MeshArtifact artifact;
-    std::string artifactError;
-    m_GltfImportSmokeCompleted = m_GltfImportSmokeCompleted
-        && Engine::Renderer::ResolvePublishedMeshArtifact(m_LastGltfImport.MeshAsset, artifact, artifactError)
-        && artifact.Vertices.size() == 3 && artifact.Indices.size() == 3;
-    // The file's material is saved once; importing again must not undo an edit made to it.
-    const std::vector<Engine::AssetMetadata> assets = m_AssetRegistry.GetAssets();
-    const auto material = std::find_if(assets.begin(), assets.end(), [](const Engine::AssetMetadata& asset)
-        { return asset.Type == Engine::AssetType::Material && asset.Name == "Smoke Leaf"; });
-    if (material == assets.end())
-        throw std::runtime_error("glTF import smoke lost the material");
-    const Engine::MaterialAsset* imported = m_MaterialLibrary.Get(material->Handle);
-    if (!imported || !imported->TwoSided || !std::filesystem::exists(ResolveProjectPath(material->SourcePath, true)))
-        throw std::runtime_error("glTF import smoke did not save the two-sided material");
-    Engine::MaterialAsset edited = *imported;
+    // The disk refuses the material: the saved project stays as it was, and the work stays open.
+    const fs::path materialFile = ResolveProjectPath(materialPath.string(), true);
+    const auto onlyImports = [&]
+    {
+        auto files = readFolder(root);
+        std::erase_if(files, [](const auto& file) { return file.first.generic_string().starts_with("Assets/imports/"); });
+        return files;
+    };
+    expect(onlyImports() == beforeImport, "an import that is not saved changed the project's files");
+    std::error_code error;
+    fs::create_directories(materialFile / "in the way", error);
+    expect(!SaveAssetRegistry() && onlyImports() == beforeImport, "the registry was saved without its material");
+    expect(!SaveProject() && onlyImports() == beforeImport && HasUnsavedChanges() && twoSided(),
+        "a material that cannot be written left half a project");
+    fs::remove_all(materialFile, error);
+    expect(SaveProject() && fs::is_regular_file(materialFile) && LoadProject() && twoSided() && modelWidth() == 2.0f,
+        "the import did not survive saving and opening");
+
+    // Importing again must not undo an edit made to the material, and changes no copy of the project.
+    const fs::path copy = fixture / "Copy";
+    fs::copy(root, copy, fs::copy_options::recursive, error);
+    expect(!error, "could not copy the project");
+    const auto copyBefore = readFolder(copy);
+    Engine::MaterialAsset edited = *m_MaterialLibrary.Get(material);
     edited.Roughness = 0.125f;
-    if (!m_MaterialLibrary.Set(material->Handle, edited) || !ImportGltfAsset(m_GltfImportSmokePath)
-        || m_MaterialLibrary.Get(material->Handle)->Roughness != 0.125f)
-        throw std::runtime_error("glTF re-import overwrote an edited material");
-    if (!m_GltfImportSmokeCompleted)
-        throw std::runtime_error("glTF import smoke produced an invalid cooked mesh artifact: " + artifactError);
+    expect(m_MaterialLibrary.Set(material, edited) && writeModel(3.0f) && ImportGltfAsset(model)
+        && m_LastGltfImport.MeshAsset == mesh && m_MaterialLibrary.Get(material)->Roughness == 0.125f && modelWidth() == 6.0f,
+        "importing again overwrote an edited material or did not update the model");
+    expect(SaveProject() && readFolder(copy) == copyBefore, "importing again changed a copy of the project");
+#if defined(_WIN32)
+    expect(std::distance(fs::directory_iterator(root / "Assets" / "imports"), fs::directory_iterator()) == 1,
+        "the replaced import was not removed by the save");
+#endif
+    const std::string projectPath = std::exchange(m_ProjectPath, (copy / m_ProjectManifestRelativePath).string());
+    RefreshProjectLocation();
+    expect(LoadProject() && modelWidth() == 2.0f && twoSided() && m_MaterialLibrary.Get(material)->Roughness != 0.125f,
+        "the copy does not show its own model");
+    m_ProjectPath = projectPath;
+    RefreshProjectLocation();
+    expect(LoadProject() && modelWidth() == 6.0f, "the original does not show its own model");
 
+    // A project of an earlier version has its model in the Editor's folder. Opening it takes a copy.
+    const fs::path shared = Engine::GetCookedMeshArtifactPath(mesh);
+    fs::create_directories(shared.parent_path(), error);
+    fs::copy_file(m_LastGltfImport.CookedPath, shared, error);
+    Engine::AssetRegistry earlier = m_AssetRegistry;
+    earlier.GetAsset(mesh)->CookedRoot.clear();
+    m_HeldImports.clear();
+    fs::remove_all(root / "Assets" / "imports", error);
+    const bool opened = !fs::exists(root / "Assets" / "imports")
+        && earlier.SaveToFile(ResolveProjectPath(m_AssetRegistryPath, false)) && LoadProject();
+    fs::remove(shared, error);
+    expect(opened && modelWidth() == 6.0f && LoadProject() && modelWidth() == 6.0f && !HasUnsavedChanges(),
+        "a project of an earlier version does not own its model after opening");
+    cleanUp();
+    m_GltfImportSmokeCompleted = true;
     Engine::Log::Info("glTF import smoke passed: ", m_LastGltfImport.CookedPath.string());
 }
 
@@ -6385,39 +6474,47 @@ void EditorLayer::RunSceneRenderSnapshotSmoke()
 
 bool EditorLayer::ImportGltfAsset(const std::filesystem::path& sourcePath)
 {
-    // A model inside the project that is registered by its place in it is the same model
-    // when it is named by its full path, as after Save As.
+    // On copies: the project gets the model with all of its materials, or nothing.
+    Engine::AssetRegistry registry = m_AssetRegistry;
+    Engine::MaterialLibrary materials = m_MaterialLibrary;
+    registry.SetCookedArtifactBasePath(ResolveProjectPath(m_AssetRegistryPath, false).parent_path());
+
+    // A file inside the project keeps its place when the project is copied or moved.
     std::filesystem::path source = sourcePath;
-    if (m_ProjectPathsRelativeToManifest && source.is_absolute())
-    {
-        const std::filesystem::path inside = source.lexically_normal().lexically_relative(m_ProjectRoot);
-        if (!inside.empty() && *inside.begin() != ".."
-            && m_AssetRegistry.FindAssetByPath(Engine::AssetType::Mesh, inside.generic_string()) != Engine::kInvalidAssetHandle)
+    if (m_ProjectPathsRelativeToManifest && source.is_absolute()
+        && registry.FindAssetByPath(Engine::AssetType::Mesh, source.generic_string()) == Engine::kInvalidAssetHandle)
+        if (const std::filesystem::path inside = source.lexically_normal().lexically_relative(m_ProjectRoot);
+            !inside.empty() && *inside.begin() != "..")
             source = inside;
+
+    m_LastGltfImport = Engine::GltfImporter::Import(source, registry,
+        [this](std::string_view path) { return ResolveAssetSource(path); });
+    for (size_t slot = 0; m_LastGltfImport.Succeeded && slot < m_LastGltfImport.Materials.size(); ++slot)
+    {
+        // A material that is already there may hold the user's edits, so a re-import leaves it alone.
+        // A new one is written with the project, like every other unsaved change.
+        const Engine::MaterialAsset& imported = m_LastGltfImport.Materials[slot];
+        const std::filesystem::path materialPath = GetImportedMaterialPath(
+            m_LastGltfImport.MeshAsset, m_LastGltfImport.SourcePath, slot);
+        const Engine::AssetHandle materialAsset = registry.RegisterAsset(
+            Engine::AssetType::Material, materialPath.generic_string(), imported.Name);
+        if (materials.Get(materialAsset)
+            || materials.Load(materialAsset, ResolveProjectPath(materialPath.string(), true)))
+            m_ConsoleLines.emplace_back("Kept the existing material: " + materialPath.generic_string());
+        else if (!materials.Set(materialAsset, imported))
+        {
+            m_LastGltfImport.Succeeded = false;
+            m_LastGltfImport.Error = "The project cannot hold a material at " + materialPath.generic_string();
+        }
     }
-    m_LastGltfImport = Engine::GltfImporter::Import(source, m_AssetRegistry,
-        [this](const std::filesystem::path& path) { return ResolveAssetSource(path.generic_string()); });
     if (!m_LastGltfImport.Succeeded)
     {
         m_ConsoleLines.emplace_back("glTF import failed: " + m_LastGltfImport.Error);
         Engine::Log::Error("glTF import failed: ", m_LastGltfImport.Error);
         return false;
     }
-
-    for (size_t slot = 0; slot < m_LastGltfImport.Materials.size(); ++slot)
-    {
-        // A material that is already there may hold the user's edits, so a re-import leaves it alone.
-        const Engine::MaterialAsset& imported = m_LastGltfImport.Materials[slot];
-        const std::filesystem::path materialPath = GetImportedMaterialPath(
-            m_LastGltfImport.MeshAsset, m_LastGltfImport.SourcePath, slot);
-        const Engine::AssetHandle materialAsset = m_AssetRegistry.RegisterAsset(
-            Engine::AssetType::Material, materialPath.generic_string(), imported.Name);
-        if (m_MaterialLibrary.Get(materialAsset)
-            || m_MaterialLibrary.Load(materialAsset, ResolveProjectPath(materialPath.string(), true)))
-            m_ConsoleLines.emplace_back("Kept the existing material: " + materialPath.generic_string());
-        else if (!m_MaterialLibrary.Set(materialAsset, imported) || !SaveMaterialAsset(materialAsset))
-            m_LastGltfImport.Note += " The material could not be saved to " + materialPath.generic_string();
-    }
+    m_AssetRegistry = std::move(registry);
+    m_MaterialLibrary = std::move(materials);
     if (!m_LastGltfImport.Note.empty())
     {
         m_ConsoleLines.emplace_back("glTF import: " + m_LastGltfImport.Note);
@@ -6426,9 +6523,10 @@ bool EditorLayer::ImportGltfAsset(const std::filesystem::path& sourcePath)
 
     m_AssetWatcher.SyncRegistry(m_AssetRegistry);
     Engine::Renderer::PublishArtifactResolvers(m_AssetRegistry, m_MaterialLibrary);
-    // The import registered assets and wrote cooked files; an undo snapshot taken before it
-    // would restore a registry without them while the files stay on disk.
+    // Undo cannot go back past an import, so the files it replaces are needed only until the
+    // next save, which removes them.
     InstallHistoryBarrier("Import glTF", "glTF import changed the project");
+    m_HeldImports = Engine::HoldLocalImports(m_AssetRegistry);
     m_ConsoleLines.emplace_back(
         "glTF imported: " + m_LastGltfImport.SourcePath + " ("
         + std::to_string(m_LastGltfImport.PartCount) + " part(s))");
@@ -7420,6 +7518,7 @@ bool EditorLayer::SaveProject()
     }
 
     MarkProjectSaved();
+    RemoveUnusedImports();
     Engine::Log::Info("Project saved: ", m_ProjectPath);
     Engine::Log::Info("Frame pacing policy saved: ",
         Engine::DescribeFramePacingPolicy(m_GameFramePacingSettings.Resolve(m_ProjectFramePacingPolicy)));
@@ -7463,8 +7562,10 @@ bool EditorLayer::CreateNewProject(std::string name, const std::filesystem::path
     m_ProjectPath = projectPath.string();
     RefreshProjectLocation();
     m_FabProject = {};
-    m_ScenePath = (projectRoot / "Scenes" / "Main.spiral").string();
-    m_AssetRegistryPath = (projectRoot / "Assets" / "assets.spiralassets").string();
+    // Relative to the manifest where the project is opened that way, so its folder can be moved.
+    const std::filesystem::path pathRoot = m_ProjectPathsRelativeToManifest ? std::filesystem::path() : projectRoot;
+    m_ScenePath = (pathRoot / "Scenes" / "Main.spiral").string();
+    m_AssetRegistryPath = (pathRoot / "Assets" / "assets.spiralassets").string();
     m_ProjectFramePacingPolicy = {};
     m_ProjectColorPipelineSettings = Engine::NewProjectColorPipelineSettings();
     m_ProjectSceneRendering = Engine::NewProjectSceneRenderingSettings();
@@ -7522,6 +7623,7 @@ bool EditorLayer::CreateNewProject(std::string name, const std::filesystem::path
         return false;
     }
 
+    m_HeldImports.clear();
     Engine::Log::Info("Project created: ", m_ProjectPath);
     m_ConsoleLines.emplace_back("Project created: " + m_ProjectPath);
     m_EditorMaterialControl.EnsureProjectIdentity(m_ProjectPath);
@@ -7695,6 +7797,24 @@ bool EditorLayer::LoadProject()
         return false;
     }
 
+    Engine::RemoveLocalImportLeftovers(loadedRegistry, Engine::LocalImportLeftovers::Interrupted);
+    std::vector<std::string> importNotes;
+    const bool adopted = Engine::GltfImporter::AdoptSharedImports(loadedRegistry, [&](std::string_view path)
+    {
+        const std::filesystem::path source = ResolveAssetSource(path);
+        std::error_code error;
+        return std::filesystem::exists(source, error) ? source
+            : ResolveAssetSource(Engine::FollowMovedProject(fabState, path));
+    }, importNotes);
+    Engine::FollowMovedProject(fabState, loadedRegistry);
+    if (adopted && !loadedRegistry.SaveToFile(ResolveProjectPath(manifest.AssetRegistryPath, false)))
+        importNotes.emplace_back("The project's own copies of its models are in use but could not be recorded; save the project");
+    for (const std::string& note : importNotes)
+    {
+        m_ConsoleLines.emplace_back(note);
+        Engine::Log::Warn(note);
+    }
+
     m_ScenePath = std::move(manifest.ScenePath);
     m_AssetRegistryPath = std::move(manifest.AssetRegistryPath);
     ResetFabProjectState(fabState, std::move(manifestSha256));
@@ -7706,7 +7826,6 @@ bool EditorLayer::LoadProject()
     PublishPresentationPolicy();
     PublishColorPipelineSettings();
     PublishSceneRenderingSettings();
-    RecookMissingModels(loadedRegistry);
     m_AssetRegistry = std::move(loadedRegistry);
     m_MaterialLibrary = std::move(loadedMaterials);
     Engine::Renderer::PublishArtifactResolvers(m_AssetRegistry, m_MaterialLibrary);
@@ -7719,6 +7838,7 @@ bool EditorLayer::LoadProject()
     SyncEditorCameraStateFromMainCamera(true);
     ResetFusionNavigationPivotFromSelectionOrScene();
 
+    m_HeldImports = Engine::HoldLocalImports(m_AssetRegistry);
     m_UnreadableProjectPath.clear();
     MarkProjectSaved();
     Engine::Log::Info("Project loaded: ", m_ProjectPath);
@@ -7778,7 +7898,7 @@ bool EditorLayer::RefuseSaveOverUnreadableProject()
 bool EditorLayer::SaveActiveScene()
 {
     CommitPendingEdits();
-    if (RefuseSaveOverUnreadableProject() || !SaveMaterialAssets())
+    if (RefuseSaveOverUnreadableProject())
         return false;
 
     if (!SaveAssetRegistry())
@@ -7807,7 +7927,8 @@ bool EditorLayer::SaveActiveScene()
 
 bool EditorLayer::SaveAssetRegistry()
 {
-    if (RefuseSaveOverUnreadableProject())
+    // A project does not open while its registry names a material that has no file.
+    if (RefuseSaveOverUnreadableProject() || !SaveMaterialAssets())
         return false;
     const std::filesystem::path registryPath = ResolveProjectPath(m_AssetRegistryPath, false);
     const bool saved = m_AssetRegistry.SaveToFile(registryPath);
@@ -7871,6 +7992,7 @@ bool EditorLayer::SaveMaterialAssets()
             if (!m_MaterialLibrary.Save(metadata.Handle, path))
             {
                 Engine::Log::Error("Material save failed: ", metadata.SourcePath);
+                m_ConsoleLines.emplace_back("Material save failed: " + metadata.SourcePath);
                 return false;
             }
 

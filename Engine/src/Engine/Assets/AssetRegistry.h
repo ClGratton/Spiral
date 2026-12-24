@@ -83,9 +83,16 @@ namespace Engine
 
         static AssetHandle GenerateStableHandle(AssetType type, std::string_view sourcePath);
         static std::string NormalizeSourcePath(std::string_view sourcePath);
-        // Empty means the legacy mutable cooked location. A nonempty root must be
-        // a canonical project-relative portable path before it can be published.
+        // Empty means the Editor's shared output/imports: generated content, and imports of
+        // earlier versions until the project opens. A nonempty root must be a canonical
+        // project-relative portable path before it can be published.
         static bool IsValidCookedRoot(std::string_view cookedRoot);
+        // A model or texture imported from a file into the project's own folder (LocalImports.h).
+        // Its source path may change with the project; the path inside the cooked file does not.
+        static bool IsProjectOwnedImport(const AssetMetadata& metadata)
+        {
+            return metadata.SourcePolicy == AssetSourcePolicy::PhysicalFile && !metadata.CookedRoot.empty();
+        }
 
     private:
         const AssetMetadata* FindByPath(AssetType type, std::string_view normalizedSourcePath) const;

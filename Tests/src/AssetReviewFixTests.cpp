@@ -3,10 +3,15 @@
 
 #include "Engine/Assets/AssetRegistry.h"
 #include "Engine/Assets/AssetWatcher.h"
+#include "Engine/Assets/FabProjectState.h"
 #include "Engine/Assets/GltfImporter.h"
+#include "Engine/Assets/LocalImports.h"
 #include "Engine/Assets/MaterialAsset.h"
 #include "Engine/Assets/MeshArtifact.h"
+#include "Engine/Assets/ProjectManifest.h"
 #include "Engine/Assets/TextureArtifact.h"
+#include "Engine/Core/PathText.h"
+#include "Engine/Scene/Scene.h"
 
 #include <algorithm>
 #include <atomic>
@@ -19,13 +24,15 @@
 #include <iostream>
 #include <iterator>
 #include <limits>
+#include <map>
 #include <sstream>
 #include <string>
 #include <string_view>
 #include <system_error>
 #include <vector>
 
-#if defined(GE_PLATFORM_LINUX)
+#if !defined(_WIN32)
+    #include <signal.h>
     #include <sys/wait.h>
     #include <unistd.h>
 #endif
@@ -260,6 +267,7 @@ namespace
             const AssetPathResolver& resolver = {})
         {
             WriteText(fixture.Path(gltfName), json);
+            registry.SetCookedArtifactBasePath(fixture.Path("Assets"));
             return GltfImporter::Import(fixture.Path(gltfName), registry, resolver);
         };
         WriteText(fixture.Path("tri.bin"), buffer);
@@ -323,6 +331,7 @@ namespace
             AssetRegistry withoutResolver;
             const GltfImportResult missing = GltfImporter::Import("models/tri.gltf", withoutResolver);
             AssetRegistry withResolver;
+            withResolver.SetCookedArtifactBasePath(fixture.Path("Assets"));
             const GltfImportResult found = GltfImporter::Import("models/tri.gltf", withResolver, resolver);
             passed &= Check(!missing.Succeeded && Contains(missing.Error, "no file"),
                 "the default search does not find a project-relative file outside the working directory");
@@ -710,6 +719,7 @@ namespace SpiralTests
         WriteText(fixture.Path("two.gltf"), json);
 
         AssetRegistry registry;
+        registry.SetCookedArtifactBasePath(fixture.Path("Assets"));
         const GltfImportResult first = GltfImporter::Import(fixture.Path("two.gltf"), registry);
         MeshArtifact mesh;
         std::string error;
@@ -760,6 +770,352 @@ namespace SpiralTests
         const GltfImportResult failed = GltfImporter::Import(fixture.Path("two.gltf"), registry);
         passed &= Check(!failed.Succeeded && registry.GetAssets().size() == assets && ReadText(first.CookedPath) == before,
             "a failed reimport changes nothing");
+        return passed;
+    }
+
+    // The oracle of these tests is the folder itself: every file with its bytes.
+    using FolderBytes = std::map<std::string, std::string>;
+    static FolderBytes ReadFolder(const std::filesystem::path& folder)
+    {
+        FolderBytes files;
+        std::error_code error;
+        for (std::filesystem::recursive_directory_iterator entry(folder, error); !error && entry != std::filesystem::recursive_directory_iterator();
+            entry.increment(error))
+            files[PathToUtf8(entry->path().lexically_relative(folder))]
+                = entry->is_regular_file() ? ReadText(entry->path()) : std::string("<folder>");
+        return files;
+    }
+
+    // A triangle `size` units long that wears one 1x1 texture.
+    static void WriteModel(const std::filesystem::path& file, const std::string& size)
+    {
+        std::string json = TriangleGltf("tri", "tri.bin", ",\"images\":[{\"uri\":\"data:image/png;base64,"
+            "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==\"}],"
+            "\"textures\":[{\"source\":0}],\"materials\":[{\"name\":\"Skin\",\"pbrMetallicRoughness\":"
+            "{\"baseColorTexture\":{\"index\":0}}}]");
+        json.replace(json.find("{\"mesh\":0}"), 10, "{\"mesh\":0,\"scale\":[" + size + "," + size + "," + size + "]}");
+        json.replace(json.find("\"indices\":1}"), 12, "\"indices\":1,\"material\":0}");
+        json.replace(json.find("{\"POSITION\":0}"), 14, "{\"POSITION\":0,\"TEXCOORD_0\":2}");
+        json.insert(json.find("],\"bufferViews\""), ",{\"bufferView\":0,\"componentType\":5126,\"count\":3,\"type\":\"VEC2\"}");
+        WriteText(file, json);
+        WriteText(file.parent_path() / "tri.bin", TriangleBuffer());
+    }
+
+    // `named` is the folder as the manifest writes it. Earlier versions named it absolutely, or from the
+    // Editor's working folder; empty is relative to the manifest.
+    static bool SaveProject(const std::filesystem::path& root, const AssetRegistry& registry, const std::filesystem::path& named)
+    {
+        ProjectManifest manifest;
+        manifest.ScenePath = PathToUtf8(named / "Scenes/Main.spiral");
+        manifest.AssetRegistryPath = PathToUtf8(named / "Assets/assets.spiralassets");
+        std::string error;
+        return registry.SaveToFile(root / "Assets/assets.spiralassets") && WriteText(root / "Scenes/Main.spiral", "scene")
+            && StoreProjectManifest(root / "game.spiralproject", manifest, error);
+    }
+
+    static float ModelSize(const AssetRegistry& registry, AssetHandle mesh)
+    {
+        MeshArtifact artifact;
+        std::string error;
+        float size = -1.0f;
+        if (ResolveMeshArtifact(registry, mesh, artifact, error))
+            for (const MeshArtifactVertex& vertex : artifact.Vertices)
+                size = std::max(size, std::abs(vertex.Position[0]));
+        return size;
+    }
+
+    static size_t ResolvedTextures(const AssetRegistry& registry)
+    {
+        size_t count = 0;
+        TextureArtifact texture;
+        std::string error;
+        for (const AssetMetadata& asset : registry.GetAssets())
+            count += asset.Type == AssetType::Texture
+                && ResolveTextureArtifact(registry, asset.Handle, TextureTargetProfile::RGBAFallback, texture, error);
+        return count;
+    }
+
+    bool TestCopiedProjectsKeepTheirOwnImports()
+    {
+        ScopedFixture fixture;
+        if (!Check(fixture.IsReady() && fixture.EnterAsWorkingDirectory(), "fixture root is available"))
+            return false;
+        const std::filesystem::path original = fixture.Path("original");
+        const std::filesystem::path source = fixture.Path("downloads/tri.gltf");
+        WriteModel(source, "1");
+        AssetRegistry registry;
+        registry.SetCookedArtifactBasePath(original / "Assets");
+        const GltfImportResult first = GltfImporter::Import(source, registry);
+        const AssetHandle material = registry.RegisterAsset(AssetType::Material, PathToUtf8(original / "Assets/skin.spiralmat"));
+        bool passed = Check(first.Succeeded && MaterialAsset {}.SaveToFile(original / "Assets/skin.spiralmat")
+            && SaveProject(original, registry, original), "the first project is made: " + first.Error);
+
+        // One copied, one made the same way that is then moved; both manifests name `original`.
+        const std::filesystem::path copy = fixture.Path("elsewhere/copy");
+        std::error_code error;
+        std::filesystem::create_directories(copy.parent_path(), error);
+        std::filesystem::copy(original, copy, std::filesystem::copy_options::recursive, error);
+        passed &= Check(!error, "the project folder is copied");
+        const FolderBytes originalBefore = ReadFolder(original);
+
+        FabProjectState opened;
+        std::string problem;
+        passed &= Check(LoadFabProjectState(copy, "game.spiralproject", {}, opened, problem)
+            && opened.Registry.GetCookedArtifactBasePath() == copy / "Assets" && opened.Registry.GetAsset(material)
+            && opened.Registry.GetAsset(material)->SourcePath == "Assets/skin.spiralmat"
+            && opened.Manifest.ScenePath == "Scenes/Main.spiral", "the copy opens its own files, not the original's: " + problem);
+        WriteModel(source, "3");
+        const GltfImportResult again = GltfImporter::Import(source, opened.Registry);
+        passed &= Check(again.Succeeded && again.MeshAsset == first.MeshAsset, "the copy imports the changed model again: " + again.Error);
+        passed &= Check(ModelSize(opened.Registry, first.MeshAsset) == 3.0f && ResolvedTextures(opened.Registry) == 1,
+            "the copy shows the new model with its texture");
+        passed &= Check(ModelSize(registry, first.MeshAsset) == 1.0f && ResolvedTextures(registry) == 1,
+            "the original still shows the old model");
+        passed &= Check(ReadFolder(original) == originalBefore, "no byte of the original project changed");
+
+        // Moved, with neither the old folder nor the source left.
+        const std::filesystem::path moved = fixture.Path("moved");
+        std::filesystem::rename(original, moved, error);
+        std::filesystem::remove_all(fixture.Path("downloads"), error);
+        FabProjectState movedState;
+        passed &= Check(LoadFabProjectState(moved, "game.spiralproject", {}, movedState, problem)
+            && ModelSize(movedState.Registry, first.MeshAsset) == 1.0f && ResolvedTextures(movedState.Registry) == 1,
+            "the moved project shows its model: " + problem);
+        passed &= Check(ReadFolder(moved) == originalBefore, "opening the moved project changes nothing");
+
+        // The same for a project that New Project named from the working folder.
+        AssetRegistry fromWorkingFolder = registry;
+        fromWorkingFolder.RegisterAsset(AssetType::Material, "output/projects/original/Assets/other.spiralmat");
+        MaterialAsset {}.SaveToFile(moved / "Assets/other.spiralmat");
+        FabProjectState relative;
+        passed &= Check(SaveProject(moved, fromWorkingFolder, "output/projects/original")
+            && LoadFabProjectState(moved, "game.spiralproject", {}, relative, problem)
+            && ModelSize(relative.Registry, first.MeshAsset) == 1.0f
+            && relative.Registry.FindAssetByPath(AssetType::Material, "Assets/other.spiralmat") != kInvalidAssetHandle,
+            "a project named from the working folder opens where it was moved to: " + problem);
+        return passed;
+    }
+
+    bool TestProjectsFromBeforeOwnTheirImportsAfterOpening()
+    {
+        ScopedFixture fixture;
+        if (!Check(fixture.IsReady() && fixture.EnterAsWorkingDirectory(), "fixture root is available"))
+            return false;
+        const std::filesystem::path source = fixture.Path("downloads/tri.gltf");
+        const std::filesystem::path shared = fixture.Path("output/imports");
+        WriteModel(source, "1");
+
+        // What an earlier version left: cooked files in the shared folder, registries that name no folder.
+        AssetRegistry maker;
+        maker.SetCookedArtifactBasePath(fixture.Path("maker"));
+        const GltfImportResult made = GltfImporter::Import(source, maker);
+        if (!Check(made.Succeeded, "the fixture model imports: " + made.Error))
+            return false;
+        AssetRegistry old;
+        std::error_code error;
+        std::filesystem::create_directories(shared / "gltf", error);
+        std::filesystem::create_directories(shared / "textures", error);
+        for (AssetMetadata asset : maker.GetAssets())
+        {
+            const bool mesh = asset.Type == AssetType::Mesh;
+            for (const auto& entry : std::filesystem::recursive_directory_iterator(fixture.Path("maker"), error))
+                if (entry.path().filename().string().starts_with(std::to_string(asset.Handle)))
+                    std::filesystem::copy_file(entry.path(), shared / (mesh ? "gltf" : "textures") / entry.path().filename(),
+                        std::filesystem::copy_options::overwrite_existing, error);
+            asset.CookedRoot.clear();
+            old.RegisterAsset(asset);
+        }
+        const std::filesystem::path one = fixture.Path("one"), two = fixture.Path("two"), three = fixture.Path("three");
+        bool passed = Check(SaveProject(one, old, {}) && SaveProject(two, old, {}) && SaveProject(three, old, {}),
+            "three projects of the earlier version use the same files");
+        const FolderBytes sharedBefore = ReadFolder(shared);
+        const FolderBytes twoBefore = ReadFolder(two);
+
+        const auto open = [&](const std::filesystem::path& root, AssetRegistry& registry, std::vector<std::string>& notes)
+        {
+            FabProjectState state;
+            std::string problem;
+            if (!LoadFabProjectState(root, "game.spiralproject", {}, state, problem))
+                return Check(false, "a project of the earlier version opens: " + problem);
+            if (GltfImporter::AdoptSharedImports(state.Registry, {}, notes))
+                state.Registry.SaveToFile(root / "Assets/assets.spiralassets");
+            return registry.LoadFromFile(root / "Assets/assets.spiralassets");
+        };
+        AssetRegistry first;
+        std::vector<std::string> notes;
+        passed &= Check(open(one, first, notes) && notes.empty(), "opening asks and says nothing" + (notes.empty() ? "" : ": " + notes[0]));
+        passed &= Check(ReadFolder(shared) == sharedBefore && ReadFolder(two) == twoBefore,
+            "opening one project changes neither the shared files nor another project");
+        const FolderBytes oneAfter = ReadFolder(one);
+        AssetRegistry firstAgain;
+        passed &= Check(open(one, firstAgain, notes) && ReadFolder(one) == oneAfter, "a second opening changes nothing");
+
+        // An earlier Editor imports into the shared folder again: nobody else notices.
+        MeshArtifact mesh;
+        std::string problem;
+        const std::filesystem::path sharedMesh = shared / "gltf" / (std::to_string(made.MeshAsset) + ".spiralmesh");
+        passed &= Check(LoadMeshArtifact(sharedMesh, mesh, problem), "the shared model loads");
+        for (MeshArtifactVertex& vertex : mesh.Vertices)
+            vertex.Position[0] *= 7.0f;
+        passed &= Check(StoreMeshArtifact(sharedMesh, mesh, problem) && ModelSize(first, made.MeshAsset) == 1.0f
+            && ResolvedTextures(first) == 1, "an opened project no longer depends on the shared folder");
+        // The oldest files: a texture name without its format, a model without the converter's mark.
+        for (const AssetMetadata& asset : old.GetAssets())
+            if (asset.Type == AssetType::Texture)
+                std::filesystem::rename(shared / "textures" / (std::to_string(asset.Handle) + ".rgba-fallback.spiraltexture"),
+                    shared / "textures" / (std::to_string(asset.Handle) + ".spiraltexture"), error);
+        std::filesystem::remove(std::filesystem::path(sharedMesh).concat(".converted"), error);
+        AssetRegistry second;
+        passed &= Check(open(two, second, notes) && ModelSize(second, made.MeshAsset) == 7.0f && ResolvedTextures(second) == 1,
+            "a project that was not opened yet shows what it showed before");
+        const GltfImportResult beside = GltfImporter::Import(source, second);
+        passed &= Check(beside.Succeeded && beside.MeshAsset != made.MeshAsset && ModelSize(second, made.MeshAsset) == 7.0f,
+            "a model of the earliest importer is still left as it is: " + beside.Error);
+
+        // The shared folder is gone: the source brings the model back; without it the project still opens.
+        std::filesystem::remove_all(shared, error);
+        WriteModel(source, "2");
+        const std::filesystem::path four = fixture.Path("four");
+        std::filesystem::copy(three, four, std::filesystem::copy_options::recursive, error);
+        AssetRegistry third;
+        passed &= Check(open(three, third, notes) && ModelSize(third, made.MeshAsset) == 2.0f && ResolvedTextures(third) == 1
+            && notes.size() == 1 && Contains(notes[0], "imported again"), "a missing model comes back from its source, and the user is told");
+        std::filesystem::remove_all(source.parent_path(), error);
+        const FolderBytes fourBefore = ReadFolder(four);
+        AssetRegistry fourth;
+        notes.clear();
+        passed &= Check(open(four, fourth, notes) && fourth.Contains(made.MeshAsset) && ReadFolder(four) == fourBefore
+            && notes.size() == 1 && Contains(notes[0], "missing"), "without the source the project opens unchanged, and the user is told");
+        return passed;
+    }
+
+    bool TestInterruptedImportsLeaveTheProjectAsItWas()
+    {
+        ScopedFixture fixture;
+        if (!Check(fixture.IsReady() && fixture.EnterAsWorkingDirectory(), "fixture root is available"))
+            return false;
+        const std::filesystem::path source = fixture.Path("downloads/tri.gltf");
+        const std::filesystem::path clean = fixture.Path("clean");
+        WriteModel(source, "1");
+        AssetRegistry registry;
+        registry.SetCookedArtifactBasePath(clean / "Assets");
+        const GltfImportResult first = GltfImporter::Import(source, registry);
+        bool passed = Check(first.Succeeded && SaveProject(clean, registry, {}), "the project is made: " + first.Error);
+        const FolderBytes before = ReadFolder(clean);
+        WriteModel(source, "3");
+
+        std::vector<std::string> steps;
+        const auto reimport = [&](const std::filesystem::path& root, AssetRegistry& target, size_t stopAt, ProjectCommitHookAction action)
+        {
+            std::error_code error;
+            std::filesystem::remove_all(root, error);
+            std::filesystem::copy(clean, root, std::filesystem::copy_options::recursive, error);
+            target.LoadFromFile(root / "Assets/assets.spiralassets");
+            size_t index = 0;
+            return GltfImporter::Import(source, target, {}, [&](std::string_view step)
+            {
+                if (stopAt == std::string::npos)
+                    steps.emplace_back(step);
+                return index++ == stopAt ? action : ProjectCommitHookAction::Continue;
+            });
+        };
+        AssetRegistry all;
+        passed &= Check(reimport(fixture.Path("all"), all, std::string::npos, {}).Succeeded && steps.size() >= 5
+            && ModelSize(all, first.MeshAsset) == 3.0f, "a reimport that nothing stops goes through all its steps");
+
+        for (size_t stop = 0; stop < steps.size(); ++stop)
+        {
+            const std::filesystem::path root = fixture.Path("stopped");
+            const std::string label = " (step " + std::to_string(stop) + ", " + steps[stop] + ")";
+            AssetRegistry target;
+            // After the files are in place a failure has nothing left to undo.
+            if (steps[stop] != "registry")
+            {
+                const GltfImportResult failed = reimport(root, target, stop, ProjectCommitHookAction::Fail);
+                passed &= Check(!failed.Succeeded && !failed.Error.empty() && ModelSize(target, first.MeshAsset) == 1.0f
+                    && ResolvedTextures(target) == 1, "after a failure the project shows the old model and its texture" + label);
+                passed &= Check(ReadFolder(root) == before, "a failure leaves every file as it was" + label);
+            }
+
+            passed &= Check(!reimport(root, target, stop, ProjectCommitHookAction::SimulateCrash).Succeeded, "the import dies" + label);
+            AssetRegistry reopened;
+            passed &= Check(reopened.LoadFromFile(root / "Assets/assets.spiralassets") && ModelSize(reopened, first.MeshAsset) == 1.0f
+                && ResolvedTextures(reopened) == 1, "after a kill the project shows the old model and its texture" + label);
+            // What opening the project does, and for finished files that no registry names, what the next save does.
+            RemoveLocalImportLeftovers(reopened, steps[stop] == "registry"
+                ? LocalImportLeftovers::Unnamed : LocalImportLeftovers::Interrupted);
+            passed &= Check(ReadFolder(root) == before, "after a kill nothing is left behind" + label);
+            const GltfImportResult retried = GltfImporter::Import(source, reopened);
+            passed &= Check(retried.Succeeded && ModelSize(reopened, first.MeshAsset) == 3.0f, "the import works the next time" + label);
+        }
+
+        // A real refusal of the disk: a file stands where the folder belongs.
+        const std::filesystem::path blocked = fixture.Path("blocked");
+        AssetRegistry empty;
+        empty.SetCookedArtifactBasePath(blocked / "Assets");
+        WriteText(blocked / "Assets/imports", "in the way");
+        const FolderBytes blockedBefore = ReadFolder(blocked);
+        const GltfImportResult refused = GltfImporter::Import(source, empty);
+        passed &= Check(!refused.Succeeded && !refused.Error.empty() && empty.GetAssets().empty()
+            && ReadFolder(blocked) == blockedBefore, "a folder that cannot be made fails the import and changes nothing");
+        return passed;
+    }
+
+    // Two Editors with one project: what one of them shows stays on disk while it runs.
+    bool TestSavingRemovesOnlyImportsNobodyUses()
+    {
+        ScopedFixture fixture;
+        if (!Check(fixture.IsReady() && fixture.EnterAsWorkingDirectory(), "fixture root is available"))
+            return false;
+        const std::filesystem::path source = fixture.Path("downloads/tri.gltf");
+        AssetRegistry other;
+        other.SetCookedArtifactBasePath(fixture.Path("Assets"));
+        WriteModel(source, "1");
+        const GltfImportResult first = GltfImporter::Import(source, other);
+        AssetRegistry saved = other;
+        WriteModel(source, "3");
+        const GltfImportResult second = GltfImporter::Import(source, saved);
+        bool passed = Check(first.Succeeded && second.Succeeded && first.CookedPath != second.CookedPath
+            && WriteText(fixture.Path("Assets/imports/notes/mine.txt"), "the user's"), "two imports of one model");
+        {
+            const std::vector<NativeFile> held = HoldLocalImports(other);
+            RemoveLocalImportLeftovers(saved, LocalImportLeftovers::Unnamed);
+            passed &= Check(ModelSize(other, first.MeshAsset) == 1.0f && ResolvedTextures(other) == 1,
+                "a replaced import stays complete while another Editor shows it");
+        }
+#if !defined(_WIN32)
+        // Another process holds it, then dies without releasing anything.
+        int ready[2] {};
+        if (!Check(::pipe(ready) == 0, "a pipe for the other process"))
+            return false;
+        const pid_t pid = ::fork();
+        if (pid == 0)
+        {
+            const std::vector<NativeFile> held = HoldLocalImports(other);
+            const char byte = held.empty() ? 'n' : 'y';
+            if (::write(ready[1], &byte, 1) == 1)
+                for (;;)
+                    ::pause();
+            ::_exit(1);
+        }
+        ::close(ready[1]);
+        char byte = 0;
+        passed &= Check(pid > 0 && ::read(ready[0], &byte, 1) == 1 && byte == 'y', "another process holds the import");
+        ::close(ready[0]);
+        RemoveLocalImportLeftovers(saved, LocalImportLeftovers::Unnamed);
+        passed &= Check(ModelSize(other, first.MeshAsset) == 1.0f && ResolvedTextures(other) == 1,
+            "a replaced import stays complete while another process holds it");
+        if (pid > 0)
+        {
+            ::kill(pid, SIGKILL);
+            ::waitpid(pid, nullptr, 0);
+        }
+#endif
+        RemoveLocalImportLeftovers(saved, LocalImportLeftovers::Unnamed);
+        passed &= Check(!std::filesystem::exists(first.CookedPath.parent_path().parent_path())
+            && ModelSize(saved, first.MeshAsset) == 3.0f && ResolvedTextures(saved) == 1
+            && ReadText(fixture.Path("Assets/imports/notes/mine.txt")) == "the user's",
+            "then it is removed; the import in use and the user's own files stay");
         return passed;
     }
 

@@ -189,6 +189,62 @@ namespace
 
     std::string g_SkipReason;
 
+    // Keeps what a test writes to stderr, so a failure can repeat it beside the test's name.
+    class StderrCapture final : public std::streambuf
+    {
+    public:
+        StderrCapture() : m_Previous(std::cerr.rdbuf(this)) {}
+        ~StderrCapture() override { std::cerr.rdbuf(m_Previous); }
+        StderrCapture(const StderrCapture&) = delete;
+        StderrCapture& operator=(const StderrCapture&) = delete;
+
+        std::string Take()
+        {
+            const std::lock_guard lock(m_Mutex);
+            return std::exchange(m_Text, {});
+        }
+
+    private:
+        int_type overflow(int_type character) override
+        {
+            if (traits_type::eq_int_type(character, traits_type::eof()))
+                return traits_type::not_eof(character);
+            const char value = traits_type::to_char_type(character);
+            return xsputn(&value, 1) == 1 ? character : traits_type::eof();
+        }
+
+        std::streamsize xsputn(const char* text, std::streamsize size) override
+        {
+            const std::lock_guard lock(m_Mutex);
+            m_Text.append(text, static_cast<size_t>(size));
+            return m_Previous->sputn(text, size);
+        }
+
+        int sync() override
+        {
+            const std::lock_guard lock(m_Mutex);
+            return m_Previous->pubsync();
+        }
+
+        std::streambuf* m_Previous;
+        std::mutex m_Mutex;
+        std::string m_Text;
+    };
+
+    void PrintFailureReason(const std::string& captured)
+    {
+        // The last lines: a hostile-input test can log hundreds before the check that failed.
+        constexpr size_t maximumLines = 40;
+        std::vector<std::string> lines;
+        std::istringstream input(captured);
+        for (std::string line; std::getline(input, line);)
+            lines.push_back(std::move(line));
+        if (lines.empty())
+            lines.push_back("the test printed no reason");
+        for (size_t index = lines.size() > maximumLines ? lines.size() - maximumLines : 0; index < lines.size(); ++index)
+            std::cout << "    " << lines[index] << '\n';
+    }
+
     enum class SelectionKind
     {
         Tier,
@@ -5120,6 +5176,7 @@ namespace
             5120, false, true, true, 4, signedByteNormals);
 
         AssetRegistry registry;
+        registry.SetCookedArtifactBasePath("output/tests/gltf-imports");
         const GltfImportResult authored = GltfImporter::Import(authoredFiles.first, registry);
         MeshArtifact authoredArtifact;
         std::string error;
@@ -5201,6 +5258,7 @@ namespace
             && signedByteConverted && signedShortConverted;
 
         std::error_code filesystemError;
+        std::filesystem::remove_all("output/tests/gltf-imports", filesystemError);
         for (const auto& files : { authoredFiles, fallbackFiles, clockwiseFiles, malformedFiles,
                  malformedTypeFiles, nonfiniteFiles, degenerateFiles, quantizedByteFiles,
                  quantizedShortFiles, quantizedMissingExtensionFiles, quantizedOptionalExtensionFiles,
@@ -14080,6 +14138,7 @@ int ReportGltfImports(const std::filesystem::path& folder)
     for (const std::filesystem::path& file : files)
     {
         AssetRegistry registry;
+        registry.SetCookedArtifactBasePath("output/tests/gltf-report");
         const GltfImportResult result = GltfImporter::Import(file, registry);
         std::cout << "GLTF\t" << file.generic_string() << '\t';
         MeshArtifact mesh;
@@ -14161,6 +14220,10 @@ int main(int argc, char** argv)
         INTEGRATION_TEST("Asset watcher resolves against an explicit project root and reports every transition", SpiralTests::TestAssetWatcherUsesExplicitProjectRootAndReportsEveryTransition),
         INTEGRATION_TEST("Asset watcher poll cost scales linearly with the asset count", SpiralTests::TestAssetWatcherScalesLinearlyWithAssetCount),
         INTEGRATION_TEST("glTF import places every node, mirrors into engine space and keeps earlier imports", SpiralTests::TestGltfImportPlacesEveryNodeAndKeepsEarlierImports),
+        INTEGRATION_TEST("Project imports: a copied or moved project keeps its own", SpiralTests::TestCopiedProjectsKeepTheirOwnImports),
+        INTEGRATION_TEST("Project imports: a project from before owns them after opening", SpiralTests::TestProjectsFromBeforeOwnTheirImportsAfterOpening),
+        INTEGRATION_TEST("Project imports: an interrupted one leaves the project as it was", SpiralTests::TestInterruptedImportsLeaveTheProjectAsItWas),
+        INTEGRATION_TEST("Project imports: saving removes only what nobody uses", SpiralTests::TestSavingRemovesOnlyImportsNobodyUses),
         INTEGRATION_TEST("glTF importer rejects unsupported geometry encodings escaping buffers and overflowing accessors", SpiralTests::TestGltfImporterRejectsUnsupportedEncodingsAndEscapingBuffers),
         INTEGRATION_TEST("Mesh and texture artifact loaders reject declared counts the file cannot supply", SpiralTests::TestMeshAndTextureArtifactsRejectDeclaredCountsTheFileCannotSupply),
         INTEGRATION_TEST("Mesh and texture artifact stores publish atomically across processes", SpiralTests::TestMeshAndTextureArtifactStoresPublishAtomicallyAcrossProcesses),
@@ -14456,6 +14519,7 @@ int main(int argc, char** argv)
         INTEGRATION_TEST("An atomic replacement is confirmed on disk and leaves no temporary file", SpiralTests::TestAtomicFileKeepsOldBytesUntilReplaced),
         INTEGRATION_TEST("Atomic file replacement keeps the mode, follows a symlinked directory and bounds temporary names", SpiralTests::TestAtomicFilePreservesModeFollowsSymlinkedParentAndBoundsTemporaryNames),
         INTEGRATION_TEST("Long paths work without the registry setting and keep the name refusals", SpiralTests::TestLongPathsWorkWithoutTheRegistrySetting),
+        INTEGRATION_TEST("A reader waits for a file being replaced and a blocked save keeps the old file and says why", SpiralTests::TestAtomicFileReadersWaitForReplacementAndBlockedSavesSayWhy),
         INTEGRATION_TEST("Frame task graph runs worker tasks on the caller when every worker is busy", SpiralTests::TestFrameTaskGraphRunsWorkerTasksWhenEveryWorkerIsBusy),
         INTEGRATION_TEST("Minimized application loop runs no UI phase, latches one decision and waits instead of spinning", SpiralTests::TestApplicationMinimizeLatchesOneUiDecisionAndBacksOff),
         INTEGRATION_TEST("Application teardown cancels layer jobs before the job system joins its workers", SpiralTests::TestApplicationShutdownCancelsLayerJobsBeforeJoiningWorkers),
@@ -14570,6 +14634,7 @@ int main(int argc, char** argv)
     g_TestExecutable = argv[0];
     Spiral::Tests::PrivateTempFolder temporary;
     Engine::Log::Init();
+    StderrCapture capturedStderr;
 
     const auto suiteStart = std::chrono::steady_clock::now();
     std::vector<TestResult> results;
@@ -14582,6 +14647,7 @@ int main(int argc, char** argv)
         const auto start = std::chrono::steady_clock::now();
         bool passed = false;
         g_SkipReason.clear();
+        capturedStderr.Take();
         try
         {
             passed = test->Function();
@@ -14607,6 +14673,7 @@ int main(int argc, char** argv)
         else
         {
             std::cout << "[  FAILED  ] " << test->Name << " (" << std::fixed << std::setprecision(3) << durationMs << " ms)\n";
+            PrintFailureReason(capturedStderr.Take());
             std::cerr << "  Rerun: \"" << argv[0] << "\" --test \"" << test->Name << "\"\n";
             ++failures;
         }
@@ -14627,6 +14694,11 @@ int main(int argc, char** argv)
 
     Engine::JobSystem::Get().Shutdown();
     Engine::Log::Shutdown();
+    if (failures != 0)
+    {
+        temporary.Keep();
+        std::cout << "The temporary files of this run are kept in " << std::filesystem::temp_directory_path().string() << '\n';
+    }
     std::cout << selected.size() - failures - skipped << "/" << selected.size() << " selected tests passed, "
         << skipped << " skipped\n";
     std::cout << "EngineTestSummaryV1 selection=\"" << selection
@@ -14638,7 +14710,5 @@ int main(int argc, char** argv)
         << " budgetExceeded=" << (budgetExceeded ? "yes" : "no")
         << " report=" << (options.ReportPath ? (reportWritten ? "written" : "failed") : "not-requested")
         << " skipped=" << skipped << '\n';
-    if (failures != 0)
-        temporary.Keep();
     return failures == 0 && !budgetExceeded && reportWritten ? 0 : 1;
 }

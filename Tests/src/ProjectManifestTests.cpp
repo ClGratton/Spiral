@@ -7,6 +7,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cerrno>
 #include <chrono>
 #include <filesystem>
 #include <fstream>
@@ -18,7 +19,9 @@
 #include <thread>
 #include <vector>
 
-#if defined(__linux__)
+#if defined(_WIN32)
+    #include <cstdlib>
+#elif defined(__linux__)
     #include <csignal>
     #include <sys/resource.h>
     #include <unistd.h>
@@ -730,6 +733,7 @@ namespace SpiralTests
             std::atomic<bool> done { false };
             std::atomic<u64> failedReads { 0 };
             std::atomic<u64> reads { 0 };
+            std::string firstFailedRead;
             std::thread reader([&]()
             {
                 while (!done.load(std::memory_order_acquire))
@@ -737,26 +741,49 @@ namespace SpiralTests
                     ProjectManifest manifest;
                     std::string readError;
                     MaterialAsset material;
-                    if (!LoadProjectManifest(manifestTarget, manifest, readError)
-                        || !(manifest == manifestA || manifest == manifestB)
-                        || !MaterialAsset::LoadFromFile(materialTarget, material)
-                        || (material.Name != "A" && material.Name != "B"))
+                    const auto started = std::chrono::steady_clock::now();
+                    std::string failure;
+                    errno = 0;
+                    if (!LoadProjectManifest(manifestTarget, manifest, readError))
+                        failure = "manifest did not load: " + readError;
+                    else if (!(manifest == manifestA || manifest == manifestB))
+                        failure = "manifest holds neither version";
+                    else if (errno = 0; !MaterialAsset::LoadFromFile(materialTarget, material))
+                        failure = "material did not load";
+                    else if (material.Name != "A" && material.Name != "B")
+                        failure = "material holds neither version: " + material.Name;
+                    if (!failure.empty())
+                    {
+                        failure += " (errno " + std::to_string(errno)
+#if defined(_WIN32)
+                            + ", system error " + std::to_string(_doserrno)
+#endif
+                            + ", after " + std::to_string(std::chrono::duration<double, std::milli>(
+                                std::chrono::steady_clock::now() - started).count()) + " ms, read "
+                            + std::to_string(reads.load(std::memory_order_relaxed)) + ")";
+                        if (firstFailedRead.empty())
+                            firstFailedRead = failure;
                         failedReads.fetch_add(1, std::memory_order_relaxed);
+                    }
                     reads.fetch_add(1, std::memory_order_relaxed);
                 }
             });
-            bool writesSucceeded = true;
-            for (u32 iteration = 0; iteration < 400 && writesSucceeded; ++iteration)
+            std::string writeFailure;
+            for (u32 iteration = 0; iteration < 400 && writeFailure.empty(); ++iteration)
             {
                 std::string writeError;
-                writesSucceeded = StoreProjectManifest(manifestTarget, iteration % 2 ? manifestA : manifestB, writeError)
-                    && (iteration % 2 ? materialA : materialB).SaveToFile(materialTarget);
+                if (!StoreProjectManifest(manifestTarget, iteration % 2 ? manifestA : manifestB, writeError))
+                    writeFailure = "manifest " + std::to_string(iteration) + ": " + writeError;
+                else if (!(iteration % 2 ? materialA : materialB).SaveToFile(materialTarget))
+                    writeFailure = "material " + std::to_string(iteration);
             }
             done.store(true, std::memory_order_release);
             reader.join();
-            Check(writesSucceeded, "400 alternating atomic replacements succeeded");
+            Check(writeFailure.empty(), "400 alternating atomic replacements succeeded; " + writeFailure);
             Check(reads.load() > 0 && failedReads.load() == 0,
-                "a concurrent reader never observed a missing, torn, or unknown manifest or material");
+                "a concurrent reader never observed a missing, torn, or unknown manifest or material; "
+                    + std::to_string(failedReads.load()) + " of " + std::to_string(reads.load())
+                    + " reads failed, first: " + firstFailedRead);
         }
 
         // ----- no-replace directory publication -----

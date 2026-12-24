@@ -111,7 +111,10 @@ namespace
             const fs::file_type type = entry->symlink_status(walk).type();
             if (type == fs::file_type::directory)
             {
-                if (name == ".fab-staging" || (name.starts_with(".") && name.find(".saving-") != std::string::npos)
+                if (name == ".fab-staging"
+                    // Another Editor's import that is not finished (LocalImports.h).
+                    || (name.starts_with(".staging-") && entry->path().parent_path().filename() == "imports")
+                    || (name.starts_with(".") && name.find(".saving-") != std::string::npos)
                     || (!skip.empty() && fs::equivalent(entry->path(), skip, ignored)))
                     entry.disable_recursion_pending();
             }
@@ -164,7 +167,13 @@ struct EditorLayer::SaveAsJob
     Engine::AssetRegistry Registry;
     Engine::ProjectManifest Manifest;
     std::vector<Entry> Named; // what the registry and the manifest name
-    std::vector<std::pair<fs::path, std::string>> Packages; // folder below the cooked base, asset name
+    struct Package
+    {
+        fs::path Folder; // below the cooked base
+        std::string Asset;
+        bool Local = false; // of a model imported from a file
+    };
+    std::vector<Package> Packages;
     fs::path CookedBase;
     bool Unreadable = false;
 
@@ -225,17 +234,20 @@ struct EditorLayer::SaveAsJob
             bytes += entry.Size;
             plan.push_back(std::move(entry));
         };
-        for (const auto& [package, asset] : Packages)
+        for (const auto& [package, asset, local] : Packages)
         {
+            // A model whose files are gone already must not hold back the work.
+            if (local && !fs::exists(CookedBase / package, fileError))
+                continue;
             const std::string failure = "the imported files of " + asset + " could not be copied";
             std::error_code walk;
             fs::recursive_directory_iterator entry(CookedBase / package, walk);
             for (; !walk && !stop.stop_requested() && entry != fs::recursive_directory_iterator(); entry.increment(walk))
                 if (entry->is_regular_file(walk))
                     add({ entry->path(), Move.NewAssets / package / entry->path().lexically_relative(CookedBase / package),
-                        failure, true });
-            if (walk)
-                return fail(failure, true);
+                        local ? std::string() : failure, !local });
+            if (walk && !(local && Unreadable))
+                return fail(failure, !local);
         }
         for (const Entry& entry : Named)
             if (entry.Import || fs::is_regular_file(entry.From, fileError))
@@ -338,34 +350,6 @@ std::filesystem::path EditorLayer::ResolveAssetSource(std::string_view path) con
     return fs::exists(resolved, error) ? resolved : Engine::AssetFileSystem::ResolvePath(path);
 }
 
-// Cooked models live outside the project (output/imports). A project that arrives without
-// them, on another machine or after a clean, cooks them again from its own source files.
-void EditorLayer::RecookMissingModels(Engine::AssetRegistry& registry)
-{
-    std::vector<std::string> missing;
-    for (const Engine::AssetMetadata& asset : registry.GetAssets())
-    {
-        std::error_code error;
-        // "<file>/2" is the corrected model beside one from an earlier importer.
-        const fs::path source = asset.SourcePath;
-        const std::string extension = (source.filename() == "2" ? source.parent_path() : source).extension().string();
-        if (asset.Type == Engine::AssetType::Mesh && asset.SourcePolicy == Engine::AssetSourcePolicy::PhysicalFile
-            && asset.CookedRoot.empty() && (extension == ".gltf" || extension == ".glb")
-            && !fs::exists(Engine::GetCookedMeshArtifactPath(asset.Handle), error))
-            missing.push_back(asset.SourcePath);
-    }
-    for (const std::string& source : missing)
-    {
-        const Engine::GltfImportResult result = Engine::GltfImporter::Import(source, registry,
-            [this](const fs::path& path) { return ResolveAssetSource(path.generic_string()); });
-        if (!result.Succeeded)
-        {
-            m_ConsoleLines.emplace_back("Model is missing and could not be imported again: " + source + " (" + result.Error + ")");
-            Engine::Log::Warn(m_ConsoleLines.back());
-        }
-    }
-}
-
 // Where the asset lives in a project saved as: a path inside the old project keeps its
 // place below the new one, and a file elsewhere on the disk stays where it is.
 std::string EditorLayer::MovedAssetPath(const ProjectMove& move, const Engine::AssetMetadata& asset)
@@ -384,9 +368,11 @@ std::string EditorLayer::MovedAssetPath(const ProjectMove& move, const Engine::A
     // Save writes materials, so a material outside the project gets its own file here.
     if (asset.Type == Engine::AssetType::Material)
         return (move.NewAssets / (path.stem().string() + "-" + std::to_string(asset.Handle) + ".spiralmat")).generic_string();
-    // A relative name that is no file is the name of generated content.
+    // A relative name that is no file is the name of generated content, or of a texture inside
+    // an imported model, which keeps its place below the model's file.
     std::error_code error;
-    return path.is_absolute() || !fs::exists(absolute, error) ? asset.SourcePath : absolute.generic_string();
+    return path.is_absolute() || (!fs::exists(absolute, error) && !Engine::AssetRegistry::IsProjectOwnedImport(asset))
+        ? asset.SourcePath : absolute.generic_string();
 }
 
 void EditorLayer::ApplyProjectMoves(Engine::AssetRegistry& registry, size_t firstMove) const
@@ -480,12 +466,12 @@ bool EditorLayer::StartSaveAs(const std::string& name, const fs::path& location,
     std::set<std::string> packages; // several assets share one imported package
     for (const Engine::AssetMetadata& asset : m_AssetRegistry.GetAssets())
     {
+        const bool local = Engine::AssetRegistry::IsProjectOwnedImport(asset);
+        if ((local || asset.SourcePolicy == Engine::AssetSourcePolicy::ImmutablePackage)
+            && packages.insert(Engine::PathToUtf8(asset.CookedRoot)).second)
+            job->Packages.push_back({ asset.CookedRoot, asset.Name, local });
         if (asset.SourcePolicy == Engine::AssetSourcePolicy::ImmutablePackage)
-        {
-            if (packages.insert(Engine::PathToUtf8(asset.CookedRoot)).second)
-                job->Packages.emplace_back(asset.CookedRoot, asset.Name);
             continue;
-        }
         const std::string path = MovedAssetPath(move, asset);
         job->Registry.GetAsset(asset.Handle)->SourcePath = path;
         if (fs::path(path).is_absolute())
@@ -614,6 +600,8 @@ std::optional<bool> EditorLayer::FinishSaveAs(std::string& error)
     m_AssetRegistryPath = job->Manifest.AssetRegistryPath;
     m_AssetRegistry = std::move(job->Registry);
     m_AssetRegistry.SetCookedArtifactBasePath((root / job->RegistryPath).parent_path());
+    // Lets go of the project that was left, whose folder may now be moved.
+    m_HeldImports = Engine::HoldAllLocalImports(m_AssetRegistry.GetCookedArtifactBasePath());
     // Undo states recorded so far still name the old files; restoring one applies the move.
     m_ProjectMoves.push_back(std::move(job->Move));
     ResetFabProjectState(job->Written, {});

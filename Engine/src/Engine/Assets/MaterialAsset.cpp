@@ -1,6 +1,8 @@
 #include "Engine/Assets/MaterialAsset.h"
 
 #include "Engine/Core/AtomicFile.h"
+#include "Engine/Core/Log.h"
+#include "Engine/Core/PathText.h"
 
 #include <algorithm>
 #include <array>
@@ -380,7 +382,14 @@ namespace Engine
     {
         std::string text;
         std::string writeError;
-        return WriteText(text) && WriteFileAtomically(path, text, writeError);
+        if (!WriteText(text))
+            return false;
+        if (!WriteFileAtomically(path, text, writeError))
+        {
+            Log::Error("Could not atomically save material file: ", PathToUtf8(path), " (", writeError, ")");
+            return false;
+        }
+        return true;
     }
 
     bool MaterialAsset::LoadFromFile(const std::filesystem::path& path, MaterialAsset& outMaterial)

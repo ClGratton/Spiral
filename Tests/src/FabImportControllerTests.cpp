@@ -164,7 +164,7 @@ namespace
             static std::atomic<u64> sequence { 0 };
             std::error_code error;
             const u64 tick = static_cast<u64>(std::chrono::steady_clock::now().time_since_epoch().count());
-            m_Top = fs::temp_directory_path(error) / ("spiral-fab-import-controller-test-" + std::to_string(tick) + "-"
+            m_Top = fs::temp_directory_path(error) / ("fab-controller-" + std::to_string(tick) + "-"
                 + std::to_string(sequence.fetch_add(1, std::memory_order_relaxed)));
             m_Base = m_Top;
             while (g_ProjectPathLength && (m_Base / "project").native().size() < g_ProjectPathLength)

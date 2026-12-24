@@ -2892,6 +2892,7 @@ namespace SpiralTests
         passed &= Expect(most, "256 materials") && Check(most.Package.Materials.size() == 256
             && most.Package.Mesh.Primitives.back().MaterialSlot == 255, "the documented maximum imports");
         AssetRegistry registry;
+        registry.SetCookedArtifactBasePath(fixture.Path("imported"));
         const std::filesystem::path tooMany = fixture.Path("too-many.glb");
         passed &= Check(WriteBytes(tooMany, ManyMaterials(257).Doc.RootBytes()), "too-many fixture is written");
         const GltfImportResult refused = GltfImporter::Import(tooMany, registry);
@@ -2941,7 +2942,6 @@ namespace SpiralTests
             { "along the normal", &parallel, "", fabGenerated },
             { "zero length", &zero, "", fabGenerated }
         };
-        std::vector<std::filesystem::path> cooked;
         for (const Case& test : cases)
         {
             Package package = MakeQuadPackage();
@@ -2955,13 +2955,13 @@ namespace SpiralTests
 
             const std::filesystem::path path = fixture.Path("tangent.glb");
             AssetRegistry registry;
+            registry.SetCookedArtifactBasePath(fixture.Path("imported"));
             MeshArtifact mesh;
             std::string error;
             const GltfImportResult imported = WriteBytes(path, package.Doc.RootBytes()) ? GltfImporter::Import(path, registry) : GltfImportResult {};
             passed &= Check(imported.Succeeded && ResolveMeshArtifact(registry, imported.MeshAsset, mesh, error)
                 && allTangents(mesh, test.Fab), std::string("glTF import tangents: ") + test.Name + " " + imported.Error);
             passed &= Check(imported.Materials.empty(), "a file without a material imports none");
-            cooked.push_back(GetCookedMeshArtifactPath(imported.MeshAsset));
         }
 
         // Surface detail of the older importer. 1x1 images hold values that survive unfiltered.
@@ -2976,6 +2976,7 @@ namespace SpiralTests
         const std::filesystem::path path = fixture.Path("leaf.glb");
         passed &= Check(WriteBytes(path, doc.RootBytes()), "leaf fixture is written");
         AssetRegistry registry;
+        registry.SetCookedArtifactBasePath(fixture.Path("imported"));
         const GltfImportResult imported = GltfImporter::Import(path, registry);
         passed &= CheckWith(imported.Succeeded && imported.Materials.size() == 1 && imported.Note.empty(), "leaf imports",
             imported.Error + imported.Note);
@@ -2991,14 +2992,12 @@ namespace SpiralTests
                 std::string error;
                 const bool resolved = asset != kInvalidAssetHandle
                     && ResolveTextureArtifact(registry, asset, TextureTargetProfile::RGBAFallback, texture, error);
-                cooked.push_back(GetCookedTextureArtifactPath(asset, TextureTargetProfile::RGBAFallback));
                 return resolved && texture.Role == role && texture.ColorSpace == TextureColorSpace::Linear
                     && std::search(texture.Payload.begin(), texture.Payload.end(), expected.begin(), expected.end()) != texture.Payload.end();
             };
             passed &= Check(texel(material.Textures.Normal, TextureRole::Normal, { 190, 96, 224, 255 }), "leaf normal map keeps its texel");
             passed &= Check(texel(material.Textures.Orm, TextureRole::Orm, { 255, 120, 40, 255 }), "unsupplied occlusion becomes white");
         }
-        cooked.push_back(GetCookedMeshArtifactPath(imported.MeshAsset));
 
         // Every material of a file arrives, in the order the mesh first uses them.
         doc.Materials.push_back("{\"name\":\"Other\",\"normalTexture\":{\"index\":0}}");
@@ -3009,6 +3008,7 @@ namespace SpiralTests
         doc.Nodes = { doc.Nodes.front(), "{\"mesh\":1}", "{\"mesh\":2}", "{\"mesh\":3}", "{\"mesh\":4}" };
         doc.Scenes = "[{\"nodes\":[0,1,2,3,4]}]";
         AssetRegistry severalRegistry;
+        severalRegistry.SetCookedArtifactBasePath(fixture.Path("imported"));
         const std::filesystem::path several = fixture.Path("several.glb");
         passed &= Check(WriteBytes(several, doc.RootBytes()), "several-material fixture is written");
         const GltfImportResult severalImport = GltfImporter::Import(several, severalRegistry);
@@ -3038,13 +3038,7 @@ namespace SpiralTests
             const auto& textures = severalImport.Materials[0].Textures;
             passed &= Check(textures.Normal != kInvalidAssetHandle && severalImport.Materials[1].Textures.Normal == textures.Normal,
                 "a shared normal map is cooked once");
-            for (const AssetHandle asset : { textures.Normal, textures.Orm })
-                cooked.push_back(GetCookedTextureArtifactPath(asset, TextureTargetProfile::RGBAFallback));
         }
-        cooked.push_back(GetCookedMeshArtifactPath(severalImport.MeshAsset));
-        std::error_code ignored;
-        for (const std::filesystem::path& file : cooked)
-            std::filesystem::remove(file, ignored);
         return passed;
     }
 
@@ -3117,13 +3111,12 @@ namespace SpiralTests
 
                     const std::filesystem::path path = fixture.Path("slope.glb");
                     AssetRegistry registry;
+                    registry.SetCookedArtifactBasePath(fixture.Path("imported"));
                     MeshArtifact mesh;
                     std::string error;
                     const GltfImportResult imported = WriteBytes(path, doc.RootBytes()) ? GltfImporter::Import(path, registry) : GltfImportResult {};
                     passed &= CheckWith(imported.Succeeded && ResolveMeshArtifact(registry, imported.MeshAsset, mesh, error)
                         && aligned(mesh, layout), "glTF import keeps the slope: " + label, imported.Error + error);
-                    std::error_code ignored;
-                    std::filesystem::remove(GetCookedMeshArtifactPath(imported.MeshAsset), ignored);
                 }
         return passed;
     }

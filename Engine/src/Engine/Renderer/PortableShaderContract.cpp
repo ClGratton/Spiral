@@ -1,9 +1,11 @@
 #include "Engine/Renderer/PortableShaderContract.h"
 
+#include "Engine/Core/AtomicFile.h"
 #include "Engine/Core/Sha256.h"
 
 #include <algorithm>
 #include <atomic>
+#include <chrono>
 #include <cstdio>
 #include <fstream>
 #include <limits>
@@ -209,21 +211,6 @@ namespace Engine
             }
             return true;
         }
-
-        bool ReplacePublishedFile(const std::filesystem::path& temporary, const std::filesystem::path& final)
-        {
-#ifdef _WIN32
-            if (::ReplaceFileW(final.c_str(), temporary.c_str(), nullptr, REPLACEFILE_WRITE_THROUGH, nullptr, nullptr))
-                return true;
-            const DWORD replaceError = ::GetLastError();
-            if (replaceError != ERROR_FILE_NOT_FOUND && replaceError != ERROR_PATH_NOT_FOUND)
-                return false;
-            return !!::MoveFileExW(temporary.c_str(), final.c_str(), MOVEFILE_WRITE_THROUGH);
-#else
-            return std::rename(temporary.c_str(), final.c_str()) == 0;
-#endif
-        }
-
     }
 
     std::string PortableShaderContract::Sha256(std::string_view content)
@@ -407,7 +394,8 @@ namespace Engine
         if (error)
             return false;
 
-        static std::atomic<u64> temporarySequence = 1;
+        // Two processes share this cache, so their temporary names must differ.
+        static std::atomic<u64> temporarySequence = static_cast<u64>(std::chrono::steady_clock::now().time_since_epoch().count());
         std::filesystem::path temporary = path;
         temporary += ".tmp." + std::to_string(temporarySequence.fetch_add(1, std::memory_order_relaxed));
         std::ofstream stream(temporary, std::ios::binary | std::ios::trunc);
@@ -436,7 +424,8 @@ namespace Engine
         WriteString(stream, package.Conventions.Coordinates);
         WriteString(stream, package.Conventions.BindingPolicy);
         stream.close();
-        if (!stream || !ReplacePublishedFile(temporary, path))
+        std::string replaceError;
+        if (!stream || !ReplaceFileWith(temporary, path, replaceError))
         {
             std::filesystem::remove(temporary, error);
             return false;
@@ -449,7 +438,7 @@ namespace Engine
         const PortableShaderRequest& request,
         PortableShaderPackage& package)
     {
-        std::ifstream stream(path, std::ios::binary);
+        std::ifstream stream = OpenAtomicallyReplacedFile(path, std::ios::in | std::ios::binary);
         PortableShaderPackage candidate;
         char magic[5] {};
         if (!stream.read(magic, sizeof(magic))
