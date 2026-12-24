@@ -150,7 +150,7 @@ namespace SpiralTests
             { "two lists for one mesh", Replaced(text, record, record + record) },
             { "an unknown entity", Replaced(text, record, "MeshMaterials 999 1 43\n") },
             { "a list in an older format", Replaced(text, "SpiralScene 6", "SpiralScene 5") },
-            { "a newer format", Replaced(text, "SpiralScene 6", "SpiralScene 7") }
+            { "a newer format", Replaced(text, "SpiralScene 6", "SpiralScene 8") }
         };
         for (const auto& [name, content] : broken)
         {
@@ -158,6 +158,31 @@ namespace SpiralTests
             passed &= Check(!content.empty() && !Scene::LoadFromFile(file.Path, loaded), std::string("refused: ") + name);
         }
         file.Write(text);
+        SceneEnvironmentComponent environment;
+        environment.Turbidity = 6.5f;
+        environment.GroundColor = { 0.25f, 0.5f, 0.75f };
+        environment.HazeEnabled = false;
+        const Entity sky = scene.CreateEntity("Sky");
+        passed &= Check(scene.AddEnvironmentComponent(sky, environment) && scene.SaveToFile(file.Path)
+            && file.Read().starts_with("SpiralScene 7\n") && Scene::LoadFromFile(file.Path, loaded),
+            "a scene with both part materials and an environment saves and loads");
+        const MeshRendererComponent* both = loaded.TryGetMeshRendererComponent(tree);
+        const SceneEnvironmentComponent sameSky = loaded.ExtractRenderSnapshot(1, {}).Environment;
+        passed &= Check(both && both->MaterialAsset == 42
+            && both->ExtraMaterialAssets == std::vector<AssetHandle> { 43, 0, 18446744073709551615ull }
+            && loaded.GetEnvironmentEntity() == sky && sameSky.Turbidity == 6.5f && sameSky.GroundColor.X == 0.25f
+            && sameSky.GroundColor.Y == 0.5f && sameSky.GroundColor.Z == 0.75f && !sameSky.HazeEnabled
+            && sameSky.SkyEnabled && sameSky.HazeStrength == 1.0f, "both features come back whole");
+        for (int version = 1; version <= 6; ++version)
+        {
+            file.Write("SpiralScene " + std::to_string(version) + "\n" + (version < 4 ? "" :
+                "[WorldGrid]\nVersion 1\nSectorExtent 8192\nOriginHysteresis 128\nOriginMode SectorSnapped\n")
+                + "[Entities]\nNextEntityId 3\nMainCameraEntity 0\nEntity 2 \"E\"\n");
+            passed &= Check(Scene::LoadFromFile(file.Path, loaded) && !loaded.GetEnvironmentEntity(),
+                "format " + std::to_string(version) + " still loads");
+        }
+        file.Write(text);
+        scene.DestroyEntity(sky);
         scene.TryGetMeshRendererComponent(tree)->ExtraMaterialAssets.assign(256, 9);
         passed &= Check(!scene.SaveToFile(file.Path) && file.Read() == text, "a list that could not load back never replaces the saved scene");
         return passed;
