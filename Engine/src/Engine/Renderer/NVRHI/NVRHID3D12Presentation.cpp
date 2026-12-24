@@ -1,5 +1,5 @@
 #include "Engine/Renderer/NVRHI/ViewportCaptureBmp.h"
-#include "Engine/Renderer/SceneMultisampling.h"
+#include "Engine/Renderer/SceneRenderingSettings.h"
 #include "Engine/Renderer/NVRHI/NVRHID3D12Presentation.h"
 
 #include "Engine/Core/Application.h"
@@ -375,7 +375,9 @@ namespace Engine
             if (!m_Initialized || width == 0 || height == 0)
                 return false;
 
-            if (m_ViewportTexture && m_ViewportWidth == width && m_ViewportHeight == height)
+            const u32 sampleCount = ResolveSceneRenderingSettings(m_RHIDevice->GetCapabilities()).Active.SampleCount;
+            if (m_ViewportTexture && m_ViewportWidth == width && m_ViewportHeight == height
+                && m_ViewportDepthTexture && m_ViewportDepthTexture->GetDescription().SampleCount == sampleCount)
                 return true;
 
             WaitIdle();
@@ -385,7 +387,9 @@ namespace Engine
             viewportTextureDesc.DebugName = "Editor Viewport Texture";
             viewportTextureDesc.Extent = { width, height };
             viewportTextureDesc.TextureFormat = RHI::Format::R8G8B8A8Unorm;
-            viewportTextureDesc.Usage = TextureUsageFlags(RHI::TextureUsage::ShaderResource, RHI::TextureUsage::RenderTarget, RHI::TextureUsage::CopySource);
+            viewportTextureDesc.Usage = TextureUsageFlags(RHI::TextureUsage::ShaderResource, RHI::TextureUsage::RenderTarget,
+                static_cast<RHI::TextureUsage>(static_cast<u32>(RHI::TextureUsage::CopySource)
+                    | static_cast<u32>(RHI::TextureUsage::UnorderedAccess)));
             viewportTextureDesc.InitialState = RHI::ResourceState::ShaderResource;
             m_ViewportTexture = m_RHIDevice->CreateTexture(viewportTextureDesc);
             if (!m_ViewportTexture)
@@ -1033,8 +1037,8 @@ namespace Engine
                 static_cast<u32>(RHI::TextureUsage::DepthStencil)
                 | static_cast<u32>(RHI::TextureUsage::ShaderResource));
             depthTextureDesc.InitialState = RHI::ResourceState::DepthWrite;
-            depthTextureDesc.SampleCount = SelectSceneSampleCount(m_RHIDevice->GetCapabilities(),
-                Application::Get().GetSpecification().CommandLineArgs.GetOptionValue("--scene-sample-count"));
+            depthTextureDesc.SampleCount = ResolveSceneRenderingSettings(
+                m_RHIDevice->GetCapabilities()).Active.SampleCount;
             m_ViewportDepthTexture = m_RHIDevice->CreateTexture(depthTextureDesc);
             if (!m_ViewportDepthTexture)
             {

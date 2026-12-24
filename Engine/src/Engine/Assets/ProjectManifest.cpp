@@ -94,6 +94,8 @@ namespace Engine
                 outError = "the frame pacing policy is invalid";
             else if (!IsValidRendererColorPipelineSettings(manifest.ColorPipelineSettings))
                 outError = "the color pipeline settings are invalid";
+            else if (!IsValidSceneRenderingSettings(manifest.SceneRendering))
+                outError = "the scene rendering settings are invalid";
             else
                 return true;
             return false;
@@ -143,6 +145,11 @@ namespace Engine
         output << "CameraApertureFNumber " << manifest.ColorPipelineSettings.CameraApertureFNumber << '\n';
         output << "CameraShutterSeconds " << manifest.ColorPipelineSettings.CameraShutterSeconds << '\n';
         output << "CameraISO " << manifest.ColorPipelineSettings.CameraISO << '\n';
+        output << "SceneSampleCount " << manifest.SceneRendering.SampleCount << '\n';
+        output << "SceneEdgeCleanup " << ToString(manifest.SceneRendering.Cleanup) << '\n';
+        output << "SceneShadows " << (manifest.SceneRendering.Shadows ? "on" : "off") << '\n';
+        output << "SceneShadowResolution " << manifest.SceneRendering.ShadowResolution << '\n';
+        output << "SceneShadowFilterTexels " << manifest.SceneRendering.ShadowFilterTexels << '\n';
         if (!output || output.str().size() > kMaximumProjectManifestBytes)
         {
             outError = "the serialized project manifest is invalid or oversized";
@@ -213,6 +220,22 @@ namespace Engine
         bool readCameraAperture = version < 6;
         bool readCameraShutter = version < 6;
         bool readCameraISO = version < 6;
+        bool readSceneSampleCount = version < 8;
+        bool readSceneEdgeCleanup = version < 8;
+        bool readSceneShadows = version < 8;
+        bool readSceneShadowResolution = version < 8;
+        bool readSceneShadowFilterTexels = version < 8;
+        // Streams accept "-1" for an unsigned value, so parse the word instead.
+        const auto readCount = [&input](u32& value)
+        {
+            std::string text;
+            u64 parsed = 0;
+            if (!(input >> text) || !ParseCanonicalUnsigned(text, parsed)
+                || parsed > (std::numeric_limits<u32>::max)())
+                return false;
+            value = static_cast<u32>(parsed);
+            return true;
+        };
         bool readProjectRevision = version < 7;
         const auto readQuoted = [&input](std::string& outText)
         {
@@ -318,6 +341,39 @@ namespace Engine
                     return fail("the CameraISO is not a finite number");
                 readCameraISO = true;
             }
+            else if (version >= 8 && key == "SceneSampleCount")
+            {
+                if (!readCount(manifest.SceneRendering.SampleCount))
+                    return fail("the SceneSampleCount is not a whole number");
+                readSceneSampleCount = true;
+            }
+            else if (version >= 8 && key == "SceneEdgeCleanup")
+            {
+                std::string cleanup;
+                if (!(input >> cleanup) || !ParseSceneEdgeCleanup(cleanup, manifest.SceneRendering.Cleanup))
+                    return fail("the SceneEdgeCleanup is unknown");
+                readSceneEdgeCleanup = true;
+            }
+            else if (version >= 8 && key == "SceneShadows")
+            {
+                std::string shadows;
+                if (!(input >> shadows) || (shadows != "on" && shadows != "off"))
+                    return fail("the SceneShadows value is not on or off");
+                manifest.SceneRendering.Shadows = shadows == "on";
+                readSceneShadows = true;
+            }
+            else if (version >= 8 && key == "SceneShadowResolution")
+            {
+                if (!readCount(manifest.SceneRendering.ShadowResolution))
+                    return fail("the SceneShadowResolution is not a whole number");
+                readSceneShadowResolution = true;
+            }
+            else if (version >= 8 && key == "SceneShadowFilterTexels")
+            {
+                if (!readCount(manifest.SceneRendering.ShadowFilterTexels))
+                    return fail("the SceneShadowFilterTexels is not a whole number");
+                readSceneShadowFilterTexels = true;
+            }
             else
                 return fail("the project manifest has an unknown key for this version: " + key);
 
@@ -328,6 +384,8 @@ namespace Engine
         const bool complete = readFramePacingMode && readFramePacingTarget && readPresentationPolicy
             && readManualExposure && readPostToneMapSaturation && readPostToneMapContrast
             && readExposureMode && readCameraAperture && readCameraShutter && readCameraISO
+            && readSceneSampleCount && readSceneEdgeCleanup && readSceneShadows
+            && readSceneShadowResolution && readSceneShadowFilterTexels
             && readProjectRevision && !manifest.ScenePath.empty() && !manifest.AssetRegistryPath.empty();
         if (!complete)
             return fail("the project manifest is missing a required key");

@@ -104,9 +104,14 @@ ShadowVSOutput VSShadowCaster(VSInput input)
     return output;
 }
 
+uint SceneShadowCasterMode()
+{
+    return ShadowState.w & 255u;
+}
+
 void PSShadowCaster(ShadowVSOutput input)
 {
-    if (ShadowState.w == 1u)
+    if (SceneShadowCasterMode() == 1u)
     {
         const uint declared = TextureState.x;
         float alpha = 1.0f;
@@ -118,7 +123,7 @@ void PSShadowCaster(ShadowVSOutput input)
                 .Sample(ReadOnlySamplers[TextureIndices1.x], input.UV).x;
         clip(alpha - BaseColorAndAlphaCutoff.a);
     }
-    else if (ShadowState.w > 2u)
+    else if (SceneShadowCasterMode() > 2u)
     {
         clip(-1.0f);
     }
@@ -408,6 +413,30 @@ bool ValidateSceneShadowState()
     return abs(ShadowParameters.x - expectedInverseResolution) <= 0.0000001f;
 }
 
+// PCF with bilinearly weighted comparisons: the width * width comparisons share
+// (width + 1)^2 texels, whose per-axis weights are (1-f, 1, ..., 1, f). Unweighted
+// comparisons quantize visibility and show the texel grid. Where texels are
+// smaller than pixels the taps spread out to cover the pixel.
+float FilterPrimaryDirectionalShadow(int width, float2 uv, float receiverDepth, float2 filterTexels)
+{
+    const float2 texel = uv * (float)ShadowState.z - 0.5f;
+    const float2 f = texel - floor(texel);
+    float visibility = 0.0f;
+    [unroll] for (int y = 0; y <= width; ++y)
+    {
+        [unroll] for (int x = 0; x <= width; ++x)
+        {
+            const float2 offset = (float2(x, y) - 0.5f * (float)(width - 1) - f) * filterTexels;
+            const float sampledDepth = SceneShadowDepth.SampleLevel(SceneShadowSampler,
+                uv + offset * ShadowParameters.x, 0.0f);
+            const float weightX = x == 0 ? 1.0f - f.x : (x == width ? f.x : 1.0f);
+            const float weightY = y == 0 ? 1.0f - f.y : (y == width ? f.y : 1.0f);
+            visibility += receiverDepth <= sampledDepth ? weightX * weightY : 0.0f;
+        }
+    }
+    return visibility / (float)(width * width);
+}
+
 float EvaluatePrimaryDirectionalShadow(float4 shadowPosition, float2 filterTexels,
     float3 N, float3 L)
 {
@@ -421,30 +450,18 @@ float EvaluatePrimaryDirectionalShadow(float4 shadowPosition, float2 filterTexel
     if (projected.z < 0.0f || projected.z > 1.0f
         || any(uv < 0.0f) || any(uv > 1.0f))
         return 1.0f;
+    const uint filterWidth = ShadowState.w >> 8u;
     const float bias = (ShadowParameters.y
         + ShadowParameters.z * (1.0f - saturate(dot(N, L))))
-        * max(filterTexels.x, filterTexels.y);
+        * max(filterTexels.x, filterTexels.y)
+        // A wider filter reaches further along a sloped receiver.
+        * (filterWidth == 5u ? 5.0f / 3.0f : 1.0f);
     const float receiverDepth = projected.z - bias;
-    // 3x3 PCF with bilinearly weighted comparisons: the nine comparisons share
-    // 4x4 texels, whose per-axis weights are (1-f, 1, 1, f). Unweighted
-    // comparisons quantize visibility to ninths and show the texel grid. Where
-    // texels are smaller than pixels the taps spread out to cover the pixel.
-    const float2 texel = uv * (float)ShadowState.z - 0.5f;
-    const float2 f = texel - floor(texel);
-    const float4 weightX = float4(1.0f - f.x, 1.0f, 1.0f, f.x);
-    const float4 weightY = float4(1.0f - f.y, 1.0f, 1.0f, f.y);
-    float visibility = 0.0f;
-    [unroll] for (int y = 0; y < 4; ++y)
-    {
-        [unroll] for (int x = 0; x < 4; ++x)
-        {
-            const float2 offset = (float2(x, y) - 1.0f - f) * filterTexels;
-            const float sampledDepth = SceneShadowDepth.SampleLevel(SceneShadowSampler,
-                uv + offset * ShadowParameters.x, 0.0f);
-            visibility += receiverDepth <= sampledDepth ? weightX[x] * weightY[y] : 0.0f;
-        }
-    }
-    return visibility / 9.0f;
+    if (filterWidth == 1u)
+        return FilterPrimaryDirectionalShadow(1, uv, receiverDepth, filterTexels);
+    if (filterWidth == 5u)
+        return FilterPrimaryDirectionalShadow(5, uv, receiverDepth, filterTexels);
+    return FilterPrimaryDirectionalShadow(3, uv, receiverDepth, filterTexels);
 }
 #endif
 
@@ -610,13 +627,13 @@ float4 PSMain(VSOutput input) : SV_Target0
     if (MaterialState.z == 3u)
     {
         float3 casterColor = float3(0.12f, 0.12f, 0.12f);
-        if (ShadowState.w == 0u)
+        if (SceneShadowCasterMode() == 0u)
             casterColor = float3(0.12f, 0.62f, 0.26f);
-        else if (ShadowState.w == 1u)
+        else if (SceneShadowCasterMode() == 1u)
             casterColor = float3(0.68f, 0.42f, 0.08f);
-        else if (ShadowState.w == 2u)
+        else if (SceneShadowCasterMode() == 2u)
             casterColor = float3(0.68f, 0.0f, 0.68f);
-        else if (ShadowState.w != 3u)
+        else if (SceneShadowCasterMode() != 3u)
             return float4(4.0f, 0.0f, 4.0f, 1.0f);
         return StoreSceneDebugColor(casterColor, preExposure);
     }

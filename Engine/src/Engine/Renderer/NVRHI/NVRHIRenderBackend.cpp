@@ -4593,8 +4593,44 @@ float4 PSVertexStrideSmoke(RHIVertexStrideOutput input) : SV_Target0
             const bool occlusionOracle = frontOn.Pass && frontOn.VisibleEdges == 4
                 && rotated.Pass && rotated.VisibleEdges >= 7;
 
+            // Every diagnostic pixel shows either the mesh color or what the same
+            // view shows without the mesh: multisampling and edge cleanup must not
+            // blend a third color along the silhouette.
+            u32 blendedDiagnosticPixels = 0;
+            RHI::TextureReadback diagnosticMesh;
+            RHI::TextureReadback diagnosticBackground;
+            const auto renderMaterialIds = [&](u64 frameIndex, bool withMesh, RHI::TextureReadback& readback)
+            {
+                snapshot.FrameIndex = frameIndex;
+                if (!withMesh)
+                    snapshot.Meshes.clear();
+                Renderer::PublishSceneRenderSnapshot(snapshot);
+                return Renderer::SetSceneDebugVisualization({ SceneDebugView::MaterialId, kInvalidEntityId, false })
+                    && Renderer::PrepareCurrentSceneRasterFrame()
+                    && m_VulkanSceneRenderer->RenderCurrentSnapshot(secondWidth, secondHeight, background)
+                    && m_VulkanSceneRenderer->ReadbackColor(readback);
+            };
+            // The rotated cube of the last fixture has slanted silhouette edges.
+            const bool diagnosticViewsRendered = rotated.Rendered
+                && renderMaterialIds(13, true, diagnosticMesh)
+                && renderMaterialIds(14, false, diagnosticBackground);
+            u32 diagnosticMeshPixels = 0;
+            for (u32 y = 0; diagnosticViewsRendered && y < secondHeight; ++y)
+                for (u32 x = 0; x < secondWidth; ++x)
+                {
+                    const u8* actual = pixel(diagnosticMesh, x, y);
+                    if (debugPixelMatches(actual, expectedMaterialId))
+                        ++diagnosticMeshPixels;
+                    else if (colorDiffers(actual, pixel(diagnosticBackground, x, y), 1u))
+                        ++blendedDiagnosticPixels;
+                }
+            const bool unblendedDiagnosticEdges = diagnosticMeshPixels >= 32u && blendedDiagnosticPixels == 0;
+            Log::Info("SceneDiagnosticEdgesV1 backend=Vulkan samples=",
+                Renderer::GetSceneRenderingStatus().Active.SampleCount, " meshPixels=", diagnosticMeshPixels,
+                " blendedPixels=", blendedDiagnosticPixels, " result=", unblendedDiagnosticEdges ? "pass" : "fail");
+
             const bool debugVisualizationOracle = shapesValid
-                && debugModesDistinct && exactDiagnosticPixels
+                && debugModesDistinct && exactDiagnosticPixels && unblendedDiagnosticEdges
                 && retainedFrameCoherent
                 && nextFrameAdopted && postToneMapOverlay
                 && emptyFrameRendered && emptySkyRetained

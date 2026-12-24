@@ -106,7 +106,9 @@ namespace Engine
         candidate.ShadowState[1] = shadow.Enabled
             ? shadow.PrimaryLightIndex : std::numeric_limits<u32>::max();
         candidate.ShadowState[2] = shadow.Resolution;
-        candidate.ShadowState[3] = static_cast<u32>(casterMode);
+        // Bits 0-7 hold the caster mode, bits 8-15 a filter width other than 3.
+        candidate.ShadowState[3] = static_cast<u32>(casterMode)
+            | (shadow.FilterTexels == 3 ? 0u : shadow.FilterTexels << 8u);
         if (!IsFiniteMatrix(candidate.ShadowViewProjection)
             || !std::isfinite(candidate.ShadowParameters[0])
             || !std::isfinite(candidate.ShadowParameters[1])

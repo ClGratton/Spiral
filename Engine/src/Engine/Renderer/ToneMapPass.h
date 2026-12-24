@@ -9,6 +9,7 @@ namespace Engine
     struct ToneMapPassConstants
     {
         RendererColorPipelineSettings Settings;
+        bool ExactColors = false;
         Scope<RHI::Buffer> Buffer;
         u64 Generation = 0;
     };
@@ -31,8 +32,10 @@ namespace Engine
         bool Initialize(RHI::Device& device, u32 sceneSampleCount);
         void Shutdown();
 
+        // Exact colors take one sample per pixel instead of the average, so a
+        // diagnostic view shows no color that the scene did not write.
         Ref<ToneMapPassConstants> AcquireConstants(
-            const RendererColorPipelineSettings& settings) const;
+            const RendererColorPipelineSettings& settings, bool exactColors = false) const;
         ToneMapPassConstantCacheDiagnostics GetConstantCacheDiagnostics() const;
         bool Record(RHI::CommandList& commands, RHI::Texture& hdrScene,
             RHI::Texture& output, u32 width, u32 height,

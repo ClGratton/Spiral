@@ -12,11 +12,12 @@
 #include "Engine/Renderer/SceneShadowMap.h"
 #include "Engine/Renderer/SceneSurfaceConstants.h"
 #include "Engine/Renderer/SceneLightPayload.h"
-#include "Engine/Renderer/SceneMultisampling.h"
+#include "Engine/Renderer/SceneRenderingSettings.h"
 #include "Engine/Renderer/NVRHI/D3D12ViewportShaderReloadCoordinator.h"
 #include "Engine/Renderer/ShaderLibrary.h"
 #include "Engine/Renderer/SlangShaderCompiler.h"
 #include "Engine/Renderer/SkyAtmospherePass.h"
+#include "Engine/Renderer/SpatialAntialiasingPass.h"
 #include "Engine/Renderer/TextureRuntimePublication.h"
 #include "Engine/Renderer/ToneMapPass.h"
 
@@ -105,6 +106,7 @@ namespace Engine
             RHI::Texture& shadowDepth,
             const SkyAtmospherePassConstants& skyConstants,
             const ToneMapPassConstants& toneMapConstants,
+            const SpatialAntialiasingPass* edgeCleanup,
             const Ref<SceneDebugOverlayPassConstants>& debugOverlayConstants)
         {
             Scope<RHI::CommandList> commands = m_RHIDevice->CreateCommandList(RHI::QueueType::Graphics, "Scene Viewport Bootstrap Reference");
@@ -127,11 +129,11 @@ namespace Engine
                         || !commands->BindGraphicsSampledTextureTable(
                             *m_TextureRuntime->GetBindingTable())) return false;
                     commands->SetViewport({ 0.0f, 0.0f,
-                        static_cast<float>(kSceneShadowMapResolution),
-                        static_cast<float>(kSceneShadowMapResolution), 0.0f, 1.0f });
+                        static_cast<float>(m_Settings.ShadowResolution),
+                        static_cast<float>(m_Settings.ShadowResolution), 0.0f, 1.0f });
                     commands->SetScissorRect({ 0, 0,
-                        static_cast<int>(kSceneShadowMapResolution),
-                        static_cast<int>(kSceneShadowMapResolution) });
+                        static_cast<int>(m_Settings.ShadowResolution),
+                        static_cast<int>(m_Settings.ShadowResolution) });
                     for (const SceneMeshDraw& draw : shadowDraws)
                     {
                         commands->SetVertexBuffer(0, *draw.Bundle->VertexBuffer);
@@ -183,12 +185,24 @@ namespace Engine
             {
                 RHI::ScopedDebugMarker marker(*commands,
                     "Scene Viewport Bootstrap Reference Tone Map");
+                RHI::Texture& toneMapOutput = edgeCleanup ? *edgeCleanup->GetInput() : colorTexture;
                 if (!commands->TransitionTexture(hdrTexture,
                         RHI::ResourceState::ShaderResource)
-                    || !commands->TransitionTexture(colorTexture,
+                    || !commands->TransitionTexture(toneMapOutput,
                         RHI::ResourceState::RenderTarget)
-                    || !m_ToneMap.Record(*commands, hdrTexture, colorTexture,
+                    || !m_ToneMap.Record(*commands, hdrTexture, toneMapOutput,
                         width, height, toneMapConstants))
+                    return false;
+            }
+            if (edgeCleanup)
+            {
+                RHI::ScopedDebugMarker marker(*commands,
+                    "Scene Viewport Bootstrap Reference Spatial Antialiasing");
+                if (!commands->TransitionTexture(*edgeCleanup->GetInput(),
+                        RHI::ResourceState::ShaderResource)
+                    || !commands->TransitionTexture(colorTexture,
+                        RHI::ResourceState::UnorderedAccess)
+                    || !edgeCleanup->Record(*commands, colorTexture))
                     return false;
             }
             if (debugOverlayConstants)
@@ -196,9 +210,11 @@ namespace Engine
                 RHI::ScopedDebugMarker marker(*commands,
                     "Scene Viewport Bootstrap Reference Debug Overlay");
                 // The overlay samples the raster depth and blends over the
-                // tone-mapped color that is still bound as a render target.
+                // display color.
                 if (!commands->TransitionTexture(depthTexture,
                         RHI::ResourceState::ShaderResource)
+                    || !commands->TransitionTexture(colorTexture,
+                        RHI::ResourceState::RenderTarget)
                     || !m_DebugOverlay.Record(*commands, depthTexture,
                         colorTexture, width, height, *debugOverlayConstants))
                     return false;
@@ -227,27 +243,71 @@ namespace Engine
                 m_RHIDevice->GetCapabilities());
             if (m_TextureTableCapacity < 2)
                 return false;
-            m_SampleCount = SelectSceneSampleCount(m_RHIDevice->GetCapabilities(),
-                Application::Get().GetSpecification().CommandLineArgs.GetOptionValue("--scene-sample-count"));
+            const SceneRenderingSettings settings = ResolveSceneRenderingSettings(
+                m_RHIDevice->GetCapabilities()).Active;
+            m_Settings.SampleCount = settings.SampleCount;
 
             if (!RequestInitialPipeline())
                 return false;
             m_TextureRuntime = TextureRuntimePublication::Create(*m_RHIDevice,
                 TextureTargetProfile::RGBAFallback, m_TextureTableCapacity - 1,
                 m_TextureTableCapacity);
-            RHI::TextureDescription shadowDepth;
-            shadowDepth.DebugName = "D3D12 Scene Primary Directional Shadow Depth";
-            shadowDepth.Extent = { kSceneShadowMapResolution, kSceneShadowMapResolution };
-            shadowDepth.TextureFormat = RHI::Format::D32Float;
-            shadowDepth.Usage = static_cast<RHI::TextureUsage>(
-                static_cast<u32>(RHI::TextureUsage::DepthStencil)
-                | static_cast<u32>(RHI::TextureUsage::ShaderResource));
-            m_ShadowDepth = m_TextureRuntime
-                ? m_RHIDevice->CreateTexture(shadowDepth) : nullptr;
-            return m_TextureRuntime != nullptr && m_ShadowDepth != nullptr
-                && m_SkyAtmosphere.Initialize(*m_RHIDevice, m_SampleCount)
-                && m_ToneMap.Initialize(*m_RHIDevice, m_SampleCount)
-                && m_DebugOverlay.Initialize(*m_RHIDevice, m_SampleCount);
+            return m_TextureRuntime && ApplySettings(settings);
+        }
+
+        // Replaces only what the change touches. The GPU must be idle and every
+        // submitted frame retired.
+        bool ApplySettings(const SceneRenderingSettings& next)
+        {
+            const bool first = !m_AppliedRequest;
+            const SceneRenderingSettings previous = m_AppliedRequest.value_or(next);
+            m_AppliedRequest.reset();
+            m_Settings = next;
+            if (first || next.SampleCount != previous.SampleCount)
+            {
+                if (m_Pipeline && m_Pipeline->GetDescription().SampleCount != next.SampleCount)
+                {
+                    RHI::PipelineDescription description = m_Pipeline->GetDescription();
+                    description.SampleCount = next.SampleCount;
+                    Scope<RHI::Pipeline> pipeline = m_RHIDevice->CreatePipeline(description);
+                    if (!pipeline)
+                        return false;
+                    m_Pipeline = Ref<RHI::Pipeline>(pipeline.release());
+                }
+                m_HdrColor.reset();
+                if (!m_SkyAtmosphere.Initialize(*m_RHIDevice, next.SampleCount)
+                    || !m_ToneMap.Initialize(*m_RHIDevice, next.SampleCount)
+                    || !m_DebugOverlay.Initialize(*m_RHIDevice, next.SampleCount))
+                    return false;
+            }
+            if (!m_ShadowDepth || next.ShadowResolution != previous.ShadowResolution)
+            {
+                RHI::TextureDescription shadowDepth;
+                shadowDepth.DebugName = "D3D12 Scene Primary Directional Shadow Depth";
+                shadowDepth.Extent = { next.ShadowResolution, next.ShadowResolution };
+                shadowDepth.TextureFormat = RHI::Format::D32Float;
+                shadowDepth.Usage = static_cast<RHI::TextureUsage>(
+                    static_cast<u32>(RHI::TextureUsage::DepthStencil)
+                    | static_cast<u32>(RHI::TextureUsage::ShaderResource));
+                m_ShadowDepth = m_RHIDevice->CreateTexture(shadowDepth);
+                if (!m_ShadowDepth)
+                    return false;
+            }
+            if (first || next.Cleanup != previous.Cleanup)
+            {
+                m_EdgeCleanup.Shutdown();
+                if (next.Cleanup != SceneEdgeCleanup::None
+                    && !m_EdgeCleanup.Initialize(*m_RHIDevice, next.Cleanup))
+                    Log::Error("D3D12 Scene viewport runs without edge cleanup because it could not start");
+            }
+            if (!m_EdgeCleanup.IsInitialized())
+                m_Settings.Cleanup = SceneEdgeCleanup::None;
+            m_AppliedRequest = next;
+            Log::Info("SceneRenderingSettingsV1 backend=D3D12 samples=", m_Settings.SampleCount,
+                " cleanup=", ToString(m_Settings.Cleanup), " shadows=", m_Settings.Shadows ? "on" : "off",
+                " shadowResolution=", m_Settings.ShadowResolution,
+                " shadowFilter=", m_Settings.ShadowFilterTexels);
+            return true;
         }
 
         void Shutdown()
@@ -265,6 +325,7 @@ namespace Engine
             m_SkyAtmosphere.Shutdown();
             m_ToneMap.Shutdown();
             m_DebugOverlay.Shutdown();
+            m_EdgeCleanup.Shutdown();
             m_HdrColor.reset();
             m_ShadowDepth.reset();
             m_ShadowPipeline.reset();
@@ -281,13 +342,18 @@ namespace Engine
 
         bool EnsureHdrOutput(u32 width, u32 height)
         {
-            if (m_HdrColor && m_HdrWidth == width && m_HdrHeight == height)
+            const bool cleanupReady = !m_EdgeCleanup.IsInitialized() || (m_EdgeCleanup.GetInput()
+                && m_EdgeCleanup.GetInput()->GetDescription().Extent.Width == width
+                && m_EdgeCleanup.GetInput()->GetDescription().Extent.Height == height);
+            if (cleanupReady && m_HdrColor && m_HdrWidth == width && m_HdrHeight == height)
                 return true;
             if (m_SubmittedGraphFrames.GetPendingCount() != 0)
             {
                 Log::Error("D3D12 Scene HDR output replacement deferred because an exact RenderGraph token is still incomplete");
                 return false;
             }
+            if (!cleanupReady && !m_EdgeCleanup.Resize(width, height))
+                return false;
             m_HdrColor.reset();
             RHI::TextureDescription description;
             description.DebugName = "D3D12 Scene Viewport Linear HDR";
@@ -296,14 +362,14 @@ namespace Engine
             description.Usage = static_cast<RHI::TextureUsage>(
                 static_cast<u32>(RHI::TextureUsage::RenderTarget)
                 | static_cast<u32>(RHI::TextureUsage::ShaderResource));
-            description.SampleCount = m_SampleCount;
+            description.SampleCount = m_Settings.SampleCount;
             m_HdrColor = m_RHIDevice ? m_RHIDevice->CreateTexture(description) : nullptr;
             if (!m_HdrColor)
                 return false;
-            Log::Info("SceneMultisamplingV1 backend=D3D12 samples=", m_SampleCount,
+            Log::Info("SceneMultisamplingV1 backend=D3D12 samples=", m_Settings.SampleCount,
                 " size=", width, "x", height,
-                " hdrBytes=", static_cast<u64>(width) * height * 8 * m_SampleCount,
-                " depthBytes=", static_cast<u64>(width) * height * 4 * m_SampleCount);
+                " hdrBytes=", static_cast<u64>(width) * height * 8 * m_Settings.SampleCount,
+                " depthBytes=", static_cast<u64>(width) * height * 4 * m_Settings.SampleCount);
             m_HdrWidth = width;
             m_HdrHeight = height;
             return true;
@@ -317,8 +383,7 @@ namespace Engine
             u32 frameSlot,
             const ClearColor& clearColor)
         {
-            if (width == 0 || height == 0
-                || depthTexture.GetDescription().SampleCount != m_SampleCount)
+            if (width == 0 || height == 0)
                 return false;
 
             const ApplicationCommandLineArgs& args = Application::Get().GetSpecification().CommandLineArgs;
@@ -333,6 +398,12 @@ namespace Engine
                 stageStart = std::chrono::steady_clock::now();
             };
 
+            SceneRenderingStatus wanted = ResolveSceneRenderingSettings(m_RHIDevice->GetCapabilities());
+            // The presentation layer owns the depth texture and replaces it on its next frame.
+            wanted.Active.SampleCount = depthTexture.GetDescription().SampleCount;
+            const bool settingsChanged = m_AppliedRequest != wanted.Active;
+            if (settingsChanged)
+                m_RHIDevice->WaitIdle();
             const SubmittedRenderGraphFrameOwner::PollResult retirement = m_SubmittedGraphFrames.Poll(*m_RHIDevice);
             if (!retirement.Success)
             {
@@ -365,6 +436,16 @@ namespace Engine
                         Log::Info("RenderGraphTimestampScopesV1 backend=D3D12 frame=", frame.FrameIndex, " scopes=", frame.TimestampScopes.size(),
                             " raw=", ready ? "ready" : "disjoint", " cpuWaitBetween=no result=", ready ? "pass" : "fail");
                     }
+            if (settingsChanged && !ApplySettings(wanted.Active))
+            {
+                Log::Error("D3D12 Scene viewport could not apply its rendering settings");
+                return false;
+            }
+            if (m_Settings.Cleanup != wanted.Active.Cleanup)
+                wanted.Fallback += std::string(wanted.Fallback.empty() ? "" : " ")
+                    + "Edge cleanup could not start on this GPU.";
+            wanted.Active = m_Settings;
+            Renderer::PublishSceneRenderingStatus(std::move(wanted));
             if (!m_SubmittedGraphFrames.HasCapacity())
             {
                 Log::Error("D3D12 Scene viewport RenderGraph retirement capacity exhausted without a CPU wait");
@@ -404,7 +485,7 @@ namespace Engine
             Ref<SceneLightPayloadSlot> lightPayload;
             SceneDebugOverlayFrame debugOverlayFrame;
             Ref<SceneShadowMapFrame> shadowFrame = CreateRef<SceneShadowMapFrame>();
-            shadowFrame->Resolution = kSceneShadowMapResolution;
+            shadowFrame->Resolution = m_Settings.ShadowResolution;
             const std::shared_ptr<const SceneRenderSnapshot> snapshot = Renderer::GetSceneRenderSnapshot();
             const std::shared_ptr<const SceneRasterFrame> prepared = Renderer::GetPreparedSceneRasterFrame();
             if (snapshot)
@@ -564,13 +645,14 @@ namespace Engine
                         return false;
                     }
                     std::string shadowError;
-                    if (!TryPrepareSceneShadowMap(rasterFrame, objectBounds,
-                        kSceneShadowMapResolution, *shadowFrame, shadowError))
+                    if (m_Settings.Shadows && !TryPrepareSceneShadowMap(rasterFrame, objectBounds,
+                        m_Settings.ShadowResolution, *shadowFrame, shadowError))
                     {
                         Log::Error("D3D12 Scene viewport could not prepare its primary shadow map: ",
                             shadowError);
                         return false;
                     }
+                    shadowFrame->FilterTexels = m_Settings.ShadowFilterTexels;
                     std::vector<SceneShadowCasterMode> casterModes(
                         rasterFrame.Instances.size(), SceneShadowCasterMode::Excluded);
                     for (const SceneShadowCaster& caster : shadowFrame->Casters)
@@ -616,7 +698,11 @@ namespace Engine
                 return false;
 
             recordStage("D3D12 Viewport Scene Resolve");
-            Ref<ToneMapPassConstants> toneMapConstants = m_ToneMap.AcquireConstants(colorSettings);
+            // Diagnostic views show values as colors, so nothing may blend them.
+            const bool diagnosticView = rasterFrame.DebugVisualization.View != SceneDebugView::Lit;
+            SpatialAntialiasingPass* const edgeCleanup =
+                m_EdgeCleanup.IsInitialized() && !diagnosticView ? &m_EdgeCleanup : nullptr;
+            Ref<ToneMapPassConstants> toneMapConstants = m_ToneMap.AcquireConstants(colorSettings, diagnosticView);
             if (!toneMapConstants)
                 return false;
             std::string skyConstantsError;
@@ -699,7 +785,7 @@ namespace Engine
                 "Scene Primary Directional Shadow Map", RHI::QueueType::Graphics);
             graph->AddWrite(shadowPass, shadowDepth, RHI::ResourceState::DepthWrite);
             graph->SetPassCallback(shadowPass,
-                [activeShadowPipeline, textureTable, shadowDepth,
+                [shadowResolution = m_Settings.ShadowResolution, activeShadowPipeline, textureTable, shadowDepth,
                     constantBuffers, shadowDraws](RenderGraph::ExecutionContext& context)
             {
                 RHI::Texture* graphShadow = context.GetTexture(shadowDepth);
@@ -718,11 +804,11 @@ namespace Engine
                     || !commands.BindGraphicsSampledTextureTable(*textureTable))
                     return false;
                 commands.SetViewport({ 0.0f, 0.0f,
-                    static_cast<float>(kSceneShadowMapResolution),
-                    static_cast<float>(kSceneShadowMapResolution), 0.0f, 1.0f });
+                    static_cast<float>(shadowResolution),
+                    static_cast<float>(shadowResolution), 0.0f, 1.0f });
                 commands.SetScissorRect({ 0, 0,
-                    static_cast<int>(kSceneShadowMapResolution),
-                    static_cast<int>(kSceneShadowMapResolution) });
+                    static_cast<int>(shadowResolution),
+                    static_cast<int>(shadowResolution) });
                 for (const SceneMeshDraw& draw : shadowDraws)
                 {
                     commands.SetVertexBuffer(0, *draw.Bundle->VertexBuffer);
@@ -794,17 +880,40 @@ namespace Engine
                 }
                 return true;
             });
+            RenderGraph::ResourceHandle toneMapOutput = color;
+            if (edgeCleanup)
+            {
+                RHI::TextureDescription description = edgeCleanup->GetInput()->GetDescription();
+                if (!m_RHIDevice->QueryResourceState(edgeCleanup->GetInput(), description.InitialState))
+                    return false;
+                toneMapOutput = graph->AddTexture(description, RenderGraph::ResourceLifetimeKind::Imported);
+            }
             const RenderGraph::PassHandle toneMapPass = graph->AddPass("Scene Viewport Graph Tone Map", RHI::QueueType::Graphics);
             graph->AddRead(toneMapPass, hdrColor, RHI::ResourceState::ShaderResource, RHI::ShaderStage::Pixel);
-            graph->AddWrite(toneMapPass, color, RHI::ResourceState::RenderTarget);
-            graph->SetPassCallback(toneMapPass, [this, hdrColor, color,
+            graph->AddWrite(toneMapPass, toneMapOutput, RHI::ResourceState::RenderTarget);
+            graph->SetPassCallback(toneMapPass, [this, hdrColor, toneMapOutput,
                 width, height, toneMapConstants](RenderGraph::ExecutionContext& context)
             {
                 RHI::Texture* graphHdr = context.GetTexture(hdrColor);
-                RHI::Texture* graphColor = context.GetTexture(color);
+                RHI::Texture* graphColor = context.GetTexture(toneMapOutput);
                 return graphHdr && graphColor && m_ToneMap.Record(
                     context.GetCommandList(), *graphHdr, *graphColor, width, height, *toneMapConstants);
             });
+            if (edgeCleanup)
+            {
+                // Before the overlay, so the selection outline is not filtered.
+                const RenderGraph::PassHandle cleanupPass = graph->AddPass(
+                    "Scene Viewport Graph Spatial Antialiasing", RHI::QueueType::Graphics);
+                graph->AddRead(cleanupPass, toneMapOutput,
+                    RHI::ResourceState::ShaderResource, RHI::ShaderStage::Compute);
+                graph->AddWrite(cleanupPass, color, RHI::ResourceState::UnorderedAccess);
+                graph->SetPassCallback(cleanupPass,
+                    [edgeCleanup, color](RenderGraph::ExecutionContext& context)
+                {
+                    RHI::Texture* graphColor = context.GetTexture(color);
+                    return graphColor && edgeCleanup->Record(context.GetCommandList(), *graphColor);
+                });
+            }
             if (debugOverlayConstants)
             {
                 const RenderGraph::PassHandle debugOverlayPass = graph->AddPass(
@@ -846,6 +955,7 @@ namespace Engine
                 && graph->BindTexture(color, colorTexture)
                 && graph->BindTexture(depth, depthTexture)
                 && graph->BindTexture(shadowDepth, *m_ShadowDepth)
+                && (!edgeCleanup || graph->BindTexture(toneMapOutput, *edgeCleanup->GetInput()))
                 && (!lightPayload || (graph->BindBuffer(lightStaging, *lightPayload->Staging)
                     && graph->BindBuffer(lightGpu, *lightPayload->Gpu)));
             const RenderGraph::ExecuteResult executed = resourcesBound
@@ -935,7 +1045,7 @@ namespace Engine
             if (Application::Get().GetSpecification().CommandLineArgs.HasFlag("--scene-viewport-render-graph-smoke"))
                 Log::Info("SceneShadowMapV1 backend=D3D12 light=", shadowFrame->PrimaryLightEntity,
                     " resolution=", shadowFrame->Resolution,
-                    " stabilization=texel-snapped filter=3x3-pcf casters=", shadowFrame->Casters.size(),
+                    " stabilization=texel-snapped filter=", m_Settings.ShadowFilterTexels, "x", m_Settings.ShadowFilterTexels, "-pcf casters=", shadowFrame->Casters.size(),
                     " opaque=", shadowFrame->OpaqueCasterCount,
                     " masked=", shadowFrame->AlphaTestedCasterCount,
                     " conservativeError=", shadowFrame->ConservativeErrorCasterCount,
@@ -962,6 +1072,8 @@ namespace Engine
                     "Scene Viewport Graph Raster",
                     "Scene Viewport Graph Tone Map"
                 };
+                if (edgeCleanup)
+                    expectedPassNames.emplace_back("Scene Viewport Graph Spatial Antialiasing");
                 if (debugOverlayConstants)
                     expectedPassNames.emplace_back("Scene Debug Overlay");
                 expectedPassNames.emplace_back(
@@ -1013,7 +1125,7 @@ namespace Engine
                         *referenceDepth, width, height,
                         clear, rasterFrame, constantBuffers, draws, shadowDraws,
                         lightPayload, *referenceShadow, *skyConstants,
-                        *toneMapConstants, debugOverlayConstants);
+                        *toneMapConstants, edgeCleanup, debugOverlayConstants);
                 const bool readBack = referenceRendered && ReadbackGraphOutput(colorTexture, graphReadback)
                     && m_RHIDevice->ReadbackTexture(*referenceColor, referenceReadback);
                 const bool equivalent = readBack && graphReadback.Extent.Width == referenceReadback.Extent.Width
@@ -1023,6 +1135,7 @@ namespace Engine
                 Log::Info("SceneViewportRenderGraphV1 backend=D3D12 passes=",
                     compiled.Passes.size(),
                     " labels=light-payload-copy,primary-directional-shadow-map,clear,sky-atmosphere,raster,tone-map,",
+                    edgeCleanup ? "spatial-antialiasing," : "",
                     debugOverlayConstants ? "debug-overlay," : "",
                     "output-handoff execution=pass reference=direct comparator=exact-byte-",
                     equivalent ? "pass" : "fail", " size=", width, "x", height,
@@ -1337,7 +1450,7 @@ namespace Engine
             pipelineDesc.Topology = RHI::PrimitiveTopology::TriangleList;
             pipelineDesc.RasterCullMode = RHI::CullMode::None;
             pipelineDesc.ColorFormat = RHI::Format::R16G16B16A16Float;
-            pipelineDesc.SampleCount = m_SampleCount;
+            pipelineDesc.SampleCount = m_Settings.SampleCount;
             pipelineDesc.DepthFormat = RHI::Format::D32Float;
             pipelineDesc.DepthTestEnable = true;
             pipelineDesc.DepthWriteEnable = true;
@@ -1477,7 +1590,11 @@ namespace Engine
         SkyAtmospherePass m_SkyAtmosphere;
         ToneMapPass m_ToneMap;
         SceneDebugOverlayPass m_DebugOverlay;
-        u32 m_SampleCount = 1;
+        // What runs, and the resolved request it came from. They differ when
+        // edge cleanup could not start.
+        SceneRenderingSettings m_Settings;
+        std::optional<SceneRenderingSettings> m_AppliedRequest;
+        SpatialAntialiasingPass m_EdgeCleanup;
         Scope<RHI::Texture> m_HdrColor;
         Scope<RHI::Texture> m_ShadowDepth;
         u32 m_HdrWidth = 0;

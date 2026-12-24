@@ -16,16 +16,16 @@ namespace Engine
     inline constexpr u32 kDefaultSceneSampleCount = 4;
 
     // Largest sample count, up to the requested one, that the adapter supports for
-    // both Scene attachments. An empty or invalid request means the default.
+    // both Scene attachments. An empty or invalid request means the configured count.
     inline u32 SelectSceneSampleCount(const RHI::DeviceCapabilities& capabilities,
-        std::string_view request = {})
+        std::string_view request = {}, u32 configured = kDefaultSceneSampleCount)
     {
         u32 requested = 0;
         const auto parsed = std::from_chars(
             request.data(), request.data() + request.size(), requested);
         if (parsed.ec != std::errc {} || parsed.ptr != request.data() + request.size()
             || requested > 8 || !std::has_single_bit(requested))
-            requested = kDefaultSceneSampleCount;
+            requested = configured;
 
         u32 colorMask = 1;
         u32 depthMask = 1;

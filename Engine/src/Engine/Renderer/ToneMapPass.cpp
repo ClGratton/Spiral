@@ -87,10 +87,10 @@ namespace Engine
         }
 
         std::array<float, 4> MakeToneMapConstants(
-            const RendererColorPipelineSettings& settings)
+            const RendererColorPipelineSettings& settings, bool exactColors)
         {
             return {
-                0.0f,
+                exactColors ? 1.0f : 0.0f,
                 kPaperWhiteScale,
                 static_cast<float>(settings.PostToneMapSaturation),
                 static_cast<float>(settings.PostToneMapContrast)
@@ -187,19 +187,21 @@ namespace Engine
     }
 
     Ref<ToneMapPassConstants> ToneMapPass::AcquireConstants(
-        const RendererColorPipelineSettings& settings) const
+        const RendererColorPipelineSettings& settings, bool exactColors) const
     {
         if (!m_Device || !IsValidRendererColorPipelineSettings(settings))
             return nullptr;
-        if (m_CurrentConstants && m_CurrentConstants->Settings == settings)
+        if (m_CurrentConstants && m_CurrentConstants->Settings == settings
+            && m_CurrentConstants->ExactColors == exactColors)
         {
             ++m_ConstantReuseCount;
             return m_CurrentConstants;
         }
 
-        const std::array<float, 4> constants = MakeToneMapConstants(settings);
+        const std::array<float, 4> constants = MakeToneMapConstants(settings, exactColors);
         auto result = CreateRef<ToneMapPassConstants>();
         result->Settings = settings;
+        result->ExactColors = exactColors;
         result->Generation = m_ConstantGeneration + 1;
         if (!InitializeBuffer(*m_Device, "Tone Map Constants", RHI::BufferUsage::Constant,
             constants.data(), sizeof(constants), 256, result->Buffer))

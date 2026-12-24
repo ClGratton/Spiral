@@ -1,6 +1,7 @@
 cbuffer ToneMapConstants : register(b0)
 {
-    // x = reserved zero (exposure is applied before RGBA16F storage),
+    // x = nonzero for diagnostic colors, which must not be averaged at edges
+    // (exposure is applied before RGBA16F storage),
     // y = paper-white scale,
     // z = post-tone-map saturation, w = post-tone-map contrast.
     float4 ExposureAndOutput;
@@ -89,10 +90,13 @@ float4 PSMain(VSOutput input) : SV_Target0
     // Tone map each sample before averaging: averaging HDR first lets one very
     // bright sample decide the whole pixel, which leaves that edge jagged.
     const int2 pixel = int2(input.Position.xy);
-    float3 graded = 0.0f;
-    [unroll] for (int index = 0; index < GE_SCENE_SAMPLE_COUNT; ++index)
-        graded += ToDisplayLinear(HdrScene.Load(pixel, index).rgb);
-    graded /= (float)GE_SCENE_SAMPLE_COUNT;
+    float3 graded = ToDisplayLinear(HdrScene.Load(pixel, 0).rgb);
+    if (ExposureAndOutput.x == 0.0f)
+    {
+        [unroll] for (int index = 1; index < GE_SCENE_SAMPLE_COUNT; ++index)
+            graded += ToDisplayLinear(HdrScene.Load(pixel, index).rgb);
+        graded /= (float)GE_SCENE_SAMPLE_COUNT;
+    }
 #else
     const float3 graded = ToDisplayLinear(
         HdrScene.SampleLevel(HdrSceneSampler, input.UV, 0.0f).rgb);

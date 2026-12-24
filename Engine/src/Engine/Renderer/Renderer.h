@@ -3,6 +3,7 @@
 #include "Engine/Core/Base.h"
 #include "Engine/RenderGraph/RenderGraph.h"
 #include "Engine/Renderer/ColorPipelineSettings.h"
+#include "Engine/Renderer/SceneRenderingSettings.h"
 #include "Engine/Renderer/FramePacingPolicy.h"
 #include "Engine/Renderer/PresentationPolicy.h"
 #include "Engine/Renderer/OpticalInputCorrelation.h"
@@ -456,6 +457,11 @@ namespace Engine
         static RendererPresentationPolicyDiagnostics GetPresentationPolicyDiagnostics();
         static bool SetColorPipelineSettings(const RendererColorPipelineSettings& settings);
         static RendererColorPipelineSettings GetColorPipelineSettings();
+        // Applied by the scene viewport on its next frame, without a restart.
+        static bool SetSceneRenderingSettings(const SceneRenderingSettings& settings);
+        static SceneRenderingSettings GetSceneRenderingSettings();
+        static void PublishSceneRenderingStatus(SceneRenderingStatus status);
+        static const SceneRenderingStatus& GetSceneRenderingStatus();
         static bool SetSceneDebugVisualization(
             const SceneDebugVisualizationSettings& settings);
         static SceneDebugVisualizationPublication GetSceneDebugVisualization();

@@ -2,6 +2,7 @@
 
 #include "Engine/Core/Base.h"
 #include "Engine/Renderer/ColorPipelineSettings.h"
+#include "Engine/Renderer/SceneRenderingSettings.h"
 #include "Engine/Renderer/FramePacingPolicy.h"
 #include "Engine/Renderer/PresentationPolicy.h"
 
@@ -11,7 +12,7 @@
 
 namespace Engine
 {
-    inline constexpr u32 kProjectManifestFormatVersion = 7;
+    inline constexpr u32 kProjectManifestFormatVersion = 8;
     inline constexpr u64 kMaximumProjectManifestBytes = 1ull << 20;
     inline constexpr u64 kMaximumProjectManifestPathBytes = 4096;
 
@@ -35,6 +36,8 @@ namespace Engine
         // Monotonic commit counter. Ordinary saves preserve it; only a project
         // commit advances it, by exactly one.
         u64 ProjectRevision = 0;
+        // Formats 1-7 predate this and load the defaults.
+        SceneRenderingSettings SceneRendering;
 
         bool operator==(const ProjectManifest& other) const
         {
@@ -44,7 +47,8 @@ namespace Engine
                     == other.FramePacingPolicy.SmoothTargetFramesPerSecond
                 && PresentationPolicy == other.PresentationPolicy
                 && ColorPipelineSettings == other.ColorPipelineSettings
-                && FabReceiptsPath == other.FabReceiptsPath && ProjectRevision == other.ProjectRevision;
+                && FabReceiptsPath == other.FabReceiptsPath && ProjectRevision == other.ProjectRevision
+                && SceneRendering == other.SceneRendering;
         }
     };
 

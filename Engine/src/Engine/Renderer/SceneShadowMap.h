@@ -43,6 +43,8 @@ namespace Engine
     {
         bool Enabled = false;
         u32 Resolution = 0;
+        // 1, 3 or 5: see SceneRenderingSettings::ShadowFilterTexels.
+        u32 FilterTexels = 3;
         u32 PrimaryLightIndex = std::numeric_limits<u32>::max();
         EntityId PrimaryLightEntity = kInvalidEntityId;
         u32 EligibleDirectionalLightCount = 0;
