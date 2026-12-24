@@ -349,7 +349,8 @@ namespace Engine
             { "sphere-on-floor", { floor }, ball, {{ { 0.014, 0.09 }, { 0.0055, 0.023 }, { 0.004, 0.015 } }} },
             // The side wall stands just outside the picture; the band inside it must still darken.
             { "wall-outside-border", { floor, wall, { { 4.0 / view.ScaleX() + 0.05, -1, 0.02 }, { 0, 0, 40 }, { 0, 40, 0 } } }, {},
-                {{ { 0.075, 0.145 }, { 0.041, 0.07 }, { 0.032, 0.06 } }} },
+                view.Width == kFull.Width ? std::array<TestScene::Limit, 3> {{ { 0.098, 0.153 }, { 0.059, 0.088 }, { 0.05, 0.076 } }}
+                    : std::array<TestScene::Limit, 3> {{ { 0.075, 0.145 }, { 0.041, 0.07 }, { 0.032, 0.06 } }} },
             // Panels standing against the wall: one with its front half cut away, one transparent.
             { "cut-out-and-transparent", { floor, wall, { { -0.5, -1, 2.4 }, { 0, 0, 1.6 }, { 0, 1.5, 0 }, Material::CutOut },
                 { { 0.6, -1, 2.4 }, { 0, 0, 1.6 }, { 0, 1.5, 0 }, Material::Transparent } }, {},
@@ -522,12 +523,18 @@ namespace Engine
                 }
             }
             std::vector<double> changes;
-            double darkest = 1.0;
-            for (const std::vector<double>& track : tracks)
-                if (track.size() == frames)
+            double darkest = 1.0, largest = 0.0;
+            D3 worstAt {};
+            for (size_t index = 0; index < tracks.size(); ++index)
+                if (const std::vector<double>& track = tracks[index]; track.size() == frames)
                     for (u32 frame = 1; frame < frames; ++frame)
                     {
                         changes.push_back(std::abs(track[frame] - track[frame - 1]));
+                        if (changes.back() > largest)
+                        {
+                            largest = changes.back();
+                            worstAt = points[index];
+                        }
                         darkest = std::min(darkest, track[frame]);
                     }
             // Reading a slope between pixels moves the reference a little too; the rest is flicker.
@@ -544,11 +551,13 @@ namespace Engine
                     }
             const double typical = Percentile(changes, 0.5), high = Percentile(changes, 0.99), worst = Percentile(changes, 1.0);
             const bool matches = changes.size() > 10000 && darkest < 0.6 && typical <= 0.0004
-                && !flicker.empty() && Percentile(flicker, 0.99) <= 0.033;
+                && !flicker.empty() && Percentile(flicker, 0.99) <= 0.033
+                && (view.Width != kFull.Width || high <= std::array { 0.024, 0.0195, 0.0135 }[static_cast<size_t>(quality) - 1]);
             passed = passed && matches;
             Log::Info("SceneAmbientOcclusionMotionV1 backend=", backendName, " quality=", ToString(quality),
                 " size=", view.Width, "x", view.Height, " changes=", changes.size(), " medianChange=", typical, " p99Change=", high, " worstChange=", worst,
                 " tracedP99=", Percentile(slope, 0.99), " flickerP99=", Percentile(flicker, 0.99), " openFlickerP99=", Percentile(openFlicker, 0.99), " open=", openFlicker.size(), " compared=", flicker.size(),
+                " worstAt=", worstAt[0], ",", worstAt[2],
                 " darkest=", darkest, " result=", matches ? "pass" : "fail");
         }
         }

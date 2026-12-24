@@ -217,7 +217,7 @@ float PSMain(VSOutput input) : SV_Target0
         {
             const float t = ((float)step + shift) / (float)Samples.y;
             // Denser near the point; never the point's own pixel.
-            const float2 offset = float2(direction.x, -direction.y) * (radiusPixels * t * t + 1.3f);
+            const float2 offset = float2(direction.x, -direction.y) * (radiusPixels * t * sqrt(t) + 1.3f);
             [unroll] for (int side = 0; side < 2; ++side)
             {
                 const float facing = side == 0 ? 1.0f : -1.0f;

@@ -73,9 +73,9 @@ namespace Engine::RHI
         u32 VulkanSamplerBindingOffset = 300;
     };
 
-    // One or two explicitly-declared sampled textures, in consecutive registers
-    // with one sampler, for renderer-internal passes such as tone mapping. Space two keeps writable graph resources separate from
-    // the immutable material table in space one.
+    // One or two explicitly-declared sampled textures, in consecutive registers with one
+    // sampler, for renderer-internal passes such as tone mapping. Space two keeps writable
+    // graph resources separate from the immutable material table in space one.
     struct FixedSampledTextureBinding
     {
         u32 TextureRegister = 0;
