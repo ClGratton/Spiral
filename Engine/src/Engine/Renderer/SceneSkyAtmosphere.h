@@ -3,7 +3,6 @@
 #include "Engine/Core/Base.h"
 #include "Engine/Math/Math.h"
 #include "Engine/Renderer/SceneSkyScattering.h"
-#include "Engine/Renderer/SceneSkySettings.h"
 #include "Engine/Scene/Entity.h"
 #include "Engine/Scene/SceneRenderSnapshot.h"
 
@@ -26,7 +25,7 @@ namespace Engine
         bool Enabled = false;
         EntityId SunEntity = kInvalidEntityId;
         u32 SunLightIndex = std::numeric_limits<u32>::max();
-        SceneSkySettings Settings;
+        SceneEnvironmentComponent Settings;
         float SunAngularRadiusRadians = 0.0f;
         float SunZenithRadians = 0.0f;
         float TanHalfVerticalFov = 0.0f;
@@ -62,7 +61,9 @@ namespace Engine
 
     bool TryPrepareSceneSkyAtmosphere(const SceneRenderSnapshot& snapshot,
         size_t viewIndex, SceneSkyAtmosphereFrame& outFrame,
-        std::string& outError, const SceneSkySettings& settings = {});
+        std::string& outError);
+    // CPU cost of the most recent atmosphere solve, 0 before the first one.
+    float GetLastSkySolveMilliseconds();
     bool IsValidSceneSkyAtmosphereFrame(const SceneSkyAtmosphereFrame& frame);
     bool TryBuildSceneSkyAtmosphereGpuConstants(
         const SceneSkyAtmosphereFrame& frame, float preExposure,

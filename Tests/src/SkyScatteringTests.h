@@ -6,4 +6,5 @@ namespace SpiralTests
     bool TestSkySunTransmittanceMatchesTheReference();
     bool TestSkyIlluminanceFollowsTheSunFromNoonToTheHorizon();
     bool TestSkySettings();
+    bool TestSceneEnvironment();
 }

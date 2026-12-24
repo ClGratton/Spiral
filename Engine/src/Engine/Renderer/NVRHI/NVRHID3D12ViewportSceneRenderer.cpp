@@ -525,9 +525,8 @@ namespace Engine
                 return false;
             }
             Math::Vec3 preExposedClear;
-            if (!TryPreExposeSceneLinear(
-                    { clearColor.R, clearColor.G, clearColor.B },
-                    preExposure, preExposedClear)
+            if (!TryPrepareSceneClearColor({ clearColor.R, clearColor.G, clearColor.B },
+                    !snapshot || snapshot->Environment.SkyEnabled, preExposure, preExposedClear)
                 || !std::isfinite(clearColor.A))
                 return false;
             RHI::ViewportClear clear;

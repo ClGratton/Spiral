@@ -22,6 +22,8 @@ namespace Engine
         std::optional<CameraComponent> Camera;
         std::optional<LightComponent> Light;
         std::optional<MeshRendererComponent> MeshRenderer;
+        // The first entity in GetEntities() order that has one sets the Scene's sky.
+        std::optional<SceneEnvironmentComponent> Environment;
     };
 
     class Scene
@@ -94,6 +96,11 @@ namespace Engine
         // is valid. This deliberately does not create or remove components.
         bool SetLightComponent(Entity entity, const LightComponent& light);
         bool RemoveLightComponent(Entity entity);
+        // Adds or replaces. Fails (nullptr, no change) when the entity is unknown or
+        // the value is not IsValidSceneEnvironmentComponent.
+        SceneEnvironmentComponent* AddEnvironmentComponent(Entity entity, const SceneEnvironmentComponent& environment = {});
+        // The entity whose environment is in use, or an invalid Entity.
+        Entity GetEnvironmentEntity() const;
         MeshRendererComponent* AddMeshRendererComponent(Entity entity, const MeshRendererComponent& meshRenderer = {});
         MeshRendererComponent* TryGetMeshRendererComponent(Entity entity);
         const MeshRendererComponent* TryGetMeshRendererComponent(Entity entity) const;

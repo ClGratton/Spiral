@@ -72,7 +72,7 @@ namespace Engine
         frame.ProjectionDepthOffset = view.Projection.Values[14];
         std::string skyError;
         if (!TryPrepareSceneSkyAtmosphere(snapshot, viewIndex,
-            frame.SkyAtmosphere, skyError, Renderer::GetSceneSkySettings()))
+            frame.SkyAtmosphere, skyError))
             return {};
         SceneMaterialRow defaultRow;
         defaultRow.Material.Name = "Default/Error Material";

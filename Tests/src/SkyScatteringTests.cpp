@@ -3,10 +3,13 @@
 #include "Engine/Renderer/Renderer.h"
 #include "Engine/Renderer/SceneSkyAtmosphere.h"
 #include "Engine/Scene/Components.h"
+#include "Engine/Scene/Scene.h"
 #include "TestSupport.h"
 
 #include <algorithm>
 #include <cmath>
+#include <filesystem>
+#include <fstream>
 #include <iostream>
 #include <limits>
 #include <numbers>
@@ -351,16 +354,17 @@ namespace SpiralTests
         sun.Transform.RotationDegrees = { 45.0f, 0.0f, 0.0f };
         snapshot.Lights = { sun };
         std::string error;
-        const auto build = [&](const SceneSkySettings& settings, SceneSkyAtmosphereFrame& frame, SceneSkyAtmosphereGpuConstants& gpu)
+        const auto build = [&](const SceneEnvironmentComponent& settings, SceneSkyAtmosphereFrame& frame, SceneSkyAtmosphereGpuConstants& gpu)
         {
-            return TryPrepareSceneSkyAtmosphere(snapshot, 0, frame, error, settings)
+            snapshot.Environment = settings;
+            return TryPrepareSceneSkyAtmosphere(snapshot, 0, frame, error)
                 && TryBuildSceneSkyAtmosphereGpuConstants(frame, 1.0f, gpu, error);
         };
         SceneSkyAtmosphereFrame plain;
         SceneSkyAtmosphereFrame changed;
         SceneSkyAtmosphereGpuConstants plainGpu;
         SceneSkyAtmosphereGpuConstants gpu;
-        SceneSkySettings settings;
+        SceneEnvironmentComponent settings;
         bool applied = build(settings, plain, plainGpu);
         settings.GroundColor = { 0.4f, 0.2f, 0.0f };
         settings.SunAngularRadiusDegrees = 0.532f;
@@ -375,24 +379,96 @@ namespace SpiralTests
         settings.HazeEnabled = false;
         applied = applied && build(settings, changed, gpu) && gpu.MieExtinction[1] == 0.0f && gpu.RayleighExtinction[2] == 0.0f;
 
-        const SceneSkySettings previous = Renderer::GetSceneSkySettings();
-        bool guarded = Renderer::SetSceneSkySettings(settings);
+        std::cout << "SkySettings last atmosphere solve ms=" << GetLastSkySolveMilliseconds() << '\n';
+
+        SceneEnvironmentComponent off;
+        off.SkyEnabled = false;
+        applied = applied && build(off, changed, gpu) && !changed.Enabled
+            && changed.UpperDiffuseIrradiance.X == 0.0f && changed.LowerDiffuseIrradiance.X == 0.0f;
+
+        Scene scene;
+        const Entity owner = scene.CreateEntity("Environment");
+        SceneEnvironmentComponent kept;
+        kept.GroundColor = { 0.4f, 0.3f, 0.2f };
+        bool guarded = scene.AddEnvironmentComponent(owner, kept) != nullptr;
         for (int field = 0; field < 5; ++field)
         {
-            SceneSkySettings bad = settings;
+            SceneEnvironmentComponent bad = kept;
             float* values[] { &bad.Turbidity, &bad.GroundColor.X, &bad.GroundColor.Z, &bad.SunAngularRadiusDegrees, &bad.HazeStrength };
             for (const float value : { -1.0f, 21.0f, std::numeric_limits<float>::quiet_NaN() })
             {
                 *values[field] = value;
-                guarded = guarded && !Renderer::SetSceneSkySettings(bad)
-                    && !TryPrepareSceneSkyAtmosphere(snapshot, 0, changed, error, bad);
+                snapshot.Environment = bad;
+                guarded = guarded && !scene.AddEnvironmentComponent(owner, bad)
+                    && !TryPrepareSceneSkyAtmosphere(snapshot, 0, changed, error);
             }
         }
-        guarded = guarded && Renderer::GetSceneSkySettings().GroundColor.X == 0.4f && !Renderer::GetSceneSkySettings().HazeEnabled;
-        Renderer::SetSceneSkySettings(previous);
+        guarded = guarded && scene.TryGetEntity(owner)->Environment->GroundColor.X == 0.4f
+            && scene.TryGetEntity(owner)->Environment->Turbidity == 3.0f;
 
         return Check(air, "other air and ground must still match the path-traced reference")
-            && Check(applied, "ground colour, sun size and haze must reach the prepared frame")
-            && Check(guarded, "out-of-range sky settings must be rejected and the current ones kept");
+            && Check(applied, "ground colour, sun size, haze and sky off must reach the prepared frame")
+            && Check(guarded, "out-of-range environment values must be rejected and the current ones kept");
+    }
+
+    bool TestSceneEnvironment()
+    {
+        Scene bare("Bare");
+        const bool defaults = !bare.GetEnvironmentEntity()
+            && bare.ExtractRenderSnapshot(1, {}).Environment.SkyEnabled
+            && bare.ExtractRenderSnapshot(1, {}).Environment.Turbidity == 3.0f;
+
+        Scene scene("Sky");
+        const Entity first = scene.CreateEntity("First");
+        const Entity second = scene.CreateEntity("Second");
+        SceneEnvironmentComponent mine { false, 7.5f, { 0.25f, 0.5f, 0.75f }, 1.5f, false, 12.5f };
+        bool isolated = scene.AddEnvironmentComponent(second, {}) && scene.AddEnvironmentComponent(first, mine);
+        const SceneRenderSnapshot before = scene.ExtractRenderSnapshot(1, {});
+        // The earlier entity wins, and another scene is untouched.
+        isolated = isolated && scene.GetEnvironmentEntity() == first && before.Environment.Turbidity == 7.5f
+            && bare.ExtractRenderSnapshot(2, {}).Environment.Turbidity == 3.0f;
+        SceneEnvironmentComponent edited = mine;
+        edited.Turbidity = 2.0f;
+        isolated = isolated && scene.AddEnvironmentComponent(first, edited) && before.Environment.Turbidity == 7.5f
+            && scene.ExtractRenderSnapshot(3, {}).Environment.Turbidity == 2.0f;
+        const Entity clone = scene.CloneEntity(first, "Clone");
+        isolated = isolated && scene.TryGetEntity(clone)->Environment->GroundColor.Z == 0.75f;
+
+        const std::filesystem::path path = std::filesystem::temp_directory_path() / "spiral-scene-environment.scene";
+        Scene loaded;
+        bool roundTrip = scene.SaveToFile(path) && Scene::LoadFromFile(path, loaded);
+        if (roundTrip)
+        {
+            const SceneEnvironmentComponent value = loaded.ExtractRenderSnapshot(4, {}).Environment;
+            roundTrip = !value.SkyEnabled && !value.HazeEnabled && value.Turbidity == 2.0f
+                && value.GroundColor.X == 0.25f && value.GroundColor.Y == 0.5f && value.GroundColor.Z == 0.75f
+                && value.SunAngularRadiusDegrees == 1.5f && value.HazeStrength == 12.5f;
+        }
+
+        const auto loadText = [&path](const std::string& header, const std::string& records, Scene& out)
+        {
+            std::ofstream(path, std::ios::binary | std::ios::trunc) << header
+                << "[WorldGrid]\nVersion 1\nSectorExtent 8192\nOriginHysteresis 128\nOriginMode SectorSnapped\n"
+                   "[Entities]\nNextEntityId 3\nMainCameraEntity 0\nEntity 2 \"E\"\n" << records;
+            return Scene::LoadFromFile(path, out);
+        };
+        Scene old;
+        const bool oldUnchanged = loadText("SpiralScene 5\n", "", old) && !old.GetEnvironmentEntity();
+        Scene untouched("Untouched");
+        bool rejected = loadText("SpiralScene 7\n", "Environment 2 true 3 0.1 0.1 0.1 0.266 true 1\n", loaded);
+        for (const char* record : { "Environment 2 true 11 0.1 0.1 0.1 0.266 true 1\n",
+                 "Environment 2 maybe 3 0.1 0.1 0.1 0.266 true 1\n", "Environment 2 true 3 0.1 0.1\n",
+                 "Environment 9 true 3 0.1 0.1 0.1 0.266 true 1\n",
+                 "Environment 2 true 3 0.1 0.1 0.1 0.266 true 1\nEnvironment 2 true 3 0.1 0.1 0.1 0.266 true 1\n" })
+            rejected = rejected && !loadText("SpiralScene 7\n", record, untouched);
+        rejected = rejected && !loadText("SpiralScene 5\n", "Environment 2 true 3 0.1 0.1 0.1 0.266 true 1\n", untouched)
+            && untouched.GetName() == "Untouched";
+        std::filesystem::remove(path);
+
+        return Check(defaults, "a scene without an environment must show the default clear day")
+            && Check(isolated, "the first environment in scene order must reach its own snapshot only")
+            && Check(roundTrip, "every environment value must survive save and load")
+            && Check(oldUnchanged, "an older scene must open without an environment")
+            && Check(rejected, "invalid environment records must fail the load and leave the target scene unchanged");
     }
 }

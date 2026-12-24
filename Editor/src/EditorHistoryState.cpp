@@ -15,6 +15,7 @@
 #if defined(__GLIBCXX__) && defined(__x86_64__) && defined(__linux__)
 static_assert(sizeof(Engine::CameraComponent) == 28, "CameraComponent changed: update EditorHistoryStatesEqual");
 static_assert(sizeof(Engine::LightComponent) == 48, "LightComponent changed: update EditorHistoryStatesEqual");
+static_assert(sizeof(Engine::SceneEnvironmentComponent) == 32, "SceneEnvironmentComponent changed: update EditorHistoryStatesEqual");
 static_assert(sizeof(Engine::MeshRendererComponent) == 80, "MeshRendererComponent changed: update EditorHistoryStatesEqual");
 static_assert(sizeof(Engine::TransformComponent) == 72, "TransformComponent changed: update EditorHistoryStatesEqual");
 static_assert(sizeof(Engine::AssetMetadata) == 120, "AssetMetadata changed: update EditorHistoryStatesEqual");
@@ -60,6 +61,14 @@ namespace
             && left.OuterConeDegrees == right.OuterConeDegrees && left.CastsShadows == right.CastsShadows;
     }
 
+    bool SameEnvironment(const Engine::SceneEnvironmentComponent& left, const Engine::SceneEnvironmentComponent& right)
+    {
+        return left.SkyEnabled == right.SkyEnabled && left.Turbidity == right.Turbidity
+            && SameVec3(left.GroundColor, right.GroundColor)
+            && left.SunAngularRadiusDegrees == right.SunAngularRadiusDegrees
+            && left.HazeEnabled == right.HazeEnabled && left.HazeStrength == right.HazeStrength;
+    }
+
     bool SameMeshRenderer(const Engine::MeshRendererComponent& left, const Engine::MeshRendererComponent& right)
     {
         return left.MeshAsset == right.MeshAsset && left.MaterialAsset == right.MaterialAsset
@@ -96,6 +105,7 @@ namespace
             const Engine::SceneEntity& b = rightEntities[index];
             if (a.EntityHandle != b.EntityHandle || a.Name != b.Name || !SameTransform(a.Transform, b.Transform)
                 || !SameOptional(a.Camera, b.Camera, SameCamera) || !SameOptional(a.Light, b.Light, SameLight)
+                || !SameOptional(a.Environment, b.Environment, SameEnvironment)
                 || !SameOptional(a.MeshRenderer, b.MeshRenderer, SameMeshRenderer))
                 return false;
         }

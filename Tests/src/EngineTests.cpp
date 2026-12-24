@@ -2148,6 +2148,22 @@ namespace
             && preExposed.Y == outputBeforeReject.Y
             && preExposed.Z == outputBeforeReject.Z;
 
+        // Contract 15C for the clear colour: the sky-off background keeps every boundary but exposure.
+        Math::Vec3 screenClear;
+        Math::Vec3 litClear;
+        Math::Vec3 rejectedClear = preExposedSentinel;
+        const float nan = std::numeric_limits<float>::quiet_NaN();
+        const float infinity = std::numeric_limits<float>::infinity();
+        const bool clearColorBoundary =
+            TryPrepareSceneClearColor({ -2.0f, 0.5f, 1.0e30f }, false, darkerPreExposure, screenClear)
+            && screenClear.X == 0.0f && screenClear.Y == 0.5f && screenClear.Z == kMaximumFiniteRgba16Float
+            && TryPrepareSceneClearColor({ -2.0f, 0.5f, 1.0e30f }, true, darkerPreExposure, litClear)
+            && litClear.X == 0.0f && litClear.Y == 0.125f && litClear.Z == kMaximumFiniteRgba16Float
+            && !TryPrepareSceneClearColor({ nan, 0.0f, 0.0f }, false, darkerPreExposure, rejectedClear)
+            && !TryPrepareSceneClearColor({ 0.0f, infinity, 0.0f }, false, darkerPreExposure, rejectedClear)
+            && !TryPrepareSceneClearColor({ 0.0f, 0.0f, -infinity }, true, darkerPreExposure, rejectedClear)
+            && rejectedClear.X == preExposedSentinel.X && rejectedClear.Y == preExposedSentinel.Y;
+
         const auto independentCameraEV100 = [](double apertureFNumber, double shutterSeconds, double iso)
         {
             const double exposureValue = (apertureFNumber * apertureFNumber) / shutterSeconds * (100.0 / iso);
@@ -2218,7 +2234,7 @@ namespace
                 && saturationBoundsRejected && saturationNonfiniteRejected
                 && contrastBoundsAccepted && contrastBoundsRejected && contrastNonfiniteRejected
                 && signConvention && preExposureResolved && finiteStorageBound
-                && exposureAppliedOnce && preExposureRejectsTransactionally
+                && exposureAppliedOnce && preExposureRejectsTransactionally && clearColorBoundary
                 && calibratedExposure && calibratedPreExposureResolved
                 && published && invalidPublicationRejected && restored,
             "manual and calibrated EV100 resolve one transactional pre-exposure state, clamp scene-linear RGB to finite RGBA16F, and preserve post-tone-map controls");
@@ -14308,6 +14324,7 @@ int main(int argc, char** argv)
         FAST_TEST("Sky sun transmittance matches the spectral reference", SpiralTests::TestSkySunTransmittanceMatchesTheReference),
         FAST_TEST("Sky illuminance follows the sun from noon to the horizon", SpiralTests::TestSkyIlluminanceFollowsTheSunFromNoonToTheHorizon),
         FAST_TEST("Sky and haze settings change the frame and reject bad values", SpiralTests::TestSkySettings),
+        FAST_TEST("Scene environment saves, loads and stays with its scene", SpiralTests::TestSceneEnvironment),
         INTEGRATION_TEST("Sky atmosphere preparation cost is reported and stays finite", SpiralTests::TestSceneSkyAtmospherePreparationCostIsReported),
         FAST_TEST("Texture GPU resource cache publishes exact immutable generations", TestTextureGpuResourceCache),
         INTEGRATION_TEST("Scene version 5 canonical persistence", TestSceneVersionFiveCanonicalPersistence),

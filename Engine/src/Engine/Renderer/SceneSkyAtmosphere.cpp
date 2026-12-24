@@ -1,12 +1,12 @@
 #include "Engine/Renderer/SceneSkyAtmosphere.h"
 
-#include "Engine/Renderer/Renderer.h"
 #include "Engine/Scene/Components.h"
 
 #include <algorithm>
 #include <array>
+#include <atomic>
+#include <chrono>
 #include <cmath>
-#include <mutex>
 #include <numbers>
 
 namespace Engine
@@ -14,10 +14,9 @@ namespace Engine
     namespace
     {
         constexpr size_t kSkyIrradianceSampleCount = 512;
-        std::mutex s_SkySettingsMutex;
-        SceneSkySettings s_SkySettings;
+        std::atomic<float> s_SkySolveMilliseconds { 0.0f };
 
-        SkyAir AirOf(const SceneSkySettings& settings)
+        SkyAir AirOf(const SceneEnvironmentComponent& settings)
         {
             return { settings.Turbidity,
                 { settings.GroundColor.X, settings.GroundColor.Y, settings.GroundColor.Z } };
@@ -124,12 +123,15 @@ namespace Engine
             if (solution.AltitudeMeters != altitudeMeters || solution.SunHeight != sunHeight
                 || solution.Air != air)
             {
+                const auto started = std::chrono::steady_clock::now();
                 solution.Scattering = ComputeSkyScatteringTable(altitudeMeters, sunHeight, air);
                 solution.Irradiance = IntegrateSkyIrradiance(solution.Scattering, sunHeight);
                 solution.SunTransmittance = ComputeSunLuminousTransmittance(sunHeight, air);
                 solution.AltitudeMeters = altitudeMeters;
                 solution.SunHeight = sunHeight;
                 solution.Air = air;
+                s_SkySolveMilliseconds = std::chrono::duration<float, std::milli>(
+                    std::chrono::steady_clock::now() - started).count();
             }
             return solution;
         }
@@ -149,31 +151,22 @@ namespace Engine
         }
     }
 
-    bool Renderer::SetSceneSkySettings(const SceneSkySettings& settings)
+    float GetLastSkySolveMilliseconds()
     {
-        if (!IsValidSceneSkySettings(settings))
-            return false;
-        const std::scoped_lock lock(s_SkySettingsMutex);
-        s_SkySettings = settings;
-        return true;
-    }
-
-    SceneSkySettings Renderer::GetSceneSkySettings()
-    {
-        const std::scoped_lock lock(s_SkySettingsMutex);
-        return s_SkySettings;
+        return s_SkySolveMilliseconds;
     }
 
     bool TryPrepareSceneSkyAtmosphere(const SceneRenderSnapshot& snapshot,
         size_t viewIndex, SceneSkyAtmosphereFrame& outFrame,
-        std::string& outError, const SceneSkySettings& settings)
+        std::string& outError)
     {
+        const SceneEnvironmentComponent& settings = snapshot.Environment;
         const auto fail = [&outError](const char* message)
         {
             outError = message;
             return false;
         };
-        if (!IsValidSceneSkySettings(settings))
+        if (!IsValidSceneEnvironmentComponent(settings))
             return fail("sky atmosphere settings are out of range");
         if (viewIndex >= snapshot.Views.size()
             || !snapshot.Views[viewIndex].Camera.Valid)
@@ -187,7 +180,7 @@ namespace Engine
         for (; lightIndex < snapshot.Lights.size(); ++lightIndex)
             if (snapshot.Lights[lightIndex].Type == LightType::Directional)
                 break;
-        if (lightIndex == snapshot.Lights.size())
+        if (!settings.SkyEnabled || lightIndex == snapshot.Lights.size())
         {
             outError.clear();
             outFrame = candidate;
@@ -304,7 +297,7 @@ namespace Engine
 
     bool IsValidSceneSkyAtmosphereFrame(const SceneSkyAtmosphereFrame& frame)
     {
-        if (!IsValidSceneSkySettings(frame.Settings))
+        if (!IsValidSceneEnvironmentComponent(frame.Settings))
             return false;
         if (!frame.Enabled)
             return frame.SunEntity == kInvalidEntityId

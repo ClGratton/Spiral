@@ -63,6 +63,7 @@ namespace Engine
         u64 FrameIndex = 0;
         EntityId MainCameraEntity = kInvalidEntityId;
         Math::WorldGridPolicy WorldGridPolicy;
+        SceneEnvironmentComponent Environment;
         std::vector<SceneRenderMesh> Meshes;
         std::vector<SceneRenderLight> Lights;
         std::vector<SceneRenderCamera> Cameras;

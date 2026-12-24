@@ -628,8 +628,8 @@ namespace Engine
             Math::Vec3 preExposedClear;
             if (!lightPayload->Payload
                 || lightPayload->Payload->ColorSettings != colorSettings
-                || !TryPreExposeSceneLinear({ clearColor.R, clearColor.G, clearColor.B },
-                    lightPayload->Payload->PreExposure, preExposedClear)
+                || !TryPrepareSceneClearColor({ clearColor.R, clearColor.G, clearColor.B },
+                    snapshot.Environment.SkyEnabled, lightPayload->Payload->PreExposure, preExposedClear)
                 || !std::isfinite(clearColor.A))
             {
                 Log::Error("Vulkan Scene viewport rejected a nonfinite clear or pre-exposure state");

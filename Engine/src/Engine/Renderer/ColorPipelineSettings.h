@@ -197,6 +197,14 @@ namespace Engine
         return true;
     }
 
+    // Scene target clear. With the sky off the background is a colour picked for the screen,
+    // not light, so it skips exposure but keeps every other rule of the storage boundary.
+    inline bool TryPrepareSceneClearColor(const Math::Vec3& color, bool skyEnabled,
+        const ScenePreExposureState& state, Math::Vec3& outClear)
+    {
+        return TryPreExposeSceneLinear(color, skyEnabled ? state : ScenePreExposureState {}, outClear);
+    }
+
     struct PhotometricLightReadout
     {
         LightType Type = LightType::Directional;
