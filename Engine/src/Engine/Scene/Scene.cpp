@@ -577,7 +577,7 @@ namespace Engine
         return true;
     }
 
-    bool Scene::SaveToFile(const std::filesystem::path& path) const
+    bool Scene::WriteText(std::string& outText, const std::filesystem::path& path) const
     {
         if (!Math::IsWorldGridPolicyValid(m_WorldGridPolicy))
         {
@@ -719,8 +719,19 @@ namespace Engine
             }
         }
 
+        if (!output)
+            return false;
+        outText = output.str();
+        return true;
+    }
+
+    bool Scene::SaveToFile(const std::filesystem::path& path) const
+    {
+        std::string text;
+        if (!WriteText(text, path))
+            return false;
         std::string writeError;
-        if (!output || !WriteFileAtomically(path, output.str(), writeError))
+        if (!WriteFileAtomically(path, text, writeError))
         {
             Log::Error("Could not atomically save scene file: ", PathToUtf8(path), " (", writeError, ")");
             return false;
@@ -736,7 +747,11 @@ namespace Engine
             Log::Error("Could not open scene file for reading: ", PathToUtf8(path));
             return false;
         }
+        return ReadText(input, path, outScene);
+    }
 
+    bool Scene::ReadText(std::istream& input, const std::filesystem::path& path, Scene& outScene)
+    {
         std::string magic;
         int version = 0;
         if (!(input >> magic >> version) || magic != "SpiralScene" || version < 1 || version > kSceneFormatVersion)

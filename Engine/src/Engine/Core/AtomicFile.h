@@ -12,7 +12,9 @@ namespace Engine
     // whether the parent directory is trusted/private (a symlinked parent
     // directory is followed). A new file is created owner-only (0600 on POSIX); an
     // existing regular target keeps its permission bits (POSIX). Temporary names
-    // stay under NAME_MAX for any accepted target name. On success,
+    // stay under NAME_MAX for any accepted target name. The contents are flushed
+    // before the replacement and the replacement before returning, so after a power
+    // loss the target holds the previous or the new bytes, never a mix. On success,
     // outDirectoryDurable (when supplied) reports whether the replacement's
     // directory entry was confirmed durable; false means the new file is visible
     // but a power loss may still resurrect the previous one.

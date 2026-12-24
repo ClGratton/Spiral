@@ -329,7 +329,7 @@ namespace Engine
         SmoothTerminator = ClampFinite(SmoothTerminator, -1.0f, 1.0f, defaults.SmoothTerminator);
     }
 
-    bool MaterialAsset::SaveToFile(const std::filesystem::path& path) const
+    bool MaterialAsset::WriteText(std::string& outText) const
     {
         MaterialAsset material = *this;
         material.ClampValues();
@@ -367,16 +367,25 @@ namespace Engine
         for (MaterialTextureSlot slot : kMaterialTextureSlots)
             output << "Sampler " << ToString(slot) << ' ' << ToString(material.GetSampler(slot)) << '\n';
 
+        outText = output.str();
+        return static_cast<bool>(output);
+    }
+
+    bool MaterialAsset::SaveToFile(const std::filesystem::path& path) const
+    {
+        std::string text;
         std::string writeError;
-        return static_cast<bool>(output) && WriteFileAtomically(path, output.str(), writeError);
+        return WriteText(text) && WriteFileAtomically(path, text, writeError);
     }
 
     bool MaterialAsset::LoadFromFile(const std::filesystem::path& path, MaterialAsset& outMaterial)
     {
         std::ifstream input = OpenAtomicallyReplacedFile(path);
-        if (!input)
-            return false;
+        return input && ReadText(input, outMaterial);
+    }
 
+    bool MaterialAsset::ReadText(std::istream& input, MaterialAsset& outMaterial)
+    {
         std::string magic;
         int version = 0;
         if (!(input >> magic >> version) || magic != "SpiralMaterial"
