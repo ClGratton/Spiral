@@ -3216,6 +3216,8 @@ namespace
             allIterationsSucceeded = graph.Execute(jobs).Succeeded();
         }
 
+        // Execute returns when the tasks are finished; the worker accounts for its job after that.
+        jobs.WaitIdle();
         const Engine::JobSystemStatistics statistics = jobs.GetStatistics();
         jobs.Shutdown();
         return Expect(allIterationsSucceeded,
@@ -14330,6 +14332,7 @@ int main(int argc, char** argv)
         FAST_TEST("Layer stack rolls back a layer whose attach throws without detaching it", SpiralTests::TestLayerStackRollsBackALayerWhoseAttachThrows),
         FAST_TEST("Profile scopes can share a block and take a temporary name", SpiralTests::TestProfileScopesCanShareABlock),
         INTEGRATION_TEST("JobSystem WaitIdle outlasts the destruction of a job's captured state", SpiralTests::TestJobSystemWaitIdleOutlastsJobCaptureDestruction),
+        INTEGRATION_TEST("JobSystem accounts for a job only after its work and captured state are finished", SpiralTests::TestJobSystemAccountsForJobAfterItsWorkFinished),
         INTEGRATION_TEST("Atomic file replacement keeps the mode, follows a symlinked directory and bounds temporary names", SpiralTests::TestAtomicFilePreservesModeFollowsSymlinkedParentAndBoundsTemporaryNames),
         INTEGRATION_TEST("Frame task graph runs worker tasks on the caller when every worker is busy", SpiralTests::TestFrameTaskGraphRunsWorkerTasksWhenEveryWorkerIsBusy),
         INTEGRATION_TEST("Minimized application loop runs no UI phase, latches one decision and waits instead of spinning", SpiralTests::TestApplicationMinimizeLatchesOneUiDecisionAndBacksOff),

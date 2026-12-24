@@ -524,6 +524,61 @@ namespace SpiralTests
         return ok;
     }
 
+    // Behavior: a job's work can be finished and visible to another thread while
+    // the job is still pending and not yet counted as completed; WaitIdle closes
+    // that window. Callers must not read completion statistics before it.
+    // Oracle: the worker is held between the two points by a capture whose
+    // destructor blocks until the test releases it.
+    bool TestJobSystemAccountsForJobAfterItsWorkFinished()
+    {
+        struct Gate
+        {
+            std::atomic<bool> Finished { false };
+            std::atomic<bool> Release { false };
+        };
+        struct BlockingDestroy
+        {
+            explicit BlockingDestroy(std::shared_ptr<Gate> gate) : State(std::move(gate)) {}
+            ~BlockingDestroy()
+            {
+                State->Finished.store(true, std::memory_order_release);
+                const auto deadline = Clock::now() + SpiralTests::kHangGuard;
+                while (!State->Release.load(std::memory_order_acquire) && Clock::now() < deadline)
+                    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            }
+            std::shared_ptr<Gate> State;
+        };
+
+        ScopedJobSystem jobs(1);
+        JobSystem& system = JobSystem::Get();
+        system.WaitIdle();
+        const JobSystemStatistics before = system.GetStatistics();
+
+        const auto gate = std::make_shared<Gate>();
+        std::atomic<bool> ran { false };
+        {
+            auto capture = std::make_shared<BlockingDestroy>(gate);
+            system.Submit([capture = std::move(capture), &ran] { ran.store(true); }, "AccountingWindow");
+        }
+        for (const auto deadline = Clock::now() + SpiralTests::kHangGuard;
+            !gate->Finished.load(std::memory_order_acquire) && Clock::now() < deadline;)
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+
+        const bool workFinished = gate->Finished.load(std::memory_order_acquire) && ran.load();
+        const JobSystemStatistics during = system.GetStatistics();
+        const size_t pendingDuring = system.GetPendingJobCount();
+        gate->Release.store(true, std::memory_order_release);
+        system.WaitIdle();
+        const JobSystemStatistics after = system.GetStatistics();
+
+        return Check(workFinished, "the job's work finished while its worker was held")
+            && Check(during.SubmittedJobs == before.SubmittedJobs + 1 && during.CompletedJobs == before.CompletedJobs
+                    && pendingDuring == 1,
+                "a finished job stays pending and uncounted until its worker accounts for it")
+            && Check(after.CompletedJobs == before.CompletedJobs + 1 && system.GetPendingJobCount() == 0,
+                "WaitIdle returns only after the job is counted");
+    }
+
     // Behavior: several profile scopes (and a function scope) can share one
     // block, and the scope name may be a temporary string. Pre-fix this did not
     // compile because ## pasted the token __LINE__ instead of its value.
