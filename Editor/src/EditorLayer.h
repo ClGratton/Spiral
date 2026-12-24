@@ -152,6 +152,7 @@ private:
         const Engine::RendererColorPipelineSettings& settings);
     bool ApplyProjectColorPipelineSettings(const Engine::RendererColorPipelineSettings& settings,
         EditorHistory::EditProperty property);
+    void DrawAutomaticExposureSettings();
     void HandleProjectColorPipelineInput(
         const Engine::RendererColorPipelineSettings& settings, bool edited,
         EditorHistory::EditProperty property);

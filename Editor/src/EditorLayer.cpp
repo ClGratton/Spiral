@@ -996,11 +996,9 @@ void EditorLayer::InitializeEditorMaterialControl()
         const auto writeColor = [](std::ostringstream& stream, std::string_view label,
                                     const Engine::RendererColorPipelineSettings& value)
         {
-            stream << label << ' ' << value.ManualExposureEV100 << ' '
-                   << value.PostToneMapSaturation << ' ' << value.PostToneMapContrast << ' '
-                   << Engine::ToString(value.ExposureMode) << ' '
-                   << value.CameraApertureFNumber << ' ' << value.CameraShutterSeconds << ' '
-                   << value.CameraISO << '\n';
+            stream << label << ' ';
+            WriteColorPipelineValues(stream, value);
+            stream << '\n';
         };
         std::ostringstream target;
         target << std::setprecision(std::numeric_limits<double>::max_digits10)
@@ -3611,6 +3609,7 @@ void EditorLayer::DrawMainMenuBar()
             ImGui::Separator();
             ImGui::TextUnformatted("Color pipeline");
             const Engine::RendererExposureMode exposureModes[] = {
+                Engine::RendererExposureMode::Automatic,
                 Engine::RendererExposureMode::ManualEV100,
                 Engine::RendererExposureMode::CameraCalibration
             };
@@ -3631,6 +3630,14 @@ void EditorLayer::DrawMainMenuBar()
                 ImGui::EndCombo();
             }
 
+            ImGui::Text("Current EV100: %.2f", Engine::Renderer::GetSceneExposureEV100());
+
+            const bool automaticExposure =
+                m_ProjectColorPipelineSettings.ExposureMode == Engine::RendererExposureMode::Automatic;
+            if (automaticExposure)
+                DrawAutomaticExposureSettings();
+            // The automatic mode uses neither the manual nor the camera values.
+            ImGui::BeginDisabled(automaticExposure);
             double manualExposureEV100 = m_ProjectColorPipelineSettings.ManualExposureEV100;
             const bool manualExposureEdited = ImGui::InputDouble(
                 "Manual EV100", &manualExposureEV100, 0.25, 1.0, "%.2f");
@@ -3682,6 +3689,8 @@ void EditorLayer::DrawMainMenuBar()
             if (!Engine::IsValidRendererColorPipelineSettings(previewISOSettings))
                 ImGui::TextDisabled("ISO must be finite and between %.0f and %.0f; current saved value remains unchanged.",
                     Engine::kMinimumCameraISO, Engine::kMaximumCameraISO);
+
+            ImGui::EndDisabled();
 
             double postToneMapSaturation = m_ProjectColorPipelineSettings.PostToneMapSaturation;
             const bool saturationEdited = ImGui::InputDouble(
@@ -4098,7 +4107,8 @@ void EditorLayer::DrawInspectorPanel()
         const Engine::LightComponent& readoutLight = lightEditAccepted ? editedLight : originalLight;
         Engine::PhotometricLightReadout photometricReadout;
         if (Engine::TryBuildPhotometricLightReadout(
-            readoutLight, m_ProjectColorPipelineSettings, photometricReadout))
+            readoutLight, Engine::ColorPipelineSettingsAtEV100(m_ProjectColorPipelineSettings,
+                Engine::Renderer::GetSceneExposureEV100()), photometricReadout))
         {
             ImGui::Text("%s: %.2f %s | effective EV100 %.2f | exposure scale %.6g",
                 Engine::ToString(photometricReadout.Type), photometricReadout.Value,
@@ -5824,6 +5834,39 @@ bool EditorLayer::ApplyProjectColorPipelineSettings(
 {
     return DiscreteEdit(EditorHistory::MakeEditLabel(property, "Project"),
         [this, &settings]() { return PublishProjectColorPipelineSettings(settings); });
+}
+
+void EditorLayer::DrawAutomaticExposureSettings()
+{
+    using EditorHistory::EditProperty;
+    using Settings = Engine::RendererColorPipelineSettings;
+    struct Field
+    {
+        const char* Label;
+        double Settings::* Value;
+        EditProperty Property;
+        const char* Rule;
+    };
+    constexpr Field fields[] = {
+        { "Exposure compensation", &Settings::ExposureCompensation, EditProperty::ColorExposureCompensation,
+            "Compensation is in stops, from -8 (darker) to 8 (brighter)." },
+        { "Lowest EV100", &Settings::AutomaticMinimumEV100, EditProperty::ColorAutomaticMinimum,
+            "The lowest EV100 must be between -16 and the highest." },
+        { "Highest EV100", &Settings::AutomaticMaximumEV100, EditProperty::ColorAutomaticMaximum,
+            "The highest EV100 must be between the lowest and 16." },
+        { "Speed to brighter", &Settings::AdaptationSpeedBrighter, EditProperty::ColorAdaptationBrighter,
+            "Speeds must be between 0.1 and 20 per second." },
+        { "Speed to darker", &Settings::AdaptationSpeedDarker, EditProperty::ColorAdaptationDarker,
+            "Speeds must be between 0.1 and 20 per second." }
+    };
+    for (const Field& field : fields)
+    {
+        Settings edited = m_ProjectColorPipelineSettings;
+        const bool changed = ImGui::InputDouble(field.Label, &(edited.*field.Value), 0.25, 1.0, "%.2f");
+        HandleProjectColorPipelineInput(edited, changed, field.Property);
+        if (!Engine::IsValidRendererColorPipelineSettings(edited))
+            ImGui::TextDisabled("%s Current saved value remains unchanged.", field.Rule);
+    }
 }
 
 void EditorLayer::HandleProjectColorPipelineInput(

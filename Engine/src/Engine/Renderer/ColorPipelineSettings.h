@@ -22,12 +22,16 @@ namespace Engine
     constexpr double kMaximumPostToneMapSaturation = 2.0;
     constexpr double kMinimumPostToneMapContrast = 0.0;
     constexpr double kMaximumPostToneMapContrast = 2.0;
+    constexpr double kMaximumExposureCompensation = 8.0;
+    constexpr double kMinimumAdaptationSpeed = 0.1;
+    constexpr double kMaximumAdaptationSpeed = 20.0;
     constexpr float kMaximumFiniteRgba16Float = 65504.0f;
 
     enum class RendererExposureMode
     {
         ManualEV100,
-        CameraCalibration
+        CameraCalibration,
+        Automatic
     };
 
     inline const char* ToString(RendererExposureMode mode)
@@ -36,6 +40,7 @@ namespace Engine
         {
             case RendererExposureMode::ManualEV100: return "ManualEV100";
             case RendererExposureMode::CameraCalibration: return "CameraCalibration";
+            case RendererExposureMode::Automatic: return "Automatic";
         }
         return "ManualEV100";
     }
@@ -52,6 +57,11 @@ namespace Engine
             outMode = RendererExposureMode::CameraCalibration;
             return true;
         }
+        if (text == "Automatic")
+        {
+            outMode = RendererExposureMode::Automatic;
+            return true;
+        }
         return false;
     }
 
@@ -64,16 +74,26 @@ namespace Engine
         double CameraApertureFNumber = 1.0;
         double CameraShutterSeconds = 1.0;
         double CameraISO = 100.0;
+        // Automatic mode only. ManualExposureEV100 is what it shows until the
+        // first frame has been measured. Positive compensation brightens; the
+        // default keeps bright floors and skies from being averaged down to grey.
+        double ExposureCompensation = 0.5;
+        double AutomaticMinimumEV100 = -1.0;
+        double AutomaticMaximumEV100 = kMaximumManualExposureEV100;
+        // Per second: 1 closes 63% of the difference in one second.
+        double AdaptationSpeedBrighter = 3.0;
+        double AdaptationSpeedDarker = 1.0;
 
         bool operator==(const RendererColorPipelineSettings&) const = default;
     };
 
-    // Exposure for projects the Editor creates: the default 30000 lux sun is
-    // white at EV100 0. The struct default stays 0 so saved projects without
-    // the field keep their look.
+    // Exposure for projects the Editor creates: automatic, starting where the
+    // default 30000 lux sun looks right. The struct default stays manual at 0
+    // so saved projects without the fields keep their look.
     inline RendererColorPipelineSettings NewProjectColorPipelineSettings()
     {
         RendererColorPipelineSettings settings;
+        settings.ExposureMode = RendererExposureMode::Automatic;
         settings.ManualExposureEV100 = 13.0;
         return settings;
     }
@@ -88,7 +108,32 @@ namespace Engine
         if (settings.ExposureMode == RendererExposureMode::CameraCalibration)
             return CameraCalibrationExposureEV100(
                 settings.CameraApertureFNumber, settings.CameraShutterSeconds, settings.CameraISO);
+        // For the automatic mode this is only the value before the first frame;
+        // the renderer replaces it (ColorPipelineSettingsAtEV100).
         return settings.ManualExposureEV100;
+    }
+
+    // One frame's settings with its exposure fixed, so that everything the frame
+    // publishes derives from the same value.
+    inline RendererColorPipelineSettings ColorPipelineSettingsAtEV100(
+        RendererColorPipelineSettings settings, double ev100)
+    {
+        settings.ExposureMode = RendererExposureMode::ManualEV100;
+        settings.ManualExposureEV100 = ev100;
+        return settings;
+    }
+
+    inline bool AreValidAutomaticExposureSettings(const RendererColorPipelineSettings& settings)
+    {
+        const auto within = [](double value, double minimum, double maximum)
+        {
+            return std::isfinite(value) && value >= minimum && value <= maximum;
+        };
+        return within(settings.ExposureCompensation, -kMaximumExposureCompensation, kMaximumExposureCompensation)
+            && within(settings.AutomaticMinimumEV100, kMinimumManualExposureEV100, settings.AutomaticMaximumEV100)
+            && within(settings.AutomaticMaximumEV100, settings.AutomaticMinimumEV100, kMaximumManualExposureEV100)
+            && within(settings.AdaptationSpeedBrighter, kMinimumAdaptationSpeed, kMaximumAdaptationSpeed)
+            && within(settings.AdaptationSpeedDarker, kMinimumAdaptationSpeed, kMaximumAdaptationSpeed);
     }
 
     inline bool IsValidRendererColorPipelineSettings(const RendererColorPipelineSettings& settings)
@@ -97,7 +142,9 @@ namespace Engine
             && settings.ManualExposureEV100 >= kMinimumManualExposureEV100
             && settings.ManualExposureEV100 <= kMaximumManualExposureEV100
             && (settings.ExposureMode == RendererExposureMode::ManualEV100
-                || settings.ExposureMode == RendererExposureMode::CameraCalibration)
+                || settings.ExposureMode == RendererExposureMode::CameraCalibration
+                || settings.ExposureMode == RendererExposureMode::Automatic)
+            && AreValidAutomaticExposureSettings(settings)
             && std::isfinite(settings.CameraApertureFNumber)
             && settings.CameraApertureFNumber >= kMinimumCameraApertureFNumber
             && settings.CameraApertureFNumber <= kMaximumCameraApertureFNumber

@@ -76,6 +76,7 @@
 #include "HistoryStoreTests.h"
 #include "CommandsCoreTests.h"
 #include "SelectionLayoutTests.h"
+#include "SceneExposureTests.h"
 #include "SkyScatteringTests.h"
 #include "MaterialSlotTests.h"
 #include "SurfaceTangentTests.h"
@@ -13156,6 +13157,24 @@ float4 main(VertexInput input) : SV_Position
         valid.Storage = { { &output, nullptr }, { nullptr, &counters } };
         ComputeDispatch indirect = valid;
         indirect.IndirectArguments = &arguments;
+        // A multisampled image needs a shader that reads samples, and the other way round.
+        TextureDescription multisampledDescription;
+        multisampledDescription.Usage = TextureUsage::ShaderResource;
+        multisampledDescription.SampleCount = 4;
+        TestTexture multisampled(multisampledDescription);
+        ShaderDescription readsSamples = description;
+        readsSamples.Reflection[0].ResourceKind = "Texture2DMS";
+        TestShader samplesShader(readsSamples);
+        PipelineDescription samplesDescription = pipelineDescription;
+        samplesDescription.ComputeShader = &samplesShader;
+        TestPipeline samplesPipeline(samplesDescription);
+        ComputeDispatch samples = valid;
+        samples.ComputePipeline = &samplesPipeline;
+        samples.SampledTextures = { &multisampled };
+        ComputeDispatch samplesFromSingle = samples;
+        samplesFromSingle.SampledTextures = { &source };
+        ComputeDispatch singleFromSamples = valid;
+        singleFromSamples.SampledTextures = { &multisampled };
         ComputeDispatch swapped = valid;
         std::swap(swapped.Storage[0], swapped.Storage[1]);
         ComputeDispatch missing = valid;
@@ -13173,6 +13192,9 @@ float4 main(VertexInput input) : SV_Position
                 "a compute layout is consecutive textures and storage only")
             && Expect(IsValidComputeDispatch(valid) && IsValidComputeDispatch(indirect),
                 "complete direct and indirect dispatches are valid")
+            && Expect(IsValidComputeDispatch(samples) && !IsValidComputeDispatch(samplesFromSingle)
+                && !IsValidComputeDispatch(singleFromSamples),
+                "the sample count has to match what the shader reads")
             && Expect(!IsValidComputeDispatch(swapped) && !IsValidComputeDispatch(missing)
                 && !IsValidComputeDispatch(readOnlyOutput) && !IsValidComputeDispatch(empty)
                 && !IsValidComputeDispatch(notIndirect) && !IsValidComputeDispatch(aliased),
@@ -14320,6 +14342,12 @@ int main(int argc, char** argv)
         INTEGRATION_TEST("Generated scene populations save only what loads back identically", SpiralTests::TestSceneGeneratedPopulationsSaveOnlyWhatLoadsBack),
         INTEGRATION_TEST("Deadline waiter charges only the waiting thread's CPU time", SpiralTests::TestDeadlineWaiterChargesOnlyTheWaitingThreadsCpu),
         INTEGRATION_TEST("Frame pacing capture retain and amend cost is independent of capture size", SpiralTests::TestFramePacingCaptureAmendAndRecordCostIsIndependentOfCaptureSize),
+        FAST_TEST("Exposure meter reads known luminance patterns", SpiralTests::TestExposureMeterReadsKnownLuminancePatterns),
+        FAST_TEST("Exposure meter ignores the sun, black, empty and invalid input", SpiralTests::TestExposureMeterIgnoresWhatIsNotTheScene),
+        FAST_TEST("Automatic exposure converges alike at 30 and 240 frames per second", SpiralTests::TestAutomaticExposureConvergesAlikeAtAnyFrameRate),
+        FAST_TEST("Automatic exposure cuts, holds and limits", SpiralTests::TestAutomaticExposureCutsHoldsAndLimits),
+        FAST_TEST("Automatic exposure settings are bounded", SpiralTests::TestAutomaticExposureSettings),
+        FAST_TEST("Scene exposure shaders compile with their layout", SpiralTests::TestSceneExposureShadersCompileWithTheirLayout),
         FAST_TEST("Sky scattering matches the path-traced reference", SpiralTests::TestSkyScatteringMatchesThePathTracedReference),
         FAST_TEST("Sky sun transmittance matches the spectral reference", SpiralTests::TestSkySunTransmittanceMatchesTheReference),
         FAST_TEST("Sky illuminance follows the sun from noon to the horizon", SpiralTests::TestSkyIlluminanceFollowsTheSunFromNoonToTheHorizon),

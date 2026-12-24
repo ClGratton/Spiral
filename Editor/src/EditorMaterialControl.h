@@ -1,5 +1,7 @@
 #pragma once
 
+#include <iosfwd>
+
 #include <Engine/Assets/FabImportReceipt.h>
 #include <Engine/Assets/MaterialAsset.h>
 #include <Engine/Core/Base.h>
@@ -14,6 +16,9 @@
 #include <string>
 #include <string_view>
 #include <vector>
+
+// The value list of a color pipeline in control requests, receipts and target files.
+void WriteColorPipelineValues(std::ostream& stream, const Engine::RendererColorPipelineSettings& settings);
 
 enum class EditorMaterialControlAction
 {
