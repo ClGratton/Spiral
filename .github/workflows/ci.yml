@@ -68,8 +68,9 @@ jobs:
 
       - name: Verify engine test runner contract
         shell: pwsh
-        timeout-minutes: 6
-        run: .\Scripts\TestEngineTestRunner.ps1 -Configuration Debug -Action vs2022 -ChildTimeoutSeconds 120
+        # One fast (60 s budget) plus one integration (300 s budget) run; the script stops a hung child after 360 s.
+        timeout-minutes: 10
+        run: .\Scripts\TestEngineTestRunner.ps1 -Configuration Debug -Action vs2022
 
       - name: Run asset watch smoke
         shell: pwsh
@@ -135,6 +136,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y \
+            gdb \
             libgl1-mesa-dev \
             libvulkan1 \
             libx11-dev \
@@ -148,10 +150,13 @@ jobs:
             xvfb
 
       - name: Build portable target
+        env:
+          MAKEFLAGS: k # report every compile error of the platform in one run
         run: bash Scripts/Build.sh Debug gmake
 
       - name: Run engine tests
-        timeout-minutes: 6
+        # Two integration (300 s budget) runs and one fast (60 s budget) run.
+        timeout-minutes: 12
         run: |
           if [[ "${{ runner.os }}" == "Linux" ]]; then
             ./bin/Debug-linux-x86_64-gmake/EngineTests/EngineTests --tier integration --report-json output/test-results/engine-tests-linux.json
@@ -173,10 +178,24 @@ jobs:
             exit 1
           fi
           export VK_DRIVER_FILES="$LVP_ICD"
+          mkdir -p output/crashes
+          sudo sysctl -w "kernel.core_pattern=$PWD/output/crashes/core.%p.%E"
+          ulimit -c unlimited
           xvfb-run -a -s '-screen 0 1920x1080x24 -nolisten tcp' \
             vulkaninfo --summary
           xvfb-run -a -s '-screen 0 1920x1080x24 -nolisten tcp' \
             timeout 60s bash Scripts/TestVulkan.sh Debug gmake --skip-build
+
+      - name: Print crash backtraces
+        if: failure() && runner.os == 'Linux'
+        run: |
+          for core in output/crashes/core.*; do
+            [[ -f "$core" ]] || continue
+            name="$(basename "$core")"
+            pid="$(cut -d. -f2 <<< "$name")"
+            executable="$(cut -d. -f3- <<< "$name" | tr '!' '/')"
+            gdb -batch -ex 'thread apply all backtrace' "$executable" "$core" 2>&1 | tee "output/crashes/backtrace-$pid.txt"
+          done
 
       - name: Run native macOS MoltenVK presentation smoke
         if: runner.os == 'macOS'
@@ -271,4 +290,5 @@ jobs:
           path: |
             output/test-logs/vulkan-smoke-*-gmake*.log
             output/crashes/*.txt
+            output/crashes/*.receipt
           if-no-files-found: ignore

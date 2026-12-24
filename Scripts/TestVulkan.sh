@@ -146,6 +146,23 @@ if [[ "$SYSTEM_DIR" == "macosx" ]]; then
     )
 fi
 
+print_crash_reports() {
+    for CRASH_REPORT in "$ROOT"/output/crashes/*.txt; do
+        if [[ -f "$CRASH_REPORT" ]]; then
+            echo "Vulkan smoke rich crash report: $CRASH_REPORT" >&2
+            sed -n '1,240p' "$CRASH_REPORT" >&2
+        fi
+    done
+    for SIGNAL_RECEIPT in "$ROOT"/output/crashes/*.receipt; do
+        if [[ -s "$SIGNAL_RECEIPT" ]] && grep -Eq '^SpiralFatalSignalReceiptV1 signal=SIG(ABRT|FPE|ILL|SEGV) disposition=reset-reraise enrichment=none$' "$SIGNAL_RECEIPT"; then
+            echo "Vulkan smoke minimal fatal-signal receipt: $SIGNAL_RECEIPT" >&2
+            sed -n '1p' "$SIGNAL_RECEIPT" >&2
+        elif [[ -s "$SIGNAL_RECEIPT" ]]; then
+            echo "Vulkan smoke invalid fatal-signal receipt: $SIGNAL_RECEIPT" >&2
+        fi
+    done
+}
+
 for ((ATTEMPT = 1; ATTEMPT <= ITERATIONS; ++ATTEMPT)); do
     LOG_FILE="$LOG_BASE.log"
     if [[ $ITERATIONS -gt 1 ]]; then
@@ -180,20 +197,7 @@ for ((ATTEMPT = 1; ATTEMPT <= ITERATIONS; ++ATTEMPT)); do
     STATUS=${PIPESTATUS[0]}
     set -e
     if [[ $STATUS -ne 0 ]]; then
-        for CRASH_REPORT in "$ROOT"/output/crashes/*.txt; do
-            if [[ -f "$CRASH_REPORT" ]]; then
-                echo "Vulkan smoke rich crash report: $CRASH_REPORT" >&2
-                sed -n '1,240p' "$CRASH_REPORT" >&2
-            fi
-        done
-        for SIGNAL_RECEIPT in "$ROOT"/output/crashes/*.receipt; do
-            if [[ -s "$SIGNAL_RECEIPT" ]] && grep -Eq '^SpiralFatalSignalReceiptV1 signal=SIG(ABRT|FPE|ILL|SEGV) disposition=reset-reraise enrichment=none$' "$SIGNAL_RECEIPT"; then
-                echo "Vulkan smoke minimal fatal-signal receipt: $SIGNAL_RECEIPT" >&2
-                sed -n '1p' "$SIGNAL_RECEIPT" >&2
-            elif [[ -s "$SIGNAL_RECEIPT" ]]; then
-                echo "Vulkan smoke invalid fatal-signal receipt: $SIGNAL_RECEIPT" >&2
-            fi
-        done
+        print_crash_reports
         echo "Vulkan render smoke failed with exit code $STATUS on attempt $ATTEMPT/$ITERATIONS." >&2
         exit "$STATUS"
     fi
@@ -226,6 +230,7 @@ for ((ATTEMPT = 1; ATTEMPT <= ITERATIONS; ++ATTEMPT)); do
     SURFACE_STATUS=${PIPESTATUS[0]}
     set -e
     if [[ $SURFACE_STATUS -ne 0 ]]; then
+        print_crash_reports
         echo "Dedicated Vulkan surface-basis smoke failed with exit code $SURFACE_STATUS on attempt $ATTEMPT/$ITERATIONS." >&2
         exit "$SURFACE_STATUS"
     fi
@@ -263,6 +268,7 @@ for ((ATTEMPT = 1; ATTEMPT <= ITERATIONS; ++ATTEMPT)); do
     PBR_STATUS=${PIPESTATUS[0]}
     set -e
     if [[ $PBR_STATUS -ne 0 ]]; then
+        print_crash_reports
         echo "Dedicated Vulkan basic-PBR smoke failed with exit code $PBR_STATUS on attempt $ATTEMPT/$ITERATIONS." >&2
         exit "$PBR_STATUS"
     fi
@@ -299,6 +305,7 @@ for ((ATTEMPT = 1; ATTEMPT <= ITERATIONS; ++ATTEMPT)); do
     DIRECT_LIGHT_STATUS=${PIPESTATUS[0]}
     set -e
     if [[ $DIRECT_LIGHT_STATUS -ne 0 ]]; then
+        print_crash_reports
         echo "Dedicated Vulkan photometric direct-light smoke failed with exit code $DIRECT_LIGHT_STATUS on attempt $ATTEMPT/$ITERATIONS." >&2
         exit "$DIRECT_LIGHT_STATUS"
     fi
@@ -335,6 +342,7 @@ for ((ATTEMPT = 1; ATTEMPT <= ITERATIONS; ++ATTEMPT)); do
     SHADOW_STATUS=${PIPESTATUS[0]}
     set -e
     if [[ $SHADOW_STATUS -ne 0 ]]; then
+        print_crash_reports
         echo "Dedicated Vulkan shadow-map smoke failed with exit code $SHADOW_STATUS on attempt $ATTEMPT/$ITERATIONS." >&2
         exit "$SHADOW_STATUS"
     fi
@@ -371,6 +379,7 @@ for ((ATTEMPT = 1; ATTEMPT <= ITERATIONS; ++ATTEMPT)); do
     SKY_STATUS=${PIPESTATUS[0]}
     set -e
     if [[ $SKY_STATUS -ne 0 ]]; then
+        print_crash_reports
         echo "Dedicated Vulkan sky-atmosphere smoke failed with exit code $SKY_STATUS on attempt $ATTEMPT/$ITERATIONS." >&2
         exit "$SKY_STATUS"
     fi
@@ -407,6 +416,7 @@ for ((ATTEMPT = 1; ATTEMPT <= ITERATIONS; ++ATTEMPT)); do
     DEBUG_VISUALIZATION_STATUS=${PIPESTATUS[0]}
     set -e
     if [[ $DEBUG_VISUALIZATION_STATUS -ne 0 ]]; then
+        print_crash_reports
         echo "Dedicated Vulkan debug-visualization smoke failed with exit code $DEBUG_VISUALIZATION_STATUS on attempt $ATTEMPT/$ITERATIONS." >&2
         exit "$DEBUG_VISUALIZATION_STATUS"
     fi
@@ -446,6 +456,7 @@ for ((ATTEMPT = 1; ATTEMPT <= ITERATIONS; ++ATTEMPT)); do
     PAYLOAD_STATUS=${PIPESTATUS[0]}
     set -e
     if [[ $PAYLOAD_STATUS -ne 0 ]]; then
+        print_crash_reports
         echo "Dedicated Vulkan light-payload smoke failed with exit code $PAYLOAD_STATUS on attempt $ATTEMPT/$ITERATIONS." >&2
         exit "$PAYLOAD_STATUS"
     fi
@@ -482,6 +493,7 @@ for ((ATTEMPT = 1; ATTEMPT <= ITERATIONS; ++ATTEMPT)); do
     UI_VIEWPORT_STATUS=${PIPESTATUS[0]}
     set -e
     if [[ $UI_VIEWPORT_STATUS -ne 0 ]]; then
+        print_crash_reports
         echo "Dedicated Vulkan detached-window smoke failed with exit code $UI_VIEWPORT_STATUS on attempt $ATTEMPT/$ITERATIONS." >&2
         exit "$UI_VIEWPORT_STATUS"
     fi
