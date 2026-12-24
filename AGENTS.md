@@ -2,19 +2,33 @@
 
 These instructions are the persistent operating contract for any AI or human agent working in this repository. Do not rely on chat memory, screenshots, or another agent's summary when repository evidence is available.
 
+## Goal First
+
+The user's direction (2026-12-24): look at the goal; the steps need not be followed exactly, because the repository became overconstrained.
+
+This section is for the coordinator: the session that talks to the user. Agents it assigns follow their brief.
+
+- Work toward the user's goal and the North Star in `PLAN.md`. Roadmap items, slice boundaries, budgets, and procedures here are defaults that serve it, not the goal.
+- The coordinator may merge, split, reorder, simplify, or drop steps, and pick another mechanism, when that reaches the goal better. Do it without asking, say what you changed and why in one line, and update `PLAN.md` to match.
+- Prefer visible, working results over more contracts, evidence markers, or process. Remove a process rule that costs more than it protects.
+- Research is kept: findings, measurements, and rejected options are marked superseded, never deleted. The coordinator uses [Docs/COORDINATOR.md](Docs/COORDINATOR.md) to consult them and puts what matters in each brief.
+- Assigned agents never edit `Docs/`, `council-notes/`, `AGENTS.md`, `CLAUDE.md`, `PLAN.md`, `PRODUCT.md`, or `DESIGN.md`. They report proposed changes, and the coordinator decides. They may append to `HANDOFF.md`.
+- Four things stay fixed: report honestly what ran and what did not; never weaken a test to pass it; never lose user work or data; ask before spending money, publishing beyond this repository, or irreversible actions.
+- Where another rule in this repository conflicts with this section, this section wins.
+
 ## Start Here
 
-Before roadmap, architecture, or implementation work:
+Read what the task needs, not everything:
 
 1. Read this file.
 2. Read [PLAN.md](PLAN.md) for current state and execution order.
-3. Read [Docs/README.md](Docs/README.md) for the complete documentation catalog, authority rules, and update responsibilities.
-4. Read [Docs/ROADMAP_GOVERNANCE.md](Docs/ROADMAP_GOVERNANCE.md) before changing roadmap wording or checkboxes.
-5. Read [Docs/TESTING_STRATEGY.md](Docs/TESTING_STRATEGY.md) before creating, changing, or delegating nontrivial tests.
-6. Read [Docs/VERIFICATION.md](Docs/VERIFICATION.md) before claiming behavior is complete.
-7. Read the task-relevant architecture contracts linked by [Docs/Architecture/README.md](Docs/Architecture/README.md) and the nearest `OWNERSHIP.md` before editing a subsystem.
+3. Use [Docs/README.md](Docs/README.md) to find other documents.
+4. Changing roadmap checkboxes: [Docs/ROADMAP_GOVERNANCE.md](Docs/ROADMAP_GOVERNANCE.md).
+5. Writing nontrivial tests: [Docs/TESTING_STRATEGY.md](Docs/TESTING_STRATEGY.md).
+6. Build, test, and evidence commands: search [Docs/VERIFICATION.md](Docs/VERIFICATION.md).
+7. Editing a subsystem: its nearest `OWNERSHIP.md` and its contract in [Docs/Architecture/README.md](Docs/Architecture/README.md).
 
-For a broad architecture audit, read every document listed in `Docs/README.md`. For a bounded implementation, read the mandatory set above plus every contract named for that subsystem; do not substitute a stale “first implementation order” in a research document for `PLAN.md`.
+For a broad architecture audit, read every document listed in `Docs/README.md`.
 
 ## Documentation Authority And Conflicts
 
@@ -25,7 +39,7 @@ For a broad architecture audit, read every document listed in `Docs/README.md`. 
 - `OWNERSHIP.md` files own directory/module scope and forbidden dependencies.
 - Source code, tests, runtime captures, and CI are the evidence of actual behavior. When prose disagrees with evidence, do not rationalize the mismatch: report it and update the relevant current-state or contract document in the same scoped change.
 - A user instruction can change project direction. If that change is intended to persist, update the repository documents that future agents will read; do not leave the decision only in chat.
-- If two authoritative documents conflict and the intended resolution cannot be established from code, tests, roadmap order, or an accepted ADR, stop and flag the decision instead of silently choosing one.
+- If two documents conflict, choose what serves the goal, fix the losing document, and say so. Ask only when the choice is hard to undo.
 
 ## Research Fidelity And Mechanism Preservation
 
@@ -43,7 +57,7 @@ For a broad architecture audit, read every document listed in `Docs/README.md`. 
 - Prefer the smallest mechanism satisfying a concrete current requirement. New abstractions, modules, extension points, or dependencies must name a current consumer, the simpler alternative considered, the behavioral/verification boundary they create, and how they can be removed or replaced. Do not add generic infrastructure for hypothetical consumers or duplicate an existing authority.
 - Expose concise plans, progress, mechanism decisions, tool actions, and evidence so the user can interrupt, correct, and resume work. Do not equate explainability with disclosure of private chain-of-thought.
 - Architecture-changing commit messages must explain what changed and why, motivating evidence/source, important rejected alternatives, compatibility/deferred work, and verification.
-- A durable handoff must leave the objective, accepted decisions, actual current behavior, evidence, limitations/blockers, working-tree state, and next ordered work recoverable from repository files. After compaction or a new chat, reread the mandatory documents and task-relevant contract rather than trusting a summary.
+- A durable handoff must leave the objective, accepted decisions, actual current behavior, evidence, limitations/blockers, working-tree state, and next ordered work recoverable from repository files. After compaction or a new chat, trust the repository over a summary.
 - The complete repository-agent and future product-agent decision lives in [Docs/Architecture/AI_AUTOMATION_ARCHITECTURE.md](Docs/Architecture/AI_AUTOMATION_ARCHITECTURE.md).
 
 ## Workspace Scope Map
@@ -77,12 +91,10 @@ More detailed engine/editor/sandbox boundaries live in their nearest `OWNERSHIP.
 ## Verification
 
 - Follow [Docs/TESTING_STRATEGY.md](Docs/TESTING_STRATEGY.md) for test design and [Docs/VERIFICATION.md](Docs/VERIFICATION.md) for commands/evidence. Use the smallest test tier that exercises the changed behavior plus proportionate regression coverage.
-- On Claudio's current Linux workstation, `/home/claudio/Spiral-Linux-Worktree` is the canonical live repository. The task/app may retain the former NTFS checkout path `/run/media/claudio/01DC71C29DDAAB60/Users/cla20/Documents/Game Engine` after that volume is unavailable; never infer source identity from the task's starting directory. Before any Linux build, test, or launch, resolve the repository with `git rev-parse --show-toplevel` and use the canonical live worktree. If the canonical path exists and a launch helper is invoked from another clone/worktree, the helper must reject it rather than opening an ambiguous build.
 - Tests normally assert public or deliberately test-facing behavior, while implementation knowledge selects fragile boundaries, states, and failure sequences. Generated tests require an invariant or independent oracle, reproducible seed/trace, failure artifact, minimization path, and explicit runtime tier; line coverage is diagnostic, not completion evidence.
 - Never delegate tests with only “write tests.” Give the agent the behavior/public contract, implementation/control boundaries, fragile limits, invariant/oracle, generator or corpus distribution, corruption strategy, replay/minimization requirements, tier/budget/sanitizer mode, required commands, and exact platform/backend non-claims.
 - For frame pacing or latency work, never accept one hook-local frametime graph as evidence; it can look flat while visible delivery stutters. Carry one frame ID through frame start, input/simulation, render submission, `Present`, GPU completion, and display feedback, and report start-to-start cadence, active work, intentional wait, present cadence, and display cadence separately.
 - When a completed feature can be exercised locally, test the new behavior itself rather than relying only on compilation.
-- Do not build or run repository tests while a user-visible headed Editor is open. The executable may be replaced and some legacy fixtures still use repository-relative ignored `output/` paths; a test may therefore perturb file watching or cooked runtime inputs even when its assertions pass. Close the exact Editor normally, run focused checks and the one coherent boundary harness, restore any required default artifacts through the normal project/bootstrap path, then relaunch only through `Scripts/LaunchHeadedEditor.sh` and inspect the fresh window. Tests for new work must use unique fixture asset identities/paths and must never delete or overwrite the default project's cooked artifacts. The 2026-09-04 material-binding collision and correction are recorded in the newest `HANDOFF.md` section.
 - Verification scripts that launch headed child processes must bound each child runtime independently of build time, stream live stdout/stderr while preserving assertion output, and report timeout diagnostics plus verified process-tree cleanup. A cancelled or timed-out hosted run is failed evidence, never a pass.
 - For editor-facing, viewport, or input changes, launch the actual current Debug Editor on the exact native backend being claimed and exercise the relevant controls, following [Headed Editor Launch](Docs/AGENT_OPERATIONS.md#headed-editor-launch). Process creation, source inspection, a log marker, a headless smoke, or a screenshot alone cannot prove interaction. If interaction is a completion gate and cannot be automated, leave the claim unchecked and give the user the smallest manual gate. When the user asks to open the engine, open the running Editor.
 - For platform/backend claims, run that backend. If local hardware is unavailable and the repository has matching hosted CI, push the scoped change and use the completed job as evidence.
@@ -95,7 +107,7 @@ More detailed engine/editor/sandbox boundaries live in their nearest `OWNERSHIP.
 - Never check an item whose delivered artifact is only a stub, placeholder, skeleton, plan, scaffold, interface, or unused implementation. Put foundations in current-state prose and keep the behavioral item unchecked.
 - Before changing a roadmap checkbox, update current-state prose, add or identify focused verification, run `Scripts/CheckCodeStyle`, and confirm the checked wording does not overstate platform, backend, device, or workflow coverage.
 - Phase completion means every required item and exit criterion is demonstrably met. A phase may have useful checked foundations without being complete.
-- Do not reorder unrelated roadmap items silently. Record new prerequisites immediately before their consumers and explain cross-phase dependencies in the relevant architecture contract.
+- Reordering roadmap items is allowed; record the new order and the reason in `PLAN.md`.
 
 ## Agentic Workflow
 
@@ -103,20 +115,22 @@ These rules apply to every agent. Tool names, models, and usage meters differ pe
 
 ### Choosing And Preparing Work
 
-- For requests to continue the roadmap, inspect the first unchecked `PLAN.md` item in order and implement that item rather than substituting an invented slice. If it must be split for honest platform or verification scope, preserve the original intent with precise completed and remaining wording.
-- When a repository agent must inspect or change live Editor/engine parameters, construct a verification state, or restore that state, use a checked-in schema-versioned typed command or public test-facing function. Mouse, keyboard, virtual-pointer, and other synthetic UI injection are forbidden for repository-agent parameter mutation. If the required fixed domain action does not exist, implement and verify it before the headed gate; do not route around the missing authority with coordinates or an arbitrary dispatcher. Window placement, screenshots, and visual inspection remain valid observation tools. A feature whose subject is the physical UI gesture itself requires the smallest explicit user-performed manual gate instead of agent input injection.
-- Before selecting a platform-specific first unchecked item, confirm that an execution environment capable of the required focused verification is available. Do not implement speculative platform behavior or treat cross-generation, source inspection, or a zero-step CI job as platform evidence; defer or reorder the item only with explicit user direction and a matching `PLAN.md` plus task-relevant contract update.
+- To continue the roadmap, take the work that moves the goal most, normally near the first unchecked `PLAN.md` item. Combine small prerequisites with the feature that uses them when that gives a visible result sooner.
+- Work on what the available machine can verify. Skip platform items it cannot run, leave them unchecked, and never treat cross-generation, source inspection, or a zero-step CI job as platform evidence.
 - Evaluate architecture and roadmap integrity before implementation. If the next item depends on missing infrastructure, document and schedule the prerequisite first; do not build dependent behavior on an implicit subsystem.
-- Before starting a roadmap slice, classify it as small, medium, or large from its required subsystems, artifacts, and verification. If one checklist line proves to contain multiple large independently reviewable mechanisms, split explicit prerequisites into `PLAN.md` before continuing rather than consuming an unbounded session to satisfy the wording atomically.
+- Size a slice so one owner can finish and verify it. Split it when it holds several large independent mechanisms.
 - For medium/large work at synchronization, serialization, migration, native-boundary, or persistence risk, the owner must finish one read-only feasibility gate before editing: identify the exact control/publication boundaries, resolve any token/state/order dependency that could invalidate the proposed split, and name the canonical local build plus focused test commands from `Docs/VERIFICATION.md`/`Scripts`. Do not probe an unrelated build system such as CMake when the repository documents Premake/MSBuild or GMake entry points. If feasibility exposes a contradiction, report it before generating and reverting a substantial patch.
-- When real backend/runtime evidence exposes a previously implicit architecture prerequisite, stop the parent mechanism, add the prerequisite immediately before it in `PLAN.md`, and finish that prerequisite as its own coherent verified slice before resuming the parent. Do not carry one growing dirty parent patch across replacement owners while simultaneously inventing its missing RHI, serialization, synchronization, or migration foundation; that destroys per-slice evidence and makes allowance cost opaque.
+- When a missing prerequisite appears, build the smallest version the feature needs. Give it its own slice only when it is large.
 - Roadmap-continuation requests authorize staging the scoped changes, committing on the current branch, pushing to the configured remote, monitoring resulting CI, and fixing/retrying in-scope failures. They do not authorize unrelated changes, destructive history edits, releases, or deployment outside existing CI.
 
 ### Gates And Shared Hardware
 
 - Surface a genuine operator, approval, hardware, account, or external-service gate as an actionable handoff. First finish every safe agent-owned preparation. Then state in the same turn the one missing capability or decision, the exact numbered user steps, what must remain unchanged, how success/failure is recognized, and what the agent resumes afterward. If the remaining action is locally executable within existing authority, do it and continue.
 - Batch privileged work into one desktop authentication, never one prompt per command, following [Desktop Authentication](Docs/AGENT_OPERATIONS.md#desktop-authentication).
+- Fetch and compare with `origin/main` before starting work: this repository is developed on more than one PC.
 - Never run two native graphics processes on one display GPU at once. Preflight VRAM first, and treat allocation or device-creation failure as stop-and-diagnose; see [Shared Display GPU](Docs/AGENT_OPERATIONS.md#shared-display-gpu).
+- On Linux, open the Editor only through `Scripts/LaunchHeadedEditor.sh` ([details](Docs/AGENT_OPERATIONS.md#linux-workstation)). Change live Editor state through typed commands, not synthetic input, and do not build or test while the user has the Editor open ([details](Docs/AGENT_OPERATIONS.md#live-editor-state-and-tests)).
+- The user works on this PC. An automated run must never take keyboard focus or cover the user's window; do not launch one that does.
 
 ### Delegation
 
@@ -134,9 +148,9 @@ These rules apply to every agent. Tool names, models, and usage meters differ pe
 
 - Model allowance is a finite engineering resource. Read the usage meter for your tool at the start of medium/large work, after each coherent slice, and before starting another, and report its sampled time. Never substitute goal, raw, or cached token totals for the meter, and never call it unavailable without running it and recording the exact failure.
 - At 10% remaining, start no large slice and no optional reviewer. At 6%, begin no new slice: finish only the current atomic verification/documentation/commit boundary. At 3%, stop implementation, end optional agents, refresh `HANDOFF.md`, preserve the working tree, and return control unless the user explicitly authorizes a named bounded action.
-- A slice normally takes at most eight root model resumptions and twelve root tool invocations through local acceptance. At twelve resumptions, start no new research, agent, optional review, or broad diagnostic. Twenty is the ceiling: before it, finish or safely revert the active atomic operation, preserve the patch, refresh `HANDOFF.md`, and compact. Record any exception with its evidence. A user's continuous-work instruction does not override an operator/CI gate, roadmap order, or safety boundary.
+- As a guide, a slice takes about eight root resumptions and twelve root tool calls. Well past that, consolidate, refresh `HANDOFF.md`, and compact instead of widening the investigation.
 - Work in milestones: one batched discovery read, one owner assignment, one batched review, at most one consolidated correction, one consolidated verification, one commit/handoff batch. Combine independent reads and status checks. Prefer one reviewable patch per mechanism over file-by-file patches with a test after each.
-- Read the mandatory documents once when a root task starts and again after compaction; otherwise reread only changed or task-relevant sections.
+- Read a document once per task and again after compaction only if you need it.
 - At root context >=100k tokens or after two to three slices, commit the coherent slice, refresh `HANDOFF.md`, and compact. If the next sample is still >=100k, root only orchestrates, with at most four exchanges per slice. Never checkpoint mid-edit, mid-test, or while an owner is running.
 - A make-then-revert loop is failed workflow evidence even when the final tree is clean. Record the reason, the churn, and the useful finding, then resume the same owner with one corrected mechanism.
 
@@ -146,11 +160,10 @@ These rules apply to every agent. Tool names, models, and usage meters differ pe
 - Focused tests run when they prove the changed behavior; shared builds, generators, formatters, and broad regression suites wait for coherent integration milestones. For a long process, send one start update and wait for exit, failure, or decision evidence. Never terminate a generator or compiler mid-write.
 - Amortizing a build never amortizes evidence. Every slice needs its own focused behavior test or capture and independently supportable roadmap wording. If the consolidated build or a focused test fails, isolate the responsible slice and fix or remove it from the batch without checking it off; do not weaken tests or hold unrelated verified slices hostage.
 - Prefer separate commits per independently reviewable slice after the integrated batch passes, followed by a documentation/checkmark commit when hosted evidence is required. A single commit is acceptable when the slices form one atomic contract, but the handoff must still report each slice's evidence separately.
-- Push the current branch after every coherent slice has been locally accepted, documented, and committed; do not retain a large stack of completed local-only changes. Query resulting CI once by full SHA and retain compact status only. If local evidence is sufficient, use event-driven monitoring, continue useful work, or record CI pending; wait synchronously only when hosted/platform evidence is the blocking acceptance gate. This never weakens required backend evidence.
+- Push after each locally accepted implementation slice, never documentation alone merely to start CI. Query CI once per push and do not poll; see [Pushing And Hosted CI](Docs/AGENT_OPERATIONS.md#pushing-and-hosted-ci).
 - Hosted CI is an acceptance and unavailable-platform qualification gate, not the edit-test-debug loop. Finish every correction and all evidence the current host can exercise before one push of the completed slice; never push intermediate debug states merely to compile them remotely.
 - If that hosted run fails, inspect all failed jobs together and classify each as changed-slice, platform-only, infrastructure, or pre-existing regression. Fix everything locally reproducible, rerun the consolidated local pass, then make one corrective batch push. Another hosted rerun needs a recorded unresolved fact that only a locally unavailable platform/backend can answer.
-- Monitoring authorization does not require waiting synchronously for CI. A pushed run may be handed off as pending with its exact URL/ID and qualification limits when event-driven monitoring is unavailable.
-- For a medium/large handoff with available telemetry, record in `HANDOFF.md` the root resumptions, waits, and agent sessions per slice, cache share, context median/max, allowance start/end, and every exception reason. Before handoff, confirm the tree has no accidental generated files and every durable decision is in the appropriate Markdown file.
+- Before handoff, confirm the tree has no accidental generated files and every durable decision is in the right document. Telemetry to record: [Handoff Telemetry](Docs/AGENT_OPERATIONS.md#handoff-telemetry).
 
 ## Agent Tools
 
@@ -163,7 +176,7 @@ Follow only your own column.
 | Mechanical lookups, reruns, counts | `terra_medium`, only if worth an agent | `model: "haiku"`, about 20 calls |
 | Wait for / correct an owner | One longest practical `wait_agent` / `followup_task` | Automatic completion notification / `SendMessage` |
 | Batch independent calls | One `functions.exec` | Parallel tool calls in one message |
-| Usage meter | `Scripts/GetCodexAllowance.ps1`; `remainingPercent` is the stop-floor value. It selects the current thread's rollout by `$env:CODEX_THREAD_ID`; never pick the newest rollout by modification time. | `get_usage`; use the lower of the 5-hour and weekly remaining values |
+| Usage meter | `Scripts/GetCodexAllowance.ps1`, or `.py` on Linux; `remainingPercent` is the stop-floor value. It selects the current thread's rollout by `$env:CODEX_THREAD_ID`; never pick the newest rollout by modification time. | `get_usage`; use the lower of the 5-hour and weekly remaining values |
 | No agent available | Use the direct fallback below; if that also fails, root continues and reports that routing is unavailable | Stop and tell the user; the main session does not take over implementation |
 
 Codex direct fallback: follow [Codex Direct Fallback](Docs/AGENT_OPERATIONS.md#codex-direct-fallback). A bare `codex exec resume` may switch model. Root runs the shared build, because that sandbox hits a proven MSBuild `Path`/`PATH` failure.

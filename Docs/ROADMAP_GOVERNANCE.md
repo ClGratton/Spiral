@@ -31,7 +31,7 @@ If only part is complete, rewrite it as two lines. The narrow completed behavior
 
 Agents may integrate a small batch before a shared build and CI run when doing so avoids repeating expensive verification, but extra agents are not automatic. Use the orchestration rules in [../AGENTS.md](../AGENTS.md): one persistent owner per coherent vertical slice by default, additional agents only for independent value, explicitly disjoint scopes, and no duplicate orchestrator redo of delegated work.
 
-A valid batch preserves roadmap order: the first unchecked item is included, every additional slice is immediately eligible, and no selected slice depends on unfinished work inside or before the batch.
+A batch may combine or reorder items when that reaches the goal sooner (see Goal First in [../AGENTS.md](../AGENTS.md)). It must not depend on unfinished work outside the batch, and `PLAN.md` records the changed order.
 
 Batch completion is evaluated per checkbox, not per build. Each slice must have distinct implementation ownership, focused behavior evidence, accurate current-state wording, and platform/backend scope. One passing build cannot check three items by itself. If only part of a batch meets its gate, check only that part and leave precise follow-up wording for the rest.
 

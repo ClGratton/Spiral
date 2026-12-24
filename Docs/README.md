@@ -24,7 +24,8 @@ Code, tests, captures, and completed CI jobs are evidence of actual behavior. If
 | --- | --- | --- |
 | [Docs/README.md](README.md) | Complete Markdown catalog, authority order, and documentation update matrix. | Any Markdown file, document role, authority, or update responsibility changes. |
 | [AGENTS.md](../AGENTS.md) | Persistent agent workflow, authority, scopes, verification, roadmap, portability, and documentation rules. | Workflow, scopes, authority, model policy, or required documents change. |
-| [AGENT_OPERATIONS.md](AGENT_OPERATIONS.md) | Detailed agent procedures: headed Editor launch, desktop authentication, shared GPU use, and the Codex direct fallback. | An operating procedure changes. |
+| [COORDINATOR.md](COORDINATOR.md) | Coordinator guide: how to use the research and where each topic lives. | Research is added, moved, or superseded. |
+| [AGENT_OPERATIONS.md](AGENT_OPERATIONS.md) | Detailed agent procedures: headed Editor launch, the Linux workstation, live Editor state, shared GPU use, incidents, CI, and the Codex direct fallback. | An operating procedure changes. |
 | [CLAUDE.md](../CLAUDE.md) | Claude Code entry point; imports `AGENTS.md` and holds no separate rules. | The imported files change. |
 | [council-notes/](../council-notes/) | Dated decision-council records; evidence only, never authority over accepted contracts. | A council is run. |
 | [PLAN.md](../PLAN.md) | Only execution-order and completion-status authority. | Behavior, prerequisites, order, current state, verification, or completion changes. |
