@@ -2898,7 +2898,8 @@ namespace
         std::string error;
         const bool wrote = Engine::FramePacingBenchmarkCapture::WriteAttachmentReadiness(readiness, path / "ready.json", error);
         const std::string ready = wrote ? [&] { std::ifstream input(path / "ready.json"); return std::string(std::istreambuf_iterator<char>(input), {}); }() : std::string();
-        const std::filesystem::path noParentPath = "frame-pacing-attachment-ready.json";
+        // In the working folder, which two runs may share.
+        const std::filesystem::path noParentPath = Spiral::Tests::PrivateTempFolder::Name() + "-ready.json";
         const bool wroteWithoutParent = Engine::FramePacingBenchmarkCapture::WriteAttachmentReadiness(readiness, noParentPath, error);
         const bool valid = Engine::FramePacingBenchmarkCapture::IsValidAttachmentRelease(readiness, "schema=1\nrunId=run-attachment-7\npid=77\n", error);
         const bool staleRejected = !Engine::FramePacingBenchmarkCapture::IsValidAttachmentRelease(readiness, "schema=1\nrunId=old-run\npid=77\n", error);
