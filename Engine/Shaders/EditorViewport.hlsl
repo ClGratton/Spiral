@@ -151,22 +151,6 @@ struct PeelInput
     float2 UV : TEXCOORD0;
 };
 
-// Slang drops `sample` from the position in SPIR-V, so it is stated there directly.
-float SampleDepth(PeelInput input)
-{
-    __target_switch
-    {
-    case spirv:
-        return (spirv_asm
-        {
-            OpDecorate builtin(FragCoord:float4) Sample;
-            result:$$float4 = OpLoad builtin(FragCoord:float4)
-        }).z;
-    default:
-        return input.Position.z;
-    }
-}
-
 void PeelSceneLayer(PeelInput input, uint sampleIndex, bool touching)
 {
 #if GE_SCENE_PEEL_SAMPLES > 1
@@ -174,7 +158,7 @@ void PeelSceneLayer(PeelInput input, uint sampleIndex, bool touching)
 #else
     const float behind = PeelDepth.Load(int3(input.Position.xy, 0));
 #endif
-    const float depth = SampleDepth(input);
+    const float depth = input.Position.z;
     // A texel with no coverage draws nothing, so it must not use up a layer.
     const bool empty = TextureState.z == 2u && !(SampledAlpha(input.UV) * BaseColorAndAlphaCutoff.a > 0.0f);
     if (empty || depth > behind || (!touching && depth == behind))
