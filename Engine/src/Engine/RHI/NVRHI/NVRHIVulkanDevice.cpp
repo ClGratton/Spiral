@@ -1411,6 +1411,7 @@ namespace Engine::RHI
                     if (input.InputSlot != 0 || input.InputRate != VertexInputRate::PerVertex) return nullptr;
                     const nvrhi::Format format = input.AttributeFormat == Format::R32G32B32Float
                         ? nvrhi::Format::RGB32_FLOAT
+                        : input.AttributeFormat == Format::R32G32B32A32Float ? nvrhi::Format::RGBA32_FLOAT
                         : input.AttributeFormat == Format::R32G32Float ? nvrhi::Format::RG32_FLOAT : nvrhi::Format::UNKNOWN;
                     if (format == nvrhi::Format::UNKNOWN) return nullptr;
                     attributes.emplace_back(nvrhi::VertexAttributeDesc().setName(input.SemanticName + std::to_string(input.SemanticIndex)).setFormat(format).setBufferIndex(input.InputSlot).setOffset(input.OffsetBytes).setElementStride(description.VertexStrideBytes));

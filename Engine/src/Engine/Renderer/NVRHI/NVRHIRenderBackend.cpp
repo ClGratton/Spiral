@@ -1,5 +1,6 @@
 #include "Engine/Renderer/NVRHI/ViewportCaptureBmp.h"
 #include "Engine/Renderer/NVRHI/NVRHIRenderBackend.h"
+#include "Engine/Renderer/NVRHI/SceneNormalMapSmoke.h"
 
 #include "Engine/Renderer/ShaderLibrary.h"
 #include "Engine/Renderer/SlangShaderCompiler.h"
@@ -185,7 +186,8 @@ namespace Engine
             }
             if (args.HasFlag("--rhi-sampled-table-smoke")
                 && (!RunRHISampledTextureTableSmoke(*m_VulkanContext->GetRHIDevice(), "Vulkan")
-                    || !RunRHIMaterialTextureShaderSmoke(*m_VulkanContext->GetRHIDevice(), "Vulkan")))
+                    || !RunRHIMaterialTextureShaderSmoke(*m_VulkanContext->GetRHIDevice(), "Vulkan")
+                    || !RunSceneNormalMapSmoke(*m_VulkanContext->GetRHIDevice(), "Vulkan")))
             { Log::Error("Vulkan RHI sampled-table smoke failed"); m_VulkanContext->Shutdown(); m_VulkanContext.reset(); return false; }
             if (args.HasFlag("--rhi-fixed-structured-buffer-smoke")
                 && !RunRHIFixedStructuredBufferSmoke(*m_VulkanContext->GetRHIDevice(), "Vulkan"))
@@ -290,7 +292,8 @@ namespace Engine
             }
             if (args.HasFlag("--rhi-sampled-table-smoke")
                 && (!RunRHISampledTextureTableSmoke(*m_Device, "D3D12")
-                    || !RunRHIMaterialTextureShaderSmoke(*m_Device, "D3D12")))
+                    || !RunRHIMaterialTextureShaderSmoke(*m_Device, "D3D12")
+                    || !RunSceneNormalMapSmoke(*m_Device, "D3D12")))
             { Log::Error("D3D12 RHI sampled-table smoke failed"); m_Device.reset(); return false; }
             if (args.HasFlag("--rhi-fixed-structured-buffer-smoke")
                 && !RunRHIFixedStructuredBufferSmoke(*m_Device, "D3D12"))
@@ -2870,7 +2873,7 @@ float4 PSMain(PixelInput input) : SV_Target
     {
         constexpr u32 width = 64, height = 12, bandHeight = 4, tableCapacity = 8;
         const bool vulkan = device.GetCapabilities().ActiveBackend == RHI::Backend::NVRHIVulkan;
-        struct Vertex { float Position[3]; float Normal[3]; float Color[3]; float UV[2]; };
+        struct Vertex { float Position[3]; float Normal[3]; float Color[3]; float UV[2]; float Tangent[4]; };
         using Constants = SceneSurfaceConstants;
         const std::array<Vertex, 3> vertices {{
             {{ -1.0f, -1.0f, 0.5f }, { 0.0f, 0.0f, 1.0f }, {}, {}},
@@ -2909,7 +2912,8 @@ float4 PSMain(PixelInput input) : SV_Target
                     { "Position", "POSITION", 0, 0, "float32x3", 12, 1, 3 },
                     { "Normal", "NORMAL", 0, 1, "float32x3", 12, 1, 3 },
                     { "Color", "COLOR", 0, 2, "float32x3", 12, 1, 3 },
-                    { "UV", "TEXCOORD", 0, 3, "float32x2", 8, 1, 2 }
+                    { "UV", "TEXCOORD", 0, 3, "float32x2", 8, 1, 2 },
+                    { "Tangent", "TANGENT", 0, 4, "float32x4", 16, 1, 4 }
                 };
             }
             return request;
@@ -2957,7 +2961,8 @@ float4 PSMain(PixelInput input) : SV_Target
             { "POSITION", 0, RHI::Format::R32G32B32Float, 0, offsetof(Vertex, Position) },
             { "NORMAL", 0, RHI::Format::R32G32B32Float, 0, offsetof(Vertex, Normal) },
             { "COLOR", 0, RHI::Format::R32G32B32Float, 0, offsetof(Vertex, Color) },
-            { "TEXCOORD", 0, RHI::Format::R32G32Float, 0, offsetof(Vertex, UV) }
+            { "TEXCOORD", 0, RHI::Format::R32G32Float, 0, offsetof(Vertex, UV) },
+            { "TANGENT", 0, RHI::Format::R32G32B32A32Float, 0, offsetof(Vertex, Tangent) }
         };
         pipelineDescription.VertexStrideBytes = sizeof(Vertex);
         pipelineDescription.ConstantBufferBindings = {{ 0, 0, RHI::ShaderStage::AllGraphics }};
@@ -3584,6 +3589,7 @@ float4 PSVertexStrideSmoke(RHIVertexStrideOutput input) : SV_Target0
                 sizeof(MeshArtifactVertex) * probeArtifact.Vertices.size(),
                 0, sizeof(u32) * probeArtifact.Indices.size() }};
             if (smokeMesh == kInvalidAssetHandle
+                || !EnsureMeshArtifactTangents(probeArtifact, artifactError)
                 || !StoreMeshArtifact(GetCookedMeshArtifactPath(smokeMesh), probeArtifact, artifactError))
             {
                 Log::Error(lightPayloadProbeRequested
@@ -3636,6 +3642,7 @@ float4 PSVertexStrideSmoke(RHIVertexStrideOutput input) : SV_Target0
                 sizeof(MeshArtifactVertex) * probeArtifact.Vertices.size(),
                 0, sizeof(u32) * probeArtifact.Indices.size() }};
             if (smokeMesh == kInvalidAssetHandle
+                || !EnsureMeshArtifactTangents(probeArtifact, artifactError)
                 || !StoreMeshArtifact(GetCookedMeshArtifactPath(smokeMesh), probeArtifact, artifactError))
             {
                 Log::Error(directLightingProbeRequested

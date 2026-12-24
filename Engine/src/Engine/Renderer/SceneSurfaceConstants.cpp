@@ -67,6 +67,12 @@ namespace Engine
             constants.TextureIndices0[index] = bindings.Handles[index].Index;
         constants.TextureIndices1[0] = bindings.Handles[4].Index;
         constants.TextureIndices1[1] = bindings.Handles[5].Index;
+        const float* m = constants.ModelView;
+        const double determinant = static_cast<double>(m[0]) * (static_cast<double>(m[5]) * m[10] - static_cast<double>(m[6]) * m[9])
+            - static_cast<double>(m[1]) * (static_cast<double>(m[4]) * m[10] - static_cast<double>(m[6]) * m[8])
+            + static_cast<double>(m[2]) * (static_cast<double>(m[4]) * m[9] - static_cast<double>(m[5]) * m[8]);
+        constants.TextureIndices1[2] = (bindings.Material.TwoSided ? SceneSurfaceTwoSided : 0u)
+            | (determinant < 0.0 ? SceneSurfaceMirrored : 0u);
         constants.TextureState[0] = bindings.DeclaredMask;
         constants.TextureState[1] = bindings.ErrorMask;
         constants.TextureState[2] = static_cast<u32>(bindings.Material.AlphaMode);

@@ -16,8 +16,8 @@
 
 namespace Engine
 {
-    inline constexpr std::string_view kFabGltfImporterVersion = "SpiralFabGltfPrepareV1";
-    inline constexpr std::string_view kFabGltfCookerVersion = "SpiralFabGltfCookV1";
+    inline constexpr std::string_view kFabGltfImporterVersion = "SpiralFabGltfPrepareV2";
+    inline constexpr std::string_view kFabGltfCookerVersion = "SpiralFabGltfCookV2";
 
     struct FabGltfLimits
     {

@@ -5673,7 +5673,8 @@ void EditorLayer::RunGltfImportSmoke()
   ],
   "bufferViews": [ { "buffer": 0, "byteOffset": 0, "byteLength": 36 } ],
   "accessors": [ { "bufferView": 0, "componentType": 5126, "count": 3, "type": "VEC3" } ],
-  "meshes": [ { "name": "Smoke Triangle", "primitives": [ { "attributes": { "POSITION": 0 }, "mode": 4 } ] } ]
+  "meshes": [ { "name": "Smoke Triangle", "primitives": [ { "attributes": { "POSITION": 0 }, "material": 0, "mode": 4 } ] } ],
+  "materials": [ { "name": "Smoke Leaf", "doubleSided": true } ]
 })";
     constexpr std::array<float, 9> trianglePositions = {
         0.0f, 0.0f, 0.0f,
@@ -5696,6 +5697,20 @@ void EditorLayer::RunGltfImportSmoke()
     m_GltfImportSmokeCompleted = m_GltfImportSmokeCompleted
         && Engine::Renderer::ResolvePublishedMeshArtifact(m_LastGltfImport.MeshAsset, artifact, artifactError)
         && artifact.Vertices.size() == 3 && artifact.Indices.size() == 3;
+    // The file's material is saved once; importing again must not undo an edit made to it.
+    const std::vector<Engine::AssetMetadata> assets = m_AssetRegistry.GetAssets();
+    const auto material = std::find_if(assets.begin(), assets.end(), [](const Engine::AssetMetadata& asset)
+        { return asset.Type == Engine::AssetType::Material && asset.Name == "Smoke Leaf"; });
+    if (material == assets.end())
+        throw std::runtime_error("glTF import smoke lost the material");
+    const Engine::MaterialAsset* imported = m_MaterialLibrary.Get(material->Handle);
+    if (!imported || !imported->TwoSided || !std::filesystem::exists(ResolveProjectPath(material->SourcePath, true)))
+        throw std::runtime_error("glTF import smoke did not save the two-sided material");
+    Engine::MaterialAsset edited = *imported;
+    edited.Roughness = 0.125f;
+    if (!m_MaterialLibrary.Set(material->Handle, edited) || !ImportGltfAsset(m_GltfImportSmokePath)
+        || m_MaterialLibrary.Get(material->Handle)->Roughness != 0.125f)
+        throw std::runtime_error("glTF re-import overwrote an edited material");
     if (!m_GltfImportSmokeCompleted)
         throw std::runtime_error("glTF import smoke produced an invalid cooked mesh artifact: " + artifactError);
 
@@ -5922,6 +5937,26 @@ bool EditorLayer::ImportGltfAsset(const std::filesystem::path& sourcePath)
         m_ConsoleLines.emplace_back("glTF import failed: " + m_LastGltfImport.Error);
         Engine::Log::Error("glTF import failed: ", m_LastGltfImport.Error);
         return false;
+    }
+
+    if (m_LastGltfImport.Material)
+    {
+        // The mesh handle keeps two models with the same file name apart. A material that is
+        // already there may hold the user's edits, so a re-import leaves it alone.
+        const std::filesystem::path materialPath = std::filesystem::path(m_AssetRegistryPath).parent_path()
+            / (sourcePath.stem().string() + "-" + std::to_string(m_LastGltfImport.MeshAsset) + ".spiralmat");
+        const Engine::AssetHandle materialAsset = m_AssetRegistry.RegisterAsset(
+            Engine::AssetType::Material, materialPath.generic_string(), m_LastGltfImport.Material->Name);
+        if (m_MaterialLibrary.Get(materialAsset)
+            || m_MaterialLibrary.Load(materialAsset, ResolveProjectPath(materialPath.string(), true)))
+            m_ConsoleLines.emplace_back("Kept the existing material: " + materialPath.generic_string());
+        else if (!m_MaterialLibrary.Set(materialAsset, *m_LastGltfImport.Material) || !SaveMaterialAsset(materialAsset))
+            m_LastGltfImport.MaterialNote = "the material could not be saved to " + materialPath.generic_string();
+    }
+    if (!m_LastGltfImport.MaterialNote.empty())
+    {
+        m_ConsoleLines.emplace_back("glTF material: " + m_LastGltfImport.MaterialNote);
+        Engine::Log::Warn("glTF material: ", m_LastGltfImport.MaterialNote);
     }
 
     m_AssetWatcher.SyncRegistry(m_AssetRegistry);
