@@ -117,7 +117,9 @@ void EditorLayer::RunRecoverySmoke()
     const fs::path root = fixture / "Recovery-Smoke";
     const auto savedFiles = ReadTree(root);
     const std::shared_ptr<HistoryState> savedState = CaptureHistorySnapshot();
+    const bool attended = m_AttendedRun;
     m_Recovery.SetRoot(copies);
+    m_AttendedRun = true; // this smoke answers the questions itself
     m_RecoveryIntervalSeconds = 5;
 
     copyNow();
@@ -382,6 +384,7 @@ void EditorLayer::RunRecoverySmoke()
     m_Recovery.Finish();
     expect(CountCopies(copies) == 0, "a copy was left behind");
     m_Recovery.SetRoot({});
+    m_AttendedRun = attended;
     std::error_code ignored;
     fs::remove_all(fixture, ignored);
     Engine::Log::Info("RecoverySmokeV1 offered=yes recover=all-unsaved-and-marked decline=gone later=kept off=none"

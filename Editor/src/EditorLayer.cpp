@@ -7734,6 +7734,10 @@ void EditorLayer::OpenStartupProject()
     const bool exists = std::filesystem::exists(m_ProjectPath);
     if (exists && LoadProject())
         return;
+    // A script must not go on to test the default scene; a person can go on under a new name.
+    if (exists && !m_AttendedRun)
+        throw std::runtime_error("Automated run stopped: could not load the project " + m_ProjectPath
+            + ", its scene or one of its materials (see the error above).");
     // The default scene stands in; saving it over the project would destroy it.
     if (exists)
         MarkProjectUnreadable();

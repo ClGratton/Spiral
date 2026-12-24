@@ -45,6 +45,8 @@ foreach ($Path in @($ResolvedCapturePath) + $SceneOriginCapturePaths) {
     }
 }
 
+& (Join-Path $PSScriptRoot "TestProjectLoadFailure.ps1") -Configuration $Configuration -ChildTimeoutSeconds $ChildTimeoutSeconds
+
 # A project created by this run, so its settings are the current defaults and not
 # those of a default project left behind by an earlier version.
 $NewProjectRoot = Join-Path $Root "output/projects/d3d12-smoke"
