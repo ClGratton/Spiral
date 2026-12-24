@@ -1075,3 +1075,11 @@ Debug build passes (vs2022). Automated runs (smoke/capture/benchmark args, scrip
 - Lock: a delete-on-close `.spiral-commit.lock` in the project root replaces the global mutex. An account that can write to the project can still block a commit; one that cannot no longer can. An older Editor build running at the same time does not see the new lock.
 - Evidence: EngineTests 324/325, 1 skipped (`suite-final.log`), `TestEditorFabImport.ps1` passes (`smoke.log`), both in `output/windows-fab/hardening/`.
 - Open: a project FOLDER named outside the ANSI code page still cannot be opened with `--project` (`EditorLayerFab.cpp`, `CanonicalProjectPath`); it throws at startup. A disk read that never returns still blocks closing the Editor. No second Windows account was used.
+
+## 2026-12-24 Hosted CI failures of run 51563409100
+
+- Fixed locally, not pushed: glTF validation was quadratic in node depth (Linux sanitizer and Windows jobs); UI textures were freed before the same frame's detached windows were submitted (Ubuntu exit 139); floating-point `std::from_chars` does not exist on Apple libc++ (macOS build); the Windows runner check stopped a 300 s-budget run after 120 s.
+- The exit 139 cause is reproduced on local NVIDIA with a forced queue wait and validation, not on lavapipe. If the Ubuntu job still crashes, read its "Print crash backtraces" step first.
+- Only the next hosted run can prove: macOS compiles past `FabGltfCook.cpp` (nothing after it has compiled there since 2026-10-09), lavapipe passes, and the job steps after each old failure pass.
+- Open: the Windows integration tier took 270 s of its 300 s budget on the hosted runner. Validation also reports `VUID-vkCmdDraw-None-09600` (texture layout at first use) and ImGui's swapchain transitions before acquire; both predate this work and are not fixed.
+- Logs: `output/ci-fix/`.
