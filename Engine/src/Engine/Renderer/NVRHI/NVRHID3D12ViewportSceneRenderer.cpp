@@ -524,13 +524,9 @@ namespace Engine
             {
                 return false;
             }
-            // With the sky off the background is a colour the user picked for the screen,
-            // not light, so exposure must not turn it black.
-            Math::Vec3 preExposedClear { clearColor.R, clearColor.G, clearColor.B };
-            if (((!snapshot || snapshot->Environment.SkyEnabled)
-                    && !TryPreExposeSceneLinear(
-                        { clearColor.R, clearColor.G, clearColor.B },
-                        preExposure, preExposedClear))
+            Math::Vec3 preExposedClear;
+            if (!TryPrepareSceneClearColor({ clearColor.R, clearColor.G, clearColor.B },
+                    !snapshot || snapshot->Environment.SkyEnabled, preExposure, preExposedClear)
                 || !std::isfinite(clearColor.A))
                 return false;
             RHI::ViewportClear clear;
