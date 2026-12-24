@@ -296,6 +296,11 @@ Assert-SceneAntialiasing $Executable "vulkan" (Join-Path $Root "output/captures/
     param($FilePath, $Arguments, $Label, $Timeout)
     Invoke-VulkanSmoke -FilePath $FilePath -Arguments $Arguments -Label $Label -TimeoutSeconds $Timeout
 }
+. (Join-Path $PSScriptRoot "TestSupport/SceneEnvironment.ps1")
+Assert-SceneEnvironment $Executable "vulkan" (Join-Path $Root "output/captures/editor-viewport.bmp") $ChildTimeoutSeconds {
+    param($FilePath, $Arguments, $Label, $Timeout)
+    Invoke-VulkanSmoke -FilePath $FilePath -Arguments $Arguments -Label $Label -TimeoutSeconds $Timeout
+}
 
 Write-Host "Vulkan render smoke passed: $Configuration ($Action)"
 } finally {

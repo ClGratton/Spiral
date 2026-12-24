@@ -399,6 +399,11 @@ Assert-SceneAntialiasing $Editor "d3d12" (Join-Path $Root "output/captures/edito
     param($FilePath, $Arguments, $Label, $Timeout)
     Invoke-BoundedProcess -FilePath $FilePath -Arguments $Arguments -Label $Label -TimeoutSeconds $Timeout
 }
+. (Join-Path $PSScriptRoot "TestSupport/SceneEnvironment.ps1")
+Assert-SceneEnvironment $Editor "d3d12" (Join-Path $Root "output/captures/editor-viewport.bmp") $ChildTimeoutSeconds {
+    param($FilePath, $Arguments, $Label, $Timeout)
+    Invoke-BoundedProcess -FilePath $FilePath -Arguments $Arguments -Label $Label -TimeoutSeconds $Timeout
+}
 
 Write-Host "Render smoke passed: $ResolvedCapturePath"
 Write-Host "Dimensions: $($General.Width)x$($General.Height), DifferentRatio=$('{0:P2}' -f $General.DifferentRatio)"

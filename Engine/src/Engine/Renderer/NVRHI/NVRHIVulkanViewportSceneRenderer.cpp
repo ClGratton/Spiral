@@ -623,11 +623,14 @@ namespace Engine
                 || !m_Device->QueryResourceState(m_ShadowDepth.get(), shadowDepthState)
                 || !m_Device->QueryResourceState(lightPayload->Staging.get(), lightStagingState)
                 || !m_Device->QueryResourceState(lightPayload->Gpu.get(), lightGpuState)) return false;
-            Math::Vec3 preExposedClear;
+            // With the sky off the background is a colour the user picked for the screen,
+            // not light, so exposure must not turn it black.
+            Math::Vec3 preExposedClear { clearColor.R, clearColor.G, clearColor.B };
             if (!lightPayload->Payload
                 || lightPayload->Payload->ColorSettings != colorSettings
-                || !TryPreExposeSceneLinear({ clearColor.R, clearColor.G, clearColor.B },
-                    lightPayload->Payload->PreExposure, preExposedClear)
+                || (snapshot.Environment.SkyEnabled
+                    && !TryPreExposeSceneLinear({ clearColor.R, clearColor.G, clearColor.B },
+                        lightPayload->Payload->PreExposure, preExposedClear))
                 || !std::isfinite(clearColor.A))
             {
                 Log::Error("Vulkan Scene viewport rejected a nonfinite clear or pre-exposure state");
