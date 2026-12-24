@@ -133,6 +133,10 @@ namespace Engine
     // every non-finite or out-of-domain numeric field without changing the asset.
     bool IsValidMaterialAssetValues(const MaterialAsset& material);
 
+    // Names the Blend materials in one sentence for the user; empty when there are none.
+    // shortcut: the renderer draws Blend as opaque; drop this when it can blend.
+    std::string DescribeBlendDrawnOpaque(const std::vector<MaterialAsset>& materials);
+
     class MaterialLibrary
     {
     public:

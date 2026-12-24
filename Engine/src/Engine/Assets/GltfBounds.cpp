@@ -128,4 +128,17 @@ namespace Engine
             data.nodes[index].parent = parents[index];
         return result;
     }
+
+    void ReadGltfAlpha(const cgltf_material& source, MaterialAsset& material)
+    {
+        if (source.alpha_mode == cgltf_alpha_mode_blend)
+            material.AlphaMode = MaterialAlphaMode::Blend;
+        if (source.alpha_mode != cgltf_alpha_mode_mask)
+            return;
+        material.AlphaMode = MaterialAlphaMode::Mask;
+        const float factor = source.pbr_metallic_roughness.base_color_factor[3];
+        // shortcut: a cutoff nothing can reach becomes 1, which still draws fully opaque texels.
+        material.AlphaCutoff = source.alpha_cutoff <= 0.0f ? 0.0f
+            : factor > source.alpha_cutoff ? source.alpha_cutoff / factor : 1.0f;
+    }
 }

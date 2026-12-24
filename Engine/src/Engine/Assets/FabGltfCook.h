@@ -27,7 +27,7 @@ namespace Engine
         u64 MaximumPrimitiveInstances = 65536;
         u64 MaximumVertices = 16ull * 1024ull * 1024ull;
         u64 MaximumIndices = 48ull * 1024ull * 1024ull;
-        u64 MaximumTotalDecodedImageBytes = 1ull << 30;
+        u64 MaximumTotalDecodedImageBytes = 4ull << 30;
     };
 
     // Test-facing checkpoints. Prepare and Stage poll `IsCancelled` at every
@@ -76,12 +76,14 @@ namespace Engine
         // ArtifactSha256 and the relation is whatever the declaration carried;
         // Stage fills the hashes and BuildFabGltfCandidate assigns the relation.
         FabImportReceipt ReceiptDraft;
-        // Deterministic order: mesh, material, then Textures[i] at Assets[2 + i]
-        // (base color, ORM, normal, emissive, when present).
+        // Deterministic order: mesh, Materials[i] at Assets[1 + i], then Textures[i] at
+        // Assets[1 + Materials.size() + i] (per material: base color, ORM, normal, emissive,
+        // when present and not already cooked for an earlier material).
         std::vector<FabGltfPreparedAsset> Assets;
         MeshArtifact Mesh;
         std::vector<TextureArtifact> Textures;
-        MaterialAsset Material;
+        // Materials[i] is mesh material slot i, in the order the scene first uses them.
+        std::vector<MaterialAsset> Materials;
         u32 VertexCount = 0;
         u32 TriangleCount = 0;
         u32 PrimitiveInstanceCount = 0;
@@ -135,7 +137,7 @@ namespace Engine
         // cooked artifact base is finalCookedBase. Unchanged on ExactReuse.
         AssetRegistry Registry;
         FabReceiptCollection Receipts;
-        MaterialAsset Material;
+        std::vector<MaterialAsset> Materials;
         FabImportReceipt Receipt;
         // False on ExactReuse: the staged directory is redundant and is to be discarded.
         bool NeedsPublish = true;
