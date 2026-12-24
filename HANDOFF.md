@@ -1053,3 +1053,13 @@ Debug build passes (vs2022). Automated runs (smoke/capture/benchmark args, scrip
 - Open: `Scripts/TestEditorFabImport.sh` cannot run on Windows, because the Editor control mailbox checks POSIX mode bits and refuses to start (`private_directory_revalidation_failed`).
 - Open: folder imports refuse every alternate data stream, so a folder extracted by Explorer from a download (`Zone.Identifier` on its files) should be refused; not tried with a real download. ZIP and GLB files are not affected.
 - Limits: the commit lock excludes writers on one machine, not two machines sharing a network folder; a project path too long for the cook (roughly over 90 characters) is refused with a message.
+
+### Editor import path on Windows (2026-12-24, Claude, local commits, not pushed)
+
+- This closes the three open points above: the notice file check, the control mailbox, and Explorer-extracted folders. Linux was NOT compiled or run; its branches are unchanged apart from the new `NativeFile::IsOwnerOnly` and the `*Path` helpers, which only Windows code calls, and `u8string` in `FabIntake.cpp`. The shared smoke script now uses a textured cube fixture, not rerun on Linux.
+- Owner-only on Windows means a protected access list set at creation (`Engine::CreateFilePath`, `CreateOwnerOnlyDirectoryPath`) and checked with `NativeFile::IsOwnerOnly`: this user and SYSTEM only, Administrators refused. The mailbox, the notice and sign-in host files, and `Scripts/EditorMaterialControl.py` use it.
+- Folder intake accepts a `Zone.Identifier` stream on source files and no other alternate stream; only the default stream is copied.
+- Also fixed: the browser panel had no profile directory without `HOME` (now `%LOCALAPPDATA%/Spiral/FabBrowser`), names outside the ANSI code page could throw in intake, and a path pasted with Explorer's quotes was refused.
+- Evidence: EngineTests 323/324, 1 skipped (`output/windows-fab/slice2-suite1.log`); `Scripts/TestEditorFabImport.ps1` passes in the unmodified Editor (`output/fab-import/smoke.log`, `reopen-d3d12.log`, `imported-model-d3d12.png`); headed D3D12 import of a ZIP and a zone-marked folder through the typed control (`live-import-editor.png`, `live-placed-reopened.png`).
+- Not proven: a real Fab download, a folder extracted by Explorer itself (the stream was written by the tests), and mouse or drag-and-drop input in the panel.
+- Placing a mesh puts it at the origin, inside the default cube of a new project, so a small model is hidden until it is moved.
