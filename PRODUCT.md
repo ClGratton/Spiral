@@ -14,16 +14,16 @@ Spiral is a modern C++ game engine and editor focused on sharp motion, measured 
 
 ## Ambition
 
-From the user (2026-12-24): Spiral is not meant to be like other engines; if it were, there would be no reason to build it. It is meant to be the best one:
+Approved by the user (2026-12-24).
 
-- **Best looking and most true to life:** light, materials, and motion are judged against reality and ground truth.
-- **Best performing:** fast and sharp in motion, with costs measured.
-- **Most intuitive:** the obvious action works the first time, without knowing the engine's internals.
-- **User-driven, and AI-driven when wanted:** everything a user can do by hand, an AI can do for them on request, and the user keeps control.
-- **Integrated:** the parts work as one tool, not as a collection of panels and importers.
-- **Artistic:** it serves the artist's intent, and its defaults already look good.
+**The goal: 120 frames per second at full native resolution, with every feature on, looking better than the latest Unreal Engine.** The reference machine is the user's: RTX 3080 Ti at 2560x1440, so 8.3 ms for the whole frame, no upscaling, no generated frames, no stutter.
 
-What other engines do is a source of methods and a minimum to beat. It is never a reason to accept a flaw. A visible flaw, a rough edge, or a wrong first frame means the feature is not finished.
+1. **Best, not equal.** Reality is the judge for looks. Other engines are a source of methods and the minimum to beat, never a reason to accept a flaw.
+2. **Looks and speed count equally.** Every visual feature has a measured cost and a share of the frame. Beautiful but too slow is not finished.
+3. **Sharp in motion.** No smearing, ghosting, or shimmer.
+4. **Intuitive and integrated.** The obvious action works the first time, and everything feels like one tool.
+5. **The user is in control.** AI can do anything the user can, when asked, visibly and undoably.
+6. **Artistic.** It looks good by default and is free to be pushed further.
 
 ## Brand Personality
 
