@@ -128,6 +128,7 @@ $RequiredMarkers = @(
     "TextureRuntimePublicationSmokeV1 backend=D3D12, catalog=pass, upload=pass, table=pass, replacement=exact-token-pass, removal=exact-token-pass, failure=error-resource, idleRelease=pass, result=pass"
     "SceneMaterialTextureShaderReadbackV1 backend=D3D12 roles=exact-pass colorSpace=sRGB-linear-pass samplers=declared-pass mip1=pass missing=semantic-defaults-pass invalid=error-resource-pass retention=exact-token-pass result=pass"
     "SceneNormalMapReadbackV1 backend=D3D12 cases=13 oracle=positions-and-uvs result=pass",
+    "SceneReliefReadbackV1 backend=D3D12 cases=6 reference=modelled-dome result=pass",
     "SceneMaterialSlotReadbackV1 backend=D3D12 mesh=one materials=opaque,cut-out,two-sided-mapped result=pass"
     "SceneRasterPreparationV1 mode=parallel task=Frame.PrepareSceneRaster worker="
     "SceneShadowMapV1 backend=D3D12"

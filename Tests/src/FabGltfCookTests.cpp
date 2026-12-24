@@ -3033,6 +3033,86 @@ namespace SpiralTests
         return passed;
     }
 
+    // Oracle: the same slope modelled. The file holds a flat quad whose normal map leans by `slope`,
+    // and a quad whose vertex normals are that slope. Whatever an importer does to the space, both
+    // must still face the same way; the modelled one uses no tangent, UV or texture.
+    bool TestGltfImportersKeepNormalMapsAlignedWithModelledSlopes()
+    {
+#if !defined(GE_PLATFORM_LINUX) && !defined(GE_PLATFORM_WINDOWS)
+        SpiralTests::ReportSkipped("local package snapshots are implemented only on Windows and Linux");
+        return true;
+#endif
+        ScopedFixtureRoot fixture;
+        if (!Check(fixture.IsReady(), "fixture root is available"))
+            return false;
+        bool passed = true;
+        constexpr float slope[3] { 0.36f, 0.48f, 0.8f };
+        std::vector<float> slopes;
+        for (size_t vertex = 0; vertex < 4; ++vertex)
+            slopes.insert(slopes.end(), std::begin(slope), std::end(slope));
+        // The texel is what glTF 2.0 asks for: red along +U, green against V, blue off the surface.
+        struct Layout { const char* Name; std::vector<float> Uv; std::array<float, 3> Texel; std::array<float, 4> Tangent; };
+        const Layout layouts[] {
+            { "upright", { 0, 1, 1, 1, 1, 0, 0, 0 }, { 0.36f, 0.48f, 0.8f }, { 1, 0, 0, 1 } },
+            { "mirrored V", { 0, 0, 1, 0, 1, 1, 0, 1 }, { 0.36f, -0.48f, 0.8f }, { 1, 0, 0, -1 } },
+            { "mirrored U", { 1, 1, 0, 1, 0, 0, 1, 0 }, { -0.36f, 0.48f, 0.8f }, { -1, 0, 0, -1 } },
+            { "quarter turn", { 0, 0, 0, 1, 1, 1, 1, 0 }, { 0.48f, -0.36f, 0.8f }, { 0, 1, 0, 1 } }
+        };
+        const auto aligned = [&](const MeshArtifact& mesh, const Layout& layout)
+        {
+            if (mesh.Vertices.size() != 8)
+                return false;
+            const float* modelled = mesh.Vertices[4].Normal;
+            for (size_t index = 0; index < 4; ++index)
+            {
+                const float* n = mesh.Vertices[index].Normal;
+                const float* t = mesh.Vertices[index].Tangent;
+                for (size_t axis = 0; axis < 3; ++axis)
+                {
+                    const size_t next = (axis + 1) % 3, last = (axis + 2) % 3;
+                    const float bitangent = (n[next] * t[last] - n[last] * t[next]) * t[3];
+                    if (!Near(layout.Texel[0] * t[axis] + layout.Texel[1] * bitangent + layout.Texel[2] * n[axis], modelled[axis], 1.0e-5))
+                        return false;
+                }
+            }
+            return true;
+        };
+        for (const Layout& layout : layouts)
+            for (const bool authored : { false, true })
+                for (const char* node : { "", ",\"scale\":[-1,1,1]", ",\"rotation\":[0.5,0.5,0.5,0.5]", ",\"scale\":[2,2,-2]" })
+                {
+                    Package package;
+                    Gltf& doc = package.Doc;
+                    std::string mapped = AddPrimitive(doc, kQuadPositions, &kQuadNormals, &layout.Uv, kQuadIndices);
+                    if (authored)
+                    {
+                        std::vector<float> tangents;
+                        for (size_t vertex = 0; vertex < 4; ++vertex)
+                            tangents.insert(tangents.end(), layout.Tangent.begin(), layout.Tangent.end());
+                        mapped = WithAttribute(mapped, "TANGENT", doc.AddFloats(tangents, "VEC4", 4));
+                    }
+                    doc.Meshes.push_back("{\"primitives\":[" + mapped + ","
+                        + AddPrimitive(doc, kQuadPositions, &slopes, nullptr, kQuadIndices) + "]}");
+                    doc.Nodes.push_back(std::string("{\"mesh\":0") + node + "}");
+                    const std::string label = std::string(layout.Name) + (authored ? " authored" : " generated") + node;
+                    Prepared prepared;
+                    PrepareFixture(fixture, package, prepared);
+                    passed &= Expect(prepared, label);
+                    passed &= Check(aligned(prepared.Package.Mesh, layout), "Fab import keeps the slope: " + label);
+
+                    const std::filesystem::path path = fixture.Path("slope.glb");
+                    AssetRegistry registry;
+                    MeshArtifact mesh;
+                    std::string error;
+                    const GltfImportResult imported = WriteBytes(path, doc.RootBytes()) ? GltfImporter::Import(path, registry) : GltfImportResult {};
+                    passed &= CheckWith(imported.Succeeded && ResolveMeshArtifact(registry, imported.MeshAsset, mesh, error)
+                        && aligned(mesh, layout), "glTF import keeps the slope: " + label, imported.Error + error);
+                    std::error_code ignored;
+                    std::filesystem::remove(GetCookedMeshArtifactPath(imported.MeshAsset), ignored);
+                }
+        return passed;
+    }
+
     bool TestFabGltfCookStagesDeterministicGenerationsAndStableIdentities()
     {
 #if !defined(GE_PLATFORM_LINUX) && !defined(GE_PLATFORM_WINDOWS)

@@ -14038,6 +14038,7 @@ int main(int argc, char** argv)
         FAST_TEST("Scenes store part materials only when used", SpiralTests::TestScenesStorePartMaterialsOnlyWhenUsed),
         FAST_TEST("Every mesh part is drawn once with its own material", SpiralTests::TestEveryMeshPartIsDrawnOnceWithItsOwnMaterial),
         INTEGRATION_TEST("Both glTF importers bring tangents, normal maps and two-sidedness through", SpiralTests::TestGltfImportersBringSurfaceDetailThrough),
+        INTEGRATION_TEST("Both glTF importers keep a normal map aligned with the same slope modelled", SpiralTests::TestGltfImportersKeepNormalMapsAlignedWithModelledSlopes),
         FAST_TEST("Generated mesh tangents match analytic frames and split mirrored seams", SpiralTests::TestGeneratedTangentsMatchAnalyticFrames),
         INTEGRATION_TEST("Old mesh artifacts gain tangents in memory and stay untouched on disk", SpiralTests::TestOldMeshArtifactsGainTangentsWithoutBeingRewritten),
         INTEGRATION_TEST("Invalid mesh tangents are rejected, not repaired", SpiralTests::TestInvalidMeshTangentsAreRejected),
