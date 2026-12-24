@@ -6,6 +6,7 @@
 #include "Engine/Scene/SceneRenderSnapshot.h"
 
 #include <filesystem>
+#include <iosfwd>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -120,6 +121,8 @@ namespace Engine
         static bool LoadFromFile(const std::filesystem::path& path, Scene& outScene);
 
     private:
+        // The one reader of the scene format. `path` only names the scene in messages.
+        static bool Read(std::istream& input, const std::filesystem::path& path, Scene& outScene);
         SceneEntity* FindEntityStorage(Entity entity);
         const SceneEntity* FindEntityStorage(Entity entity) const;
         void SyncMainCameraCacheFromEntity();

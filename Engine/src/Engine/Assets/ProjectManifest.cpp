@@ -2,6 +2,7 @@
 
 #include "Engine/Assets/AssetRegistry.h"
 #include "Engine/Core/AtomicFile.h"
+#include "Engine/Core/FloatText.h"
 
 #include <charconv>
 #include <fstream>
@@ -186,7 +187,7 @@ namespace Engine
         }
 
         std::istringstream input { std::string(bytes) };
-        input.imbue(std::locale::classic());
+        input.imbue(TextLocale());
 
         std::string magic;
         std::string versionText;

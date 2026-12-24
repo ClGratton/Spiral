@@ -2,6 +2,7 @@
 
 #include "Engine/Assets/MeshArtifact.h"
 #include "Engine/Core/AtomicFile.h"
+#include "Engine/Core/FloatText.h"
 #include "Engine/Core/Log.h"
 #include "Engine/Core/PathText.h"
 
@@ -622,6 +623,7 @@ namespace Engine
         }
 
         std::ostringstream output;
+        output.imbue(TextLocale());
         output << std::setprecision(std::numeric_limits<double>::max_digits10);
         const bool severalMaterials = std::any_of(m_Entities.begin(), m_Entities.end(), [](const SceneEntity& entity)
         {
@@ -719,8 +721,18 @@ namespace Engine
             }
         }
 
+        // The loader has the last word, so nothing it would refuse replaces the last good file.
+        const std::string text = output.str();
+        std::istringstream written(text);
+        Scene reloaded;
+        if (!output || !Read(written, path, reloaded))
+        {
+            Log::Error("Could not save scene because it would not load back: ", PathToUtf8(path));
+            return false;
+        }
+
         std::string writeError;
-        if (!output || !WriteFileAtomically(path, output.str(), writeError))
+        if (!WriteFileAtomically(path, text, writeError))
         {
             Log::Error("Could not atomically save scene file: ", PathToUtf8(path), " (", writeError, ")");
             return false;
@@ -730,13 +742,19 @@ namespace Engine
 
     bool Scene::LoadFromFile(const std::filesystem::path& path, Scene& outScene)
     {
-        std::ifstream input = OpenAtomicallyReplacedFile(path);
+        // Binary: the text mode of Windows ends the file at a 0x1A byte inside a name.
+        std::ifstream input = OpenAtomicallyReplacedFile(path, std::ios::in | std::ios::binary);
         if (!input)
         {
             Log::Error("Could not open scene file for reading: ", PathToUtf8(path));
             return false;
         }
+        return Read(input, path, outScene);
+    }
 
+    bool Scene::Read(std::istream& input, const std::filesystem::path& path, Scene& outScene)
+    {
+        input.imbue(TextLocale());
         std::string magic;
         int version = 0;
         if (!(input >> magic >> version) || magic != "SpiralScene" || version < 1 || version > kSceneFormatVersion)
@@ -801,6 +819,8 @@ namespace Engine
             ++lineNumber;
             if (line.size() > kMaximumSceneLineBytes)
                 return fail("line exceeds the maximum scene line length");
+            if (line.ends_with('\r'))
+                line.pop_back();
             if (line.empty())
                 continue;
 
@@ -816,6 +836,7 @@ namespace Engine
             }
 
             std::istringstream stream(line);
+            stream.imbue(TextLocale());
             std::string key;
             stream >> key;
             if (key.empty())

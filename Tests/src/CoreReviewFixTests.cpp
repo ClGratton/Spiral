@@ -4,6 +4,7 @@
 
 #include "Engine/Core/Application.h"
 #include "Engine/Core/AtomicFile.h"
+#include "Engine/Core/FloatText.h"
 #include "Engine/Core/Layer.h"
 #include "Engine/Core/LayerStack.h"
 #include "Engine/Diagnostics/Profiler.h"
@@ -13,12 +14,20 @@
 
 #include <algorithm>
 #include <atomic>
+#include <bit>
+#include <charconv>
 #include <chrono>
+#include <cmath>
+#include <cstdint>
 #include <filesystem>
 #include <fstream>
+#include <iomanip>
 #include <iostream>
+#include <limits>
 #include <memory>
 #include <optional>
+#include <random>
+#include <sstream>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -590,5 +599,64 @@ namespace SpiralTests
         GE_PROFILE_SCOPE(std::string("Job:") + "second");
         GE_PROFILE_FUNCTION();
         return true;
+    }
+
+    // Behavior: ParseFloatingPoint and a stream with TextLocale read every finite value back bit for
+    // bit, subnormals included, whatever the process locale, and refuse all that is not a number.
+    // Oracle: the value the text was written from, and std::from_chars where the library has it.
+    bool TestDecimalTextReadsTheSameOnEverySystem()
+    {
+        const ForeignStreamLocale foreign;
+        const auto holds = [](auto value)
+        {
+            using Float = decltype(value);
+            std::ostringstream text;
+            text.imbue(std::locale::classic());
+            text << std::setprecision(std::numeric_limits<Float>::max_digits10) << value;
+            std::istringstream stream(text.str());
+            stream.imbue(TextLocale());
+            Float parsed {};
+            Float streamed {};
+            return Check(ParseFloatingPoint(text.str(), parsed) && parsed == value
+                && stream >> streamed && streamed == value && stream.eof(), text.str() + " reads back exactly");
+        };
+
+        std::mt19937_64 random(20261224);
+        bool ok = true;
+        for (int index = 0; ok && index < 20000; ++index)
+        {
+            const std::uint64_t bits = random();
+            const float narrow = std::bit_cast<float>(static_cast<std::uint32_t>(bits));
+            const double wide = std::bit_cast<double>(bits);
+            ok = (!std::isfinite(narrow) || holds(narrow)) && (!std::isfinite(wide) || holds(wide))
+                && holds(std::bit_cast<float>(static_cast<std::uint32_t>(bits) & 0x807fffffu))
+                && holds(std::bit_cast<double>(bits & 0x800fffffffffffffull));
+#if defined(__cpp_lib_to_chars)
+            const std::string text = std::to_string(random()) + "e" + std::to_string(static_cast<int>(random() % 700) - 360);
+            const auto agrees = [&](auto expected)
+            {
+                decltype(expected) parsed {};
+                return std::from_chars(text.data(), text.data() + text.size(), expected).ec != std::errc {}
+                    || Check(ParseFloatingPoint(text, parsed) && parsed == expected, text + " rounds like from_chars");
+            };
+            ok = ok && agrees(0.0f) && agrees(0.0);
+#endif
+        }
+
+        for (const char* text : { "", "+1", " 1", "1 ", "1,5", "0x10", "inf", "nan", "1e400", "-1e400", "--1", "1.5f", "e5", "." })
+        {
+            double value = 7.0;
+            ok &= Check(!ParseFloatingPoint(text, value) && value == 7.0, std::string("refused: '") + text + "'");
+        }
+        std::istringstream stream("+5 1e-39;1e-400 inf");
+        stream.imbue(TextLocale());
+        float first = 0.0f;
+        float second = 0.0f;
+        char separator = 0;
+        double third = 1.0;
+        ok &= Check(stream >> first >> second >> separator >> third && first == 5.0f && second == 1e-39f
+            && separator == ';' && third == 0.0, "a stream reads a plus, a subnormal, and a value too small to hold as zero");
+        ok &= Check(!(stream >> third), "a stream refuses infinity");
+        return ok;
     }
 }

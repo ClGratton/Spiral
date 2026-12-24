@@ -1,6 +1,8 @@
 #include "SceneReviewFixTests.h"
+#include "TestSupport.h"
 #include "ThreadCpuTime.h"
 
+#include "Engine/Core/Sha256.h"
 #include "Engine/Scene/Camera.h"
 #include "Engine/Scene/Scene.h"
 
@@ -443,6 +445,68 @@ namespace SpiralTests
         return ok;
     }
 
+    // Behavior: a scene file does not depend on the system or the process locale, holds
+    // the smallest and largest values exactly, reads with either line ending, and a scene
+    // the loader would refuse for any reason is not written.
+    // Oracle: the same bytes with and without a foreign locale, and field equality.
+    bool TestSceneFilesHoldEveryValueExactlyOnEverySystem()
+    {
+        constexpr float tiny = 1.0e-39f; // subnormal
+        constexpr float tiniest = std::numeric_limits<float>::denorm_min();
+        TempDirectory directory;
+        const std::filesystem::path path = directory.File("exact.scene");
+
+        Scene scene("ends\x1a" "here");
+        const Entity lamp = scene.CreateEntity("lamp\x1a" "end");
+        bool ok = Check(scene.SetEntityTransform(lamp,
+            { { -3, 0, 7 }, { std::numeric_limits<double>::denorm_min(), -1.0e-310, 1.0 / 3.0 } },
+            { tiny, -tiniest, std::numeric_limits<float>::max() },
+            { std::numeric_limits<float>::min(), 0.1f, 1.0f / 3.0f }), "the lamp takes its transform");
+        LightComponent light;
+        light.Color = { tiny, tiniest, 0.7f };
+        SceneEnvironmentComponent environment;
+        environment.GroundColor = { tiny, 0.1f, tiniest };
+        ok &= Check(scene.AddLightComponent(lamp, light)
+            && scene.AddEnvironmentComponent(lamp, environment), "the lamp takes its values");
+        scene.TryGetCameraComponent(scene.GetMainCameraEntity())->BackgroundColor = { tiny, -tiny, tiniest };
+
+        ok &= Check(scene.SaveToFile(path), "the scene saves");
+        const std::string text = ReadText(path);
+        const auto loadsExactly = [&](std::string_view label)
+        {
+            Scene loaded;
+            bool same = Check(Scene::LoadFromFile(path, loaded), std::string(label) + " loads")
+                && Check(loaded.GetName() == scene.GetName() && loaded.GetEntities().size() == 2
+                    && SameEntity(scene.GetEntities()[0], loaded.GetEntities()[0])
+                    && SameEntity(scene.GetEntities()[1], loaded.GetEntities()[1]), std::string(label) + " holds the same values");
+            const SceneEntity* reloaded = same ? loaded.TryGetEntity(lamp) : nullptr;
+            same = same && Check(reloaded && reloaded->Environment && reloaded->Environment->GroundColor.X == tiny
+                    && reloaded->Environment->GroundColor.Z == tiniest,
+                std::string(label) + " holds the same environment");
+            if (!same)
+                std::cerr << ReadText(path);
+            return same;
+        };
+        ok &= loadsExactly("the scene");
+
+        std::string windowsText;
+        for (const char character : text)
+            windowsText += character == '\n' ? std::string("\r\n") : std::string(1, character);
+        WriteText(path, windowsText);
+        ok &= loadsExactly("the scene with Windows line endings");
+        {
+            const ForeignStreamLocale foreign;
+            ok &= Check(scene.SaveToFile(path) && ReadText(path) == text, "a foreign locale writes the same bytes");
+            ok &= loadsExactly("the scene under a foreign locale");
+        }
+
+        WriteText(path, text);
+        scene.TryGetEntity(lamp)->Name.assign(1024 * 1024, 'x');
+        ok &= Check(!scene.SaveToFile(path) && ReadText(path) == text,
+            "a name longer than the loader takes is refused and the last good file stays");
+        return ok;
+    }
+
     // Behavior: the next-id counter saturates at the largest id and CreateEntity /
     // CloneEntity then fail without consuming an id, so ids are never reused and
     // an invalid entity is never returned silently from a wrapped counter.
@@ -559,13 +623,17 @@ namespace SpiralTests
     // main camera designation and invariants.
     // Oracle: save-implies-load round trip with a field-wise equality that does
     // not use the Scene validators, plus an independent invariant predicate.
-    // Replay: each case is the seed printed on failure (std::mt19937).
+    // Replay: each case is the seed printed on failure (std::mt19937, whose sequence
+    // the standard fixes), with the file it wrote. The foreign locale makes a reader or
+    // writer that depends on the system fail here at the seed where it fails there.
     bool TestSceneGeneratedPopulationsSaveOnlyWhatLoadsBack()
     {
+        const ForeignStreamLocale foreign;
         TempDirectory directory;
         const std::filesystem::path path = directory.File("generated.scene");
         size_t saved = 0;
         size_t refused = 0;
+        Sha256Builder bytes;
 
         for (std::uint32_t seed = 1; seed <= 300; ++seed)
         {
@@ -687,9 +755,13 @@ namespace SpiralTests
             }
 
             ++saved;
+            bytes.Update(ReadText(path));
             Scene loaded;
             if (!Check(Scene::LoadFromFile(path, loaded), "everything SaveToFile writes must load back" + context))
+            {
+                std::cerr << ReadText(path);
                 return false;
+            }
             if (!Check(loaded.GetName() == scene.GetName() && loaded.GetEntities().size() == scene.GetEntities().size(),
                     "the reloaded scene has the same name and entity count" + context)
                 || !Check(loaded.GetMainCameraEntity() == scene.GetMainCameraEntity(),
@@ -701,11 +773,21 @@ namespace SpiralTests
                         "entity " + std::to_string(index) + " round-trips exactly" + context)
                     || !Check(EntitySatisfiesInvariants(loaded.GetEntities()[index]),
                         "a loaded entity satisfies the scene invariants" + context))
+                {
+                    std::cerr << ReadText(path) << "--- reloaded and saved again ---\n";
+                    if (loaded.SaveToFile(path))
+                        std::cerr << ReadText(path);
                     return false;
+                }
             }
         }
 
         std::cout << "SceneGeneratedRoundTripV1 seeds=300 saved=" << saved << " refused=" << refused << '\n';
-        return Check(saved > 20 && refused > 20, "the generator reaches both accepted and refused saves");
+        const std::string digest = bytes.FinalizeHex();
+        return Check(saved > 20 && refused > 20, "the generator reaches both accepted and refused saves")
+            // One digest for every system: a seed names one scene and a scene is one sequence of bytes.
+            // It changes only when the generator or the format does.
+            && Check(digest == "7687750260b81a8bc8b3f0983b484a783044556c2f899e1bf6f494190f2119d5",
+                "every system generates and writes the same scenes: " + digest);
     }
 }
