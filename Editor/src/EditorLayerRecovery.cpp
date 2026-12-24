@@ -86,6 +86,10 @@ void EditorLayer::InitializeRecovery(const Engine::ApplicationCommandLineArgs& a
         return;
     }
     m_Recovery.SetRoot(root);
+    m_PartialCopySweep = std::jthread([root = m_Recovery.Root()](const std::stop_token& stop)
+    {
+        EditorRecovery::RemoveAbandonedCopies(root, stop);
+    });
 }
 
 bool EditorLayer::IsEditInProgress() const

@@ -664,6 +664,8 @@ void EditorLayer::OnUpdate(Engine::Timestep timestep)
         m_DiscardOnExit = true;
         Engine::Application::Get().Close();
     }
+    if (m_RecoveryTest.starts_with("saveas-") && m_FrameCounter >= 5)
+        RunSaveAsProcessTest();
     AdvanceFocusAnimation(timestep);
     UpdateViewportNavigation(timestep);
 
@@ -3067,6 +3069,7 @@ void EditorLayer::OnBackgroundUpdate()
     // is open, but pages and downloads keep running and completed downloads
     // still enter the import controller.
     PumpBackgroundServices();
+    PollSaveAs();
 }
 
 void EditorLayer::OnUiRender()

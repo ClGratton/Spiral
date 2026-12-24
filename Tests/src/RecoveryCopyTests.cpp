@@ -1,6 +1,7 @@
 #include "RecoveryCopyTests.h"
 
 #include "RecoveryCopy.h"
+#include "TestSupport.h"
 
 #include "Engine/Core/AtomicFile.h"
 #include "Engine/Core/PathText.h"
@@ -194,6 +195,51 @@ namespace SpiralTests
         return test.Ok;
     }
 
+    // Numbers too small for a normal float, under the stream locale of another system: a copy that
+    // took one for damage would lose the work, and a scene that cannot be read back must not
+    // replace the copy before it.
+    bool TestRecoveryCopyReadsNumbersTheSameOnEverySystem()
+    {
+        const ForeignStreamLocale foreign;
+        Fixture test { "numbers" };
+        Store store;
+        store.SetRoot(test.Root / "Copies");
+        Content content = MakeContent(test.Project);
+        auto state = std::make_shared<EditorHistoryState>(*content.State);
+        const Engine::Entity rock = state->Scene.GetEntities()[1].EntityHandle;
+        Engine::LightComponent light;
+        light.Color = { 1e-39f, 0.5f, 1.0f };
+        light.PhotometricValue = 1e-310;
+        test.Expect(state->Scene.AddLightComponent(rock, light) != nullptr, "the light is not valid");
+        const Engine::AssetHandle rust = state->AssetRegistry.GetAssets().front().Handle;
+        state->MaterialLibrary.Get(rust)->Metallic = 1e-39f;
+        content.State = state;
+        content.Manifest.ColorPipelineSettings.ExposureCompensation = 1e-310;
+        test.Expect(WriteAndWait(store, content).Error.empty(), "the copy was not written");
+        const std::string good = ReadAll(test.Files().front());
+
+        auto unreadable = std::make_shared<EditorHistoryState>(*state);
+        unreadable->Scene.TryGetEntity(rock)->Name.assign(2u << 20, 'x');
+        Content refused = content;
+        refused.State = unreadable;
+        test.Expect(!WriteAndWait(store, refused).Error.empty() && ReadAll(test.Files().front()) == good,
+            "a scene that does not load back replaced the good copy");
+
+        EndAbruptly(test.Files().front());
+        const FindResult found = store.Find(test.Project);
+        test.Expect(found.Copies.size() == 1 && found.Notes.empty(),
+            "the copy was not offered: " + (found.Notes.empty() ? "" : found.Notes.front()));
+        if (found.Copies.size() == 1)
+        {
+            const Copy& copy = found.Copies.front();
+            const std::optional<Engine::LightComponent>& read = copy.Scene.TryGetEntity(rock)->Light;
+            test.Expect(read && read->Color.X == 1e-39f && read->PhotometricValue == 1e-310, "the light differs");
+            test.Expect(copy.Materials.size() == 1 && copy.Materials[0].second.Metallic == 1e-39f, "the material differs");
+            test.Expect(copy.Manifest.ColorPipelineSettings == content.Manifest.ColorPipelineSettings, "the exposure differs");
+        }
+        return test.Ok;
+    }
+
     // A copy written before ambient occlusion and see-through materials existed, and a copy and a
     // project whose paths are longer than Windows allows by default.
     bool TestRecoveryCopyOpensEarlierFormatsAndLongPaths()
@@ -338,6 +384,35 @@ namespace SpiralTests
             "the next write did not succeed");
 #endif
         test.Expect(ReadAll(good) == goodBytes, "another Editor's copy changed");
+        return test.Ok;
+    }
+
+    bool TestAbandonedSaveAsCopiesAreTheOnlyFoldersRemoved()
+    {
+        Fixture test { "partial" };
+        const fs::path notes = test.Root / "Copies";
+        const fs::path abandoned = test.Root / ".Game.saving-1";
+        const fs::path claimed = test.Root / ".Game.saving-2"; // another Editor is still copying
+        const fs::path unnoted = test.Root / ".Game.saving-3"; // the engine did not write it down
+        const fs::path misnamed = test.Root / "Keep";          // written down, but not such a name
+        const fs::path outside = test.Root / "Outside";
+        for (const fs::path& folder : { abandoned, claimed, unnoted, misnamed, outside })
+            WriteAll(folder / "deep" / "file.bin", "bytes");
+#if defined(_WIN32)
+        const std::string link = "mklink /J \"" + (abandoned / "deep" / "link").string() + "\" \"" + outside.string() + "\" >nul";
+        test.Expect(std::system(link.c_str()) == 0, "the junction was not made");
+#else
+        fs::create_directory_symlink(outside, abandoned / "deep" / "link");
+#endif
+        NotePartialCopy(notes, abandoned); // dropped with the folder still there: its Editor ended
+        NotePartialCopy(notes, misnamed);
+        const std::shared_ptr<void> running = NotePartialCopy(notes, claimed);
+        test.Expect(running != nullptr, "the folder was not written down");
+        test.Expect(!NotePartialCopy(outside / "deep" / "file.bin", abandoned), "an unwritable note was claimed");
+        RemoveAbandonedCopies(notes, {});
+        test.Expect(!fs::exists(abandoned), "the abandoned copy is still there");
+        for (const fs::path& folder : { claimed, unnoted, misnamed, outside })
+            test.Expect(ReadAll(folder / "deep" / "file.bin") == "bytes", "removed " + folder.string());
         return test.Ok;
     }
 

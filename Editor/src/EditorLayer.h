@@ -23,6 +23,7 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <thread>
 #include <vector>
 
 struct ImVec2;
@@ -260,6 +261,8 @@ private:
     bool SaveProjectAs(const std::string& name, const std::filesystem::path& location, std::string& error);
     void OpenSaveAsDialog(ProjectAction after);
     void DrawSaveAsDialog();
+    void PollSaveAs();
+    void WaitForSaveAsThread();
     // SaveProjectAs in two halves, so that the dialog's frames go on while files are copied.
     struct SaveAsJob;
     struct SaveAsListing;
@@ -275,6 +278,9 @@ private:
     std::shared_ptr<SaveAsListing> m_SaveAsListing;
     bool m_CloseAfterSaveAs = false;
     bool m_HoldSaveAs = false; // tests: the copy waits half way
+    std::filesystem::path m_SaveAsRelease; // tests: until this file exists
+    bool m_CloseSaveAsDialog = false;
+    std::jthread m_PartialCopySweep; // removes what ended Editors left of a Save As
     std::filesystem::path ResolveAssetSource(std::string_view path) const;
     // Save, or Save As when the project's own file cannot be read.
     void SaveProjectFromMenu();
@@ -304,6 +310,7 @@ private:
     void RunRecoverySmoke();
     void RunRecoveryTestFrame();
     void RunSaveAsTest(const std::filesystem::path& location);
+    void RunSaveAsProcessTest();
     // False in a run nobody watches: no question, no recovery copy.
     bool m_AttendedRun = false;
     Engine::u32 m_RecoveryIntervalSeconds = 5;
