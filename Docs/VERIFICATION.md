@@ -48,6 +48,10 @@ Built from the canonical worktree with `bash Scripts/Build.sh Debug gmake`; the 
 
 After `bash Scripts/Build.sh Debug gmake`: the eight `Fab ZIP staging ...` / `Fab import controller ...` Integration tests and the five `UI texture service ...` Fast tests in `--tier integration` (167/167 on 2026-10-09); `bash Scripts/TestVulkan.sh Debug gmake --skip-build` with no headed Editor open, whose required markers now include `UiTextureHandoffV1 ... pixelsCompared=24576, mismatches=0 ... balanced=yes, result=pass`; and `bash Scripts/TestBrowserSurface.sh Debug gmake --skip-build` (needs `Vendor/CEF` from `Scripts/FetchCEF.sh`; about 30 s; software rendering, no GPU; requires `BROWSER_SURFACE_TEST PASSED checks=30` and no remaining browser processes). `Scripts/BenchmarkScene.sh --selftest` checks only the report math with synthetic data and launches nothing. Logs are under ignored `output/verification/fab-controller-uitexture-cef-20261009/`. These do not drive the Editor, use the real fab.com session in the Editor, or run on Windows/macOS.
 
+### Windows Editor Fab import (2026-12-24)
+
+`pwsh Scripts/TestEditorFabImport.ps1` runs the import, assignment, commit, save, and reopen workflow in the actual Debug D3D12 Editor, off screen and unfocused, driven by typed control. Logs and captures go to `output/fab-import/`. It does not prove a real Fab download, mouse clicks, or drag-and-drop.
+
 ### Fab secure-intake and provenance foundations
 
 The Linux directory-snapshot and shared receipt/immutable-root foundation is built from the canonical worktree with:
