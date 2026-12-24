@@ -790,10 +790,21 @@ namespace Engine
                 Renderer::SetSceneRenderingSettings(rendering);
                 measure("none", { { layered.front().Scene.Parts.back() } });
                 measure("lit-window", { { backdrop, { quad, { litHalf }, { 0.0, 0.0, 3.0 } } }, { headlight } });
+                // Clear glass around a tinted ball, two crossing panes through both, all fully lit.
+                SmokeScene hard { { backdrop }, { sun }, true };
+                for (const LayeredScene& scene : layered)
+                    if (scene.Name == "sphere-inside-a-sphere" || scene.Name == "crossing-panes-0")
+                        for (size_t part = 0; part < 2; ++part)
+                        {
+                            hard.Parts.push_back(scene.Scene.Parts[part]);
+                            hard.Parts.back().Materials = { part == 0 ? clearGlass : litHalf };
+                        }
+                measure("lit-hard-case", hard);
                 for (const LayeredScene& scene : layered)
                     if (!scene.Name.starts_with("crossing-panes") || scene.Name.ends_with("0"))
                         measure(scene.Name, scene.Scene);
             }
+            passed = passed && rendered;
         }
         device.WaitIdle();
         vulkanRenderer.Shutdown();

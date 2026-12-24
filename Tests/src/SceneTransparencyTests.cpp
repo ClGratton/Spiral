@@ -79,6 +79,24 @@ namespace SpiralTests
         bool passed = Check(order == "3f 2f 4b 4f 5f 5b 0f 8f ", "farthest first, back faces before front ones: " + order);
         passed &= Check(remaining == "1 6 7 ", "solid parts stay in the opaque pass, in order: " + remaining);
 
+        const auto layers = [&](std::initializer_list<u32> triangles, bool twoSided)
+        {
+            std::vector<SceneTransparentDraw> counted;
+            for (const u32 count : triangles)
+            {
+                SceneTransparentDraw draw;
+                draw.Mesh.ConstantIndex = counted.size();
+                draw.Mesh.Primitive.IndexCount = count * 3;
+                counted.push_back(draw);
+                if (twoSided)
+                    counted.push_back(draw);
+            }
+            return CountSceneTransparencyLayers(counted);
+        };
+        passed &= Check(layers({}, false) == 0 && layers({ 2, 1 }, false) == 3 && layers({ 2, 1 }, true) == 3
+            && layers({ 6, 2 }, true) == 8 && layers({ 6, 3 }, false) == 9 && layers({ 0xffffffffu / 3u, 0xffffffffu / 3u }, false) == 9,
+            "no more layers than triangles, both sides of a part counted once, and an end to counting past the limit");
+
         draws = all;
         frame.DebugVisualization.View = SceneDebugView::MaterialId;
         passed &= Check(TakeSceneTransparentDraws(frame, draws).empty() && draws.size() == all.size(),
