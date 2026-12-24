@@ -1009,3 +1009,12 @@ Debug build passes (vs2022). Automated runs (smoke/capture/benchmark args, scrip
 - `TestVulkan.ps1` passed. `TestRender.ps1` fails at "completion-gated raw timestamp scopes across consecutive frames" after the DSV fix (likely another seven-pass expectation, unchecked).
 - `TestRender.ps1`/smokes fail with "requires the loaded prototype material asset" when `output/{projects,scenes,assets}` remain from a previous run; move them aside. Backups of moved state: `output/windows-bringup/stale-*`.
 - D3D12 capture: `output/windows-bringup/scene-d3d12.png`. No Vulkan capture file was produced by `--renderer-vulkan --capture-viewport --smoke-test`.
+
+## Lit default scene (2026-12-24, Claude, local commits, not pushed)
+
+- Causes, shown by captures: (1) D3D12 only: `GetDimensions` on the root-SRV light payload made validation fail (magenta); (2) EV100 0 with a 30000 lux sun clipped to white (Vulkan showed it directly); (3) fixed shadow bias striped the new floor. The default scene also had no shadow receiver.
+- Captures: `output/windows-bringup/fix3/scene-{d3d12,vulkan}.png` (backends differ by at most 1/255).
+- EngineTests: 324 listed, 312 passed, 12 failed, the same set as the baseline.
+- Open: `TestVulkan.ps1` fails its `passes=7` GPU-timing check (8 passes, the extra one is debug-overlay; still 8 with the floor disabled). It passed in the earlier `vulkan.log`; cause not established. `TestRender.ps1` fails at the same timestamp-scope check as before, so later checks, including its edited EV line, did not run.
+- `output/{projects,scenes,assets}` moved to `output/windows-bringup/final-state` so the next launch builds the new default scene. A saved project with EV100 0 still looks white until its exposure is changed.
+- Open the Editor for a person from an agent shell with `GE_BACKGROUND_WINDOW=0`.
