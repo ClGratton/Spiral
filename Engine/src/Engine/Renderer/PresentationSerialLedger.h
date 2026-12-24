@@ -49,8 +49,15 @@ namespace Engine
             Complete
         };
 
-        // Start of an ImGui frame: the next Track() allocates a new serial.
-        void BeginFrame() { m_FrameSerial = 0; }
+        // Start of an ImGui frame: the next Track() allocates a new serial. With
+        // `moreSubmissionsFollow` the frame stays incomplete until the next
+        // BeginFrame(): detached windows are submitted after the main one, and the
+        // main fence may already have signalled before they are.
+        void BeginFrame(bool moreSubmissionsFollow = false)
+        {
+            m_FrameSerial = 0;
+            m_MoreSubmissionsFollow = moreSubmissionsFollow;
+        }
 
         // Registers a submission that will signal `key`'s fence and returns the
         // serial of the frame it belongs to.
@@ -95,7 +102,8 @@ namespace Engine
                 oldestPending = oldestPending == 0 ? it->second : std::min(oldestPending, it->second);
                 ++it;
             }
-            return oldestPending == 0 ? m_Submitted : oldestPending - 1;
+            const u64 completed = oldestPending == 0 ? m_Submitted : oldestPending - 1;
+            return m_MoreSubmissionsFollow && m_FrameSerial != 0 ? std::min(completed, m_FrameSerial - 1) : completed;
         }
 
         // Same answer without mutating, as if only `owner`'s fences were tracked.
@@ -125,6 +133,7 @@ namespace Engine
 
         u64 m_Submitted = 0;
         u64 m_FrameSerial = 0;
+        bool m_MoreSubmissionsFollow = false;
         std::unordered_map<Key, u64, KeyHash> m_InFlight;
     };
 }

@@ -192,7 +192,7 @@ namespace Engine
         {
 #if defined(GE_HAS_NVRHI_VULKAN)
             // The next submission, main or detached, opens this frame's serial.
-            m_Ledger.BeginFrame();
+            m_Ledger.BeginFrame(m_UiViewportsActive);
             if (m_ImGuiInitialized)
                 ImGui_ImplVulkan_NewFrame();
 #endif

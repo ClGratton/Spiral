@@ -357,6 +357,20 @@ namespace SpiralTests
             check.Expect(ledger.PollCompleted(probe) == 1, "frame completes when the detached fence signals");
         }
 
+        // The main fence can signal before the detached window of the same frame is even
+        // submitted. A poll in that gap must not call the frame complete.
+        {
+            Ledger ledger;
+            fences.clear();
+            ledger.BeginFrame(true);
+            ledger.Track({ 0, 0 });
+            check.Expect(ledger.PollCompleted(probe) == 0, "frame stays open until its detached windows are submitted");
+            check.Expect(ledger.Track({ 77, 0 }) == 1, "late detached submission still joins the open frame");
+            check.Expect(ledger.PollCompleted(probe) == 0, "signalled fences do not close an open frame");
+            ledger.BeginFrame(true);
+            check.Expect(ledger.PollCompleted(probe) == 1, "the next frame closes the previous one");
+        }
+
         // An older frame's pending detached fence blocks every later serial.
         {
             Ledger ledger;
