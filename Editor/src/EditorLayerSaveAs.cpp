@@ -4,14 +4,23 @@
 #include "EditorLayer.h"
 
 #include "Engine/Assets/FabProjectState.h"
+#include "Engine/Assets/GltfImporter.h"
+#include "Engine/Assets/MeshArtifact.h"
 #include "Engine/Assets/ProjectManifest.h"
 #include "Engine/Core/AtomicFile.h"
 #include "Engine/Core/PathText.h"
 
 #include <imgui.h>
 
+#ifdef _WIN32
+#include <io.h>
+#else
+#include <unistd.h>
+#endif
+
 #include <algorithm>
 #include <chrono>
+#include <cstdio>
 #include <ctime>
 #include <filesystem>
 #include <fstream>
@@ -27,6 +36,101 @@ namespace
     {
         const fs::path relative = child.lexically_normal().lexically_relative(root.lexically_normal());
         return relative.empty() || *relative.begin() == ".." || *relative.begin() == "." ? fs::path() : relative;
+    }
+
+    bool CopyFileDurably(const fs::path& from, const fs::path& to)
+    {
+        std::error_code error;
+        fs::create_directories(to.parent_path(), error);
+        if (!fs::copy_file(from, to, fs::copy_options::overwrite_existing, error))
+            return false;
+        // A read-only original would make a copy that cannot be flushed or saved over.
+        fs::permissions(to, fs::perms::owner_write, fs::perm_options::add, error);
+#ifdef _WIN32
+        std::FILE* file = _wfopen(to.c_str(), L"r+b");
+        const bool flushed = file && _commit(_fileno(file)) == 0;
+#else
+        std::FILE* file = std::fopen(to.c_str(), "r+b");
+        const bool flushed = file && fsync(fileno(file)) == 0;
+#endif
+        return file && std::fclose(file) == 0 && flushed;
+    }
+
+    // What the project folder holds. The engine's lock, staging and half-written files stay
+    // behind, and so does a link to a folder, which the user is told about.
+    struct FolderFiles
+    {
+        std::vector<fs::path> Files; // relative to the folder
+        std::vector<fs::path> Links;
+        std::uintmax_t Bytes = 0;
+    };
+
+    bool ListProjectFolder(const fs::path& root, const fs::path& skip, FolderFiles& out, std::string& error)
+    {
+        std::error_code walk;
+        if (!fs::exists(root, walk))
+            return true;
+        fs::recursive_directory_iterator entry(root, walk);
+        for (; !walk && entry != fs::recursive_directory_iterator(); entry.increment(walk))
+        {
+            const std::string name = Engine::PathToUtf8(entry->path().filename());
+            std::error_code ignored;
+            const fs::file_type type = entry->symlink_status(walk).type();
+            if (type == fs::file_type::directory)
+            {
+                if (name == ".fab-staging" || (name.starts_with(".") && name.find(".saving-") != std::string::npos)
+                    || (!skip.empty() && fs::equivalent(entry->path(), skip, ignored)))
+                    entry.disable_recursion_pending();
+            }
+            else if (name == ".spiral-commit.lock" || (name.starts_with(".") && name.find(".tmp.") != std::string::npos))
+                continue;
+            else if (entry->is_regular_file(ignored))
+            {
+                out.Files.push_back(entry->path().lexically_relative(root));
+                out.Bytes += entry->file_size(ignored);
+            }
+            else
+            {
+                entry.disable_recursion_pending();
+                out.Links.push_back(entry->path());
+            }
+        }
+        if (walk)
+            error = "the project folder could not be read: " + walk.message();
+        return !walk;
+    }
+}
+
+std::filesystem::path EditorLayer::ResolveAssetSource(std::string_view path) const
+{
+    const fs::path resolved = ResolveProjectPath(path, true);
+    std::error_code error;
+    return fs::exists(resolved, error) ? resolved : Engine::AssetFileSystem::ResolvePath(path);
+}
+
+// Cooked models live outside the project (output/imports). A project that arrives without
+// them, on another machine or after a clean, cooks them again from its own source files.
+void EditorLayer::RecookMissingModels(Engine::AssetRegistry& registry)
+{
+    std::vector<std::string> missing;
+    for (const Engine::AssetMetadata& asset : registry.GetAssets())
+    {
+        std::error_code error;
+        const std::string extension = fs::path(asset.SourcePath).extension().string();
+        if (asset.Type == Engine::AssetType::Mesh && asset.SourcePolicy == Engine::AssetSourcePolicy::PhysicalFile
+            && asset.CookedRoot.empty() && (extension == ".gltf" || extension == ".glb")
+            && !fs::exists(Engine::GetCookedMeshArtifactPath(asset.Handle), error))
+            missing.push_back(asset.SourcePath);
+    }
+    for (const std::string& source : missing)
+    {
+        const Engine::GltfImportResult result = Engine::GltfImporter::Import(source, registry,
+            [this](std::string_view path) { return ResolveAssetSource(path); });
+        if (!result.Succeeded)
+        {
+            m_ConsoleLines.emplace_back("Model is missing and could not be imported again: " + source + " (" + result.Error + ")");
+            Engine::Log::Warn(m_ConsoleLines.back());
+        }
     }
 }
 
@@ -108,14 +212,10 @@ bool EditorLayer::SaveProjectAs(const std::string& name, const fs::path& locatio
         fs::remove_all(staging, ignored);
         return false;
     };
-    // Written like every save, so that the copy is on the disk before it is announced.
-    // shortcut: a file passes through memory whole, stream it when single assets reach gigabytes.
+    // Streamed and flushed, so that the copy is on the disk before it is announced.
     const auto copyFile = [&](const fs::path& from, const fs::path& to)
     {
-        std::ifstream input(from, std::ios::binary);
-        const std::string bytes { std::istreambuf_iterator<char>(input), std::istreambuf_iterator<char>() };
-        std::string problem;
-        return input.is_open() && !input.bad() && Engine::WriteFileAtomically(staging / to, bytes, problem);
+        return CopyFileDurably(from, staging / to);
     };
     const auto copyFolder = [&](const fs::path& from, const fs::path& to)
     {
@@ -158,6 +258,19 @@ bool EditorLayer::SaveProjectAs(const std::string& name, const fs::path& locatio
         return true;
     };
 
+    // The whole folder goes along: files a model refers to, licences and whatever else the
+    // user keeps there, not only what the registry names.
+    const fs::path folder = m_ProjectPathsRelativeToManifest ? m_ProjectRoot : move.AssetsRoot;
+    const fs::path folderInCopy = m_ProjectPathsRelativeToManifest ? fs::path() : move.NewAssets;
+    FolderFiles contents;
+    std::string listError;
+    if (!ListProjectFolder(folder, root, contents, listError))
+        return fail(listError);
+    const std::uintmax_t free = fs::space(parent, fileError).available;
+    if (!fileError && free < contents.Bytes)
+        return fail("not enough disk space: the project takes " + std::to_string(contents.Bytes / 1000000)
+            + " MB and " + std::to_string(free / 1000000) + " MB are free");
+
     Engine::AssetRegistry registry = m_AssetRegistry;
     for (const Engine::AssetMetadata& asset : m_AssetRegistry.GetAssets())
     {
@@ -196,6 +309,26 @@ bool EditorLayer::SaveProjectAs(const std::string& name, const fs::path& locatio
         manifest.FabReceiptsPath = inside.generic_string();
         manifest.ProjectRevision = m_FabProject.Revision;
     }
+    const fs::path oldManifest = fs::absolute(m_ProjectPath, fileError);
+    const fs::path oldRegistry = fs::absolute(ResolveProjectPath(m_AssetRegistryPath, false), fileError);
+    for (const fs::path& file : contents.Files)
+    {
+        const fs::path source = folder / file;
+        // The manifest and the registry are written anew below.
+        if (fs::exists(staging / folderInCopy / file, fileError) || fs::equivalent(source, oldManifest, fileError)
+            || fs::equivalent(source, oldRegistry, fileError))
+            continue;
+        if (copyFile(source, folderInCopy / file))
+            continue;
+        // A damaged project must not hold back the work.
+        if (m_UnreadableProjectPath != m_ProjectPath)
+            return fail("the file " + Engine::PathToUtf8(source) + " could not be copied");
+        fs::remove(staging / folderInCopy / file, fileError);
+        m_ConsoleLines.emplace_back("Not copied: " + Engine::PathToUtf8(source));
+    }
+    for (const fs::path& link : contents.Links)
+        m_ConsoleLines.emplace_back("Not copied (a link to elsewhere): " + Engine::PathToUtf8(link));
+
     const std::string manifestName = stem + ".spiralproject";
     if (!registry.SaveToFile(staging / registryPath) || !m_ActiveScene.SaveToFile(staging / scenePath)
         || !Engine::StoreProjectManifest(staging / manifestName, manifest, error))
@@ -275,6 +408,34 @@ void EditorLayer::OpenSaveAsDialog(ProjectAction after)
     m_SaveAsLocation.fill('\0');
     std::copy_n(name.begin(), std::min(name.size(), m_SaveAsName.size() - 1), m_SaveAsName.begin());
     std::copy_n(parent.begin(), std::min(parent.size(), m_SaveAsLocation.size() - 1), m_SaveAsLocation.begin());
+
+    // Said before saving: how much is copied, and what is not.
+    const fs::path assets = fs::absolute(ResolveProjectPath(m_AssetRegistryPath, false), error).lexically_normal().parent_path();
+    const fs::path folder = m_ProjectPathsRelativeToManifest ? m_ProjectRoot : assets;
+    FolderFiles contents;
+    std::string problem;
+    if (!ListProjectFolder(folder, {}, contents, problem))
+    {
+        m_SaveAsSummary = problem;
+        return;
+    }
+    m_SaveAsSummary = "Copies " + std::to_string(contents.Files.size()) + " files ("
+        + std::to_string((contents.Bytes + 999999) / 1000000) + " MB) from " + Engine::PathToUtf8(folder);
+    std::vector<std::string> left;
+    for (const fs::path& link : contents.Links)
+        left.push_back(Engine::PathToUtf8(link));
+    for (const Engine::AssetMetadata& asset : m_AssetRegistry.GetAssets())
+    {
+        const fs::path source = ResolveProjectPath(asset.SourcePath, true);
+        if (asset.SourcePolicy == Engine::AssetSourcePolicy::PhysicalFile && asset.Type != Engine::AssetType::Material
+            && fs::is_regular_file(source, error)
+            && PathInside(fs::absolute(source, error), fs::absolute(folder, error)).empty())
+            left.push_back(Engine::PathToUtf8(source));
+    }
+    if (!left.empty())
+        m_SaveAsSummary += "\nNot copied, the copy keeps using them where they are (" + std::to_string(left.size()) + "):";
+    for (size_t index = 0; index < left.size() && index < 8; ++index)
+        m_SaveAsSummary += "\n  " + left[index];
 }
 
 void EditorLayer::DrawSaveAsDialog()
@@ -310,6 +471,7 @@ void EditorLayer::DrawSaveAsDialog()
     else if (replaces)
         ImGui::TextUnformatted("A project with this name already exists. Replacing it keeps the old one\n"
                                "beside it, in a folder marked \"replaced\" with the date.");
+    ImGui::TextUnformatted(m_SaveAsSummary.c_str());
     if (!m_SaveAsError.empty())
         ImGui::TextWrapped("%s", m_SaveAsError.c_str());
 

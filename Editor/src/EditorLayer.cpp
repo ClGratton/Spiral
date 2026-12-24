@@ -426,6 +426,7 @@ void EditorLayer::OnAttach()
     }
     RefreshProjectLocation();
     InitializeRecovery(args);
+    m_AssetWatcher.SetPathResolver([this](std::string_view path) { return ResolveAssetSource(path); });
     if (!OpenCommandLineProject(args))
         OpenStartupProject();
     MarkProjectSaved();
@@ -6294,7 +6295,18 @@ void EditorLayer::RunSceneRenderSnapshotSmoke()
 
 bool EditorLayer::ImportGltfAsset(const std::filesystem::path& sourcePath)
 {
-    m_LastGltfImport = Engine::GltfImporter::Import(sourcePath, m_AssetRegistry);
+    // A model inside the project that is registered by its place in it is the same model
+    // when it is named by its full path, as after Save As.
+    std::filesystem::path source = sourcePath;
+    if (m_ProjectPathsRelativeToManifest && source.is_absolute())
+    {
+        const std::filesystem::path inside = source.lexically_normal().lexically_relative(m_ProjectRoot);
+        if (!inside.empty() && *inside.begin() != ".."
+            && m_AssetRegistry.FindAssetByPath(Engine::AssetType::Mesh, inside.generic_string()) != Engine::kInvalidAssetHandle)
+            source = inside;
+    }
+    m_LastGltfImport = Engine::GltfImporter::Import(source, m_AssetRegistry,
+        [this](std::string_view path) { return ResolveAssetSource(path); });
     if (!m_LastGltfImport.Succeeded)
     {
         m_ConsoleLines.emplace_back("glTF import failed: " + m_LastGltfImport.Error);
@@ -6306,7 +6318,7 @@ bool EditorLayer::ImportGltfAsset(const std::filesystem::path& sourcePath)
     {
         // A material that is already there may hold the user's edits, so a re-import leaves it alone.
         const Engine::MaterialAsset& imported = m_LastGltfImport.Materials[slot];
-        const std::filesystem::path materialPath = GetImportedMaterialPath(m_LastGltfImport.MeshAsset, sourcePath, slot);
+        const std::filesystem::path materialPath = GetImportedMaterialPath(m_LastGltfImport.MeshAsset, source, slot);
         const Engine::AssetHandle materialAsset = m_AssetRegistry.RegisterAsset(
             Engine::AssetType::Material, materialPath.generic_string(), imported.Name);
         if (m_MaterialLibrary.Get(materialAsset)
@@ -7602,6 +7614,7 @@ bool EditorLayer::LoadProject()
     PublishPresentationPolicy();
     PublishColorPipelineSettings();
     PublishSceneRenderingSettings();
+    RecookMissingModels(loadedRegistry);
     m_AssetRegistry = std::move(loadedRegistry);
     m_MaterialLibrary = std::move(loadedMaterials);
     Engine::Renderer::PublishArtifactResolvers(m_AssetRegistry, m_MaterialLibrary);

@@ -22,6 +22,7 @@
 #include <stdexcept>
 #include <string>
 #include <tuple>
+#include <vector>
 
 namespace
 {
@@ -389,7 +390,19 @@ void EditorLayer::RunSaveAsTest(const std::filesystem::path& location)
     };
     const auto before = describe();
     expect(std::get<2>(before) > 0, "the project holds no imported package");
-    const std::string cookedMesh = ReadAll(cooked);
+    // The cooked file records where its source was, so the geometry is compared, not the bytes.
+    const auto shape = [&]
+    {
+        Engine::MeshArtifact artifact;
+        std::string problem;
+        std::vector<float> points;
+        if (Engine::LoadMeshArtifact(cooked, artifact, problem))
+            for (const Engine::MeshArtifactVertex& vertex : artifact.Vertices)
+                points.insert(points.end(), std::begin(vertex.Position), std::end(vertex.Position));
+        return points;
+    };
+    const std::vector<float> cookedShape = shape();
+    expect(cookedShape.size() == 9, "the model was not cooked");
     const auto originalFiles = ReadTree(original);
     std::string error;
     expect(SaveProjectAs("Copy", location, error), "Save As failed: " + error);
@@ -421,14 +434,14 @@ void EditorLayer::RunSaveAsTest(const std::filesystem::path& location)
     fs::remove(cooked);
     expect(LoadProject(), "the copy does not open");
     expect(describe() == before, "the copy does not look like the original");
-    expect(ReadAll(cooked) == cookedMesh, "the model was not cooked again from the copy's files");
+    expect(shape() == cookedShape, "the model was not cooked again from the copy's files");
 
     positions[3] = 2.0f;
     writeBin(copy / "Models");
     const size_t assetCount = m_AssetRegistry.GetAssets().size();
     expect(ImportGltfAsset(copy / "Models/triangle.gltf"), "reimport in the copy failed");
     expect(m_LastGltfImport.MeshAsset == mesh && m_AssetRegistry.GetAssets().size() == assetCount
-        && ReadAll(cooked) != cookedMesh, "reimport did not update the same model");
+        && shape() != cookedShape, "reimport did not update the same model");
     expect(m_MaterialLibrary.Get(materials.front())->Roughness == 0.125f, "reimport lost the material edit");
     expect(SaveProject() && LoadProject(), "the copy does not save");
     expect(!fs::exists(original), "something was written where the original was");
