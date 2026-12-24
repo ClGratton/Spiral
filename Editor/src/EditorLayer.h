@@ -46,6 +46,9 @@ public:
     void OnBackgroundUpdate() override;
     void OnEvent(Engine::Event& event) override;
 
+    // Empty when the time is not valid. `format` is for strftime.
+    static std::string FormatLocalTime(std::time_t time, const char* format);
+
 private:
     // The whole project state one undo snapshot holds (see EditorHistoryState.h).
     using HistoryState = EditorHistoryState;

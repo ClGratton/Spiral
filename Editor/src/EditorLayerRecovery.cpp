@@ -18,12 +18,8 @@ namespace
 
     std::string FormatTime(Engine::i64 unixSeconds)
     {
-        const std::time_t time = static_cast<std::time_t>(unixSeconds);
-        const std::tm* local = std::localtime(&time);
-        char text[64] {};
-        if (!local || std::strftime(text, sizeof(text), "%d %b %Y, %H:%M:%S", local) == 0)
-            return "an unknown time";
-        return text;
+        const std::string text = EditorLayer::FormatLocalTime(static_cast<std::time_t>(unixSeconds), "%d %b %Y, %H:%M:%S");
+        return text.empty() ? "an unknown time" : text;
     }
 
     std::string FormatAge(Engine::i64 seconds)
@@ -52,6 +48,18 @@ namespace
             return copy.HasScene ? "unsaved work" : "changed project settings";
         return std::to_string(copy.EditCount) + (copy.EditCount == 1 ? " unsaved change" : " unsaved changes");
     }
+}
+
+std::string EditorLayer::FormatLocalTime(std::time_t time, const char* format)
+{
+    std::tm local {};
+#ifdef _WIN32
+    const bool known = localtime_s(&local, &time) == 0;
+#else
+    const bool known = localtime_r(&time, &local) != nullptr;
+#endif
+    char text[64] {};
+    return known && std::strftime(text, sizeof(text), format, &local) != 0 ? text : "";
 }
 
 fs::path EditorLayer::RecoveryProjectPath() const

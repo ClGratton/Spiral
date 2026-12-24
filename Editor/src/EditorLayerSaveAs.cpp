@@ -18,6 +18,7 @@
 #endif
 #include <windows.h>
 #include <io.h>
+#include <share.h>
 #else
 #include <unistd.h>
 #endif
@@ -77,7 +78,8 @@ namespace
         // A read-only original would make a copy that cannot be flushed or saved over.
         fs::permissions(to, fs::perms::owner_write, fs::perm_options::add, error);
 #ifdef _WIN32
-        std::FILE* file = _wfopen(to.c_str(), L"r+b");
+        // Shared: a virus scanner may be reading the new file.
+        std::FILE* file = _wfsopen(to.c_str(), L"r+b", _SH_DENYNO);
         const bool flushed = file && _commit(_fileno(file)) == 0;
 #else
         std::FILE* file = std::fopen(to.c_str(), "r+b");
@@ -586,10 +588,8 @@ std::optional<bool> EditorLayer::FinishSaveAs(std::string& error)
         return fail("the folder " + Engine::PathToUtf8(root) + " cannot be replaced");
     if (fs::exists(root, fileError) && !fs::is_empty(root, fileError))
     {
-        const std::time_t now = std::time(nullptr);
-        char stamp[32] {};
-        std::strftime(stamp, sizeof(stamp), "%Y-%m-%d %H-%M-%S", std::localtime(&now));
-        aside = parent / (Engine::PathToUtf8(root.filename()) + " (replaced " + stamp + ")");
+        aside = parent / (Engine::PathToUtf8(root.filename()) + " (replaced "
+            + FormatLocalTime(std::time(nullptr), "%Y-%m-%d %H-%M-%S") + ")");
         fs::rename(root, aside, fileError);
         if (fileError)
             return fail("the existing project is in use: " + fileError.message());
