@@ -74,6 +74,9 @@ namespace Engine
         // the prepared perspective view (zero when the view is invalid).
         float ProjectionDepthScale = 0.0f;
         float ProjectionDepthOffset = 0.0f;
+        // ndc x and y = scale * view x and y / viewZ.
+        float ProjectionScaleX = 0.0f;
+        float ProjectionScaleY = 0.0f;
         u32 IssuedDrawCount = 0;
         Availability RasterAvailability = Availability::Ready;
         std::string Diagnostic;

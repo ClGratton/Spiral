@@ -26,6 +26,7 @@ namespace Engine::RHI
             case Format::R8G8B8A8UnormSrgb:
             case Format::R11G11B10Float:
             case Format::R32Uint:
+            case Format::R16G16Float:
             case Format::D24UnormS8Uint:
             case Format::D32Float: layout = { 1, 1, 4 }; break;
             case Format::R32G32Float:
@@ -64,7 +65,7 @@ namespace Engine::RHI
     inline bool IsTextureReadbackFormatSupported(Format format)
     {
         return format == Format::R8G8B8A8Unorm || format == Format::R8G8B8A8UnormSrgb
-            || format == Format::R16G16B16A16Float
+            || format == Format::R16G16B16A16Float || format == Format::R16G16Float
             || format == Format::BC5Unorm || format == Format::BC7Unorm
             || format == Format::BC7UnormSrgb;
     }

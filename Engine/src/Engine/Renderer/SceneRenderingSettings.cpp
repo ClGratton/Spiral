@@ -37,6 +37,30 @@ namespace Engine
         return false;
     }
 
+    const char* ToString(SceneAmbientOcclusion quality)
+    {
+        switch (quality)
+        {
+            case SceneAmbientOcclusion::Off: return "off";
+            case SceneAmbientOcclusion::Low: return "low";
+            case SceneAmbientOcclusion::Medium: return "medium";
+            case SceneAmbientOcclusion::High: return "high";
+        }
+        return "unknown";
+    }
+
+    bool ParseSceneAmbientOcclusion(std::string_view text, SceneAmbientOcclusion& outQuality)
+    {
+        for (const SceneAmbientOcclusion quality : { SceneAmbientOcclusion::Off, SceneAmbientOcclusion::Low,
+                 SceneAmbientOcclusion::Medium, SceneAmbientOcclusion::High })
+            if (text == ToString(quality))
+            {
+                outQuality = quality;
+                return true;
+            }
+        return false;
+    }
+
     bool IsValidSceneRenderingSettings(const SceneRenderingSettings& settings)
     {
         return std::has_single_bit(settings.SampleCount) && settings.SampleCount <= 8
@@ -45,7 +69,10 @@ namespace Engine
             && std::has_single_bit(settings.ShadowResolution)
             && settings.ShadowResolution >= 512 && settings.ShadowResolution <= 4096
             && (settings.ShadowFilterTexels == 1 || settings.ShadowFilterTexels == 3
-                || settings.ShadowFilterTexels == 5);
+                || settings.ShadowFilterTexels == 5)
+            && settings.AmbientOcclusion <= SceneAmbientOcclusion::High
+            && settings.AmbientOcclusionRadius >= 0.05 && settings.AmbientOcclusionRadius <= 10.0
+            && settings.AmbientOcclusionStrength >= 0.0 && settings.AmbientOcclusionStrength <= 4.0;
     }
 
     SceneRenderingStatus ResolveSceneRenderingSettings(const SceneRenderingSettings& requested,

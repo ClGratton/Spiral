@@ -70,6 +70,8 @@ namespace Engine
         // compare its edges against the sampled Scene depth.
         frame.ProjectionDepthScale = view.Projection.Values[10];
         frame.ProjectionDepthOffset = view.Projection.Values[14];
+        frame.ProjectionScaleX = view.Projection.Values[0];
+        frame.ProjectionScaleY = view.Projection.Values[5];
         std::string skyError;
         if (!TryPrepareSceneSkyAtmosphere(snapshot, viewIndex,
             frame.SkyAtmosphere, skyError))

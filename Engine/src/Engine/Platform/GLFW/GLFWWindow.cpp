@@ -205,6 +205,11 @@ namespace Engine
                 x = requestedX;
                 y = requestedY;
             }
+            // Windows holds a framed window to the size of the desktop; a capture may ask for more.
+            glfwSetWindowSizeLimits(m_Window, GLFW_DONT_CARE, GLFW_DONT_CARE,
+                static_cast<int>(m_Data.Width), static_cast<int>(m_Data.Height));
+            glfwSetWindowSize(m_Window, static_cast<int>(m_Data.Width), static_cast<int>(m_Data.Height));
+            glfwSetWindowSizeLimits(m_Window, GLFW_DONT_CARE, GLFW_DONT_CARE, 16384, 16384);
             SetWindowPos(handle, HWND_BOTTOM, x, y, 0, 0, SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW);
         }
         glfwWindowHint(GLFW_VISIBLE, GLFW_TRUE);

@@ -5764,6 +5764,7 @@ namespace
             && rowPitch == 32 && byteCount == 64
             && RHI::IsTextureReadbackFormatSupported(RHI::Format::R8G8B8A8Unorm)
             && RHI::IsTextureReadbackFormatSupported(RHI::Format::R16G16B16A16Float)
+            && RHI::IsTextureReadbackFormatSupported(RHI::Format::R16G16Float)
             && RHI::IsTextureReadbackFormatSupported(RHI::Format::BC5Unorm)
             && RHI::IsTextureReadbackFormatSupported(RHI::Format::BC7UnormSrgb)
             && !RHI::IsTextureReadbackFormatSupported(RHI::Format::R8Unorm)
@@ -6759,7 +6760,10 @@ namespace
             && std::string_view(ToString(SceneDebugView::Lit)) == "Lit"
             && std::string_view(ToString(SceneDebugView::MaterialId)) == "MaterialId"
             && std::string_view(ToString(SceneDebugView::GeometricNormal)) == "GeometricNormal"
-            && std::string_view(ToString(SceneDebugView::ShadowCaster)) == "ShadowCaster";
+            && std::string_view(ToString(SceneDebugView::ShadowCaster)) == "ShadowCaster"
+            && TryParseSceneDebugView("AmbientOcclusion", parsed)
+            && parsed == SceneDebugView::AmbientOcclusion
+            && std::string_view(ToString(SceneDebugView::AmbientOcclusion)) == "AmbientOcclusion";
         const SceneDebugView beforeUnknownParse = parsed;
         const bool unknownRejected = !TryParseSceneDebugView("material-id", parsed)
             && parsed == beforeUnknownParse;
@@ -12366,9 +12370,14 @@ float4 main(VertexInput input) : SV_Position
             m_Table = &table;
             return true;
         }
-        bool BindGraphicsSampledTexture(Engine::RHI::Texture& texture) override
+        bool BindGraphicsSampledTextures(std::span<Engine::RHI::Texture* const> textures) override
         {
             m_FixedTexture = nullptr;
+            if (!m_Recording || !m_Pipeline || textures.empty()
+                || !m_Pipeline->GetDescription().FixedSampledTexture
+                || textures.size() != m_Pipeline->GetDescription().FixedSampledTexture->TextureCount)
+                return false;
+            Engine::RHI::Texture& texture = *textures.front();
             Engine::RHI::ResourceState state = Engine::RHI::ResourceState::Unknown;
             if (!m_Recording || !m_Pipeline
                 || !Engine::RHI::IsValidFixedSampledTexturePipeline(m_Pipeline->GetDescription())
@@ -12909,6 +12918,16 @@ float4 main(VertexInput input) : SV_Position
         combined.FixedSampledTexture->PointSampling = true;
         PipelineDescription invalidFixedSpace = combined;
         invalidFixedSpace.FixedSampledTexture->RegisterSpace = 1;
+        PipelineDescription twoFixed = combined;
+        twoFixed.FixedSampledTexture->TextureCount = 2;
+        ShaderDescription twoFixedDescription = combinedPixelDescription;
+        twoFixedDescription.Reflection.push_back({ "SceneAmbientOcclusionMap", 't', 1, 2, ShaderStage::Pixel,
+            "Texture2D", "float32x2", 1, 0, 1, 2 });
+        SampledTextureTableTestShader twoFixedPixel(twoFixedDescription);
+        PipelineDescription twoFixedMatch = twoFixed;
+        twoFixedMatch.PixelShader = &twoFixedPixel;
+        PipelineDescription threeFixed = twoFixedMatch;
+        threeFixed.FixedSampledTexture->TextureCount = 3;
         PipelineDescription missingFixedSampler = combined;
         ShaderDescription missingFixedSamplerDescription = combinedPixelDescription;
         missingFixedSamplerDescription.Reflection.pop_back();
@@ -12966,6 +12985,7 @@ float4 main(VertexInput input) : SV_Position
             && (combinedList->SetGraphicsPipeline(*combinedPipeline), true)
             && !combinedList->BindGraphicsSampledTexture(*error)
             && combinedList->BindGraphicsSampledTextureTable(*table)
+            && !combinedList->BindGraphicsSampledTextures(std::array<Texture*, 2> { error.get(), error.get() })
             && combinedList->BindGraphicsSampledTexture(*error)
             && (combinedList->DrawIndexed(3, 1, 0, 0, 0),
                 combinedRecording->DrawCount == 1
@@ -12985,6 +13005,9 @@ float4 main(VertexInput input) : SV_Position
                     && combinedBindingFlow && !rejectedFixedSpace
                     && !rejectedMissingFixedSampler,
                 "one point-sampled fixed texture coexists with the bounded material table and requires table-first exact binding")
+            && Expect(IsValidFixedSampledTexturePipeline(twoFixedMatch) && !IsValidFixedSampledTexturePipeline(twoFixed)
+                    && !IsValidFixedSampledTexturePipeline(threeFixed),
+                "a second fixed texture must be declared by the shader, and there is no third")
             && Expect(IsValidFixedSampledTexturePipeline(multisampledMatch)
                     && !IsValidFixedSampledTexturePipeline(multisampledRead)
                     && !IsValidFixedSampledTexturePipeline(multisampledMissing)
@@ -13044,6 +13067,12 @@ float4 main(VertexInput input) : SV_Position
         badCount.SampleCount = 3;
         SceneRenderingSettings badShadow = defaults;
         badShadow.ShadowResolution = 1000;
+        SceneRenderingSettings badRadius = defaults;
+        badRadius.AmbientOcclusionRadius = 0.0;
+        SceneRenderingSettings badStrength = defaults;
+        badStrength.AmbientOcclusionStrength = std::numeric_limits<double>::quiet_NaN();
+        SceneRenderingSettings onlyOcclusion = defaults;
+        onlyOcclusion.AmbientOcclusion = NewProjectSceneRenderingSettings().AmbientOcclusion;
         const SceneRenderingSettings before = Renderer::GetSceneRenderingSettings();
         return Expect(defaults.SampleCount == 4 && defaults.Cleanup == SceneEdgeCleanup::Cmaa2
                 && status.Active == defaults && status.Fallback.empty()
@@ -13054,7 +13083,12 @@ float4 main(VertexInput input) : SV_Position
             && Expect(overridden.Active.SampleCount == 1 && overridden.Active.Cleanup == SceneEdgeCleanup::None
                 && !overridden.Fallback.empty() && badOverride.Active == defaults,
                 "a valid command-line override wins and an invalid one is ignored")
+            && Expect(defaults.AmbientOcclusion == SceneAmbientOcclusion::Off
+                && NewProjectSceneRenderingSettings().AmbientOcclusion != SceneAmbientOcclusion::Off
+                && NewProjectSceneRenderingSettings() == onlyOcclusion && IsValidSceneRenderingSettings(onlyOcclusion),
+                "ambient occlusion is on in a new project only, and nothing else differs")
             && Expect(!Renderer::SetSceneRenderingSettings(badCount) && !Renderer::SetSceneRenderingSettings(badShadow)
+                && !Renderer::SetSceneRenderingSettings(badRadius) && !Renderer::SetSceneRenderingSettings(badStrength)
                 && Renderer::GetSceneRenderingSettings() == before, "invalid settings are rejected unchanged");
     }
 

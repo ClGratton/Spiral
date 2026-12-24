@@ -194,6 +194,9 @@ namespace SpiralTests
             { EditProperty::RenderingShadows, "Project", "Edit Rendering.Shadows of Project" },
             { EditProperty::RenderingShadowResolution, "Project", "Edit Rendering.Shadow Resolution of Project" },
             { EditProperty::RenderingShadowFilter, "Project", "Edit Rendering.Shadow Edges of Project" },
+            { EditProperty::RenderingAmbientOcclusion, "Project", "Edit Rendering.Ambient Occlusion of Project" },
+            { EditProperty::RenderingAmbientOcclusionRadius, "Project", "Edit Rendering.Occlusion Radius of Project" },
+            { EditProperty::RenderingAmbientOcclusionStrength, "Project", "Edit Rendering.Occlusion Strength of Project" },
         };
         // The table covers every property exactly once: None is unnamed and Count is the size.
         check.Expect(sizeof(rows) / sizeof(rows[0]) == static_cast<size_t>(EditProperty::Count) - 1,
@@ -394,6 +397,7 @@ namespace SpiralTests
             { "rendering samples", [&](EditorHistoryState& s) { s.ProjectSceneRendering.SampleCount = 2; } },
             { "rendering cleanup", [&](EditorHistoryState& s) {
                   s.ProjectSceneRendering.Cleanup = Engine::SceneEdgeCleanup::Fxaa; } },
+            { "rendering ambient occlusion radius", [&](EditorHistoryState& s) { s.ProjectSceneRendering.AmbientOcclusionRadius = 3.0; } },
             { "rendering shadows", [&](EditorHistoryState& s) { s.ProjectSceneRendering.Shadows = false; } },
             { "color manual exposure", [&](EditorHistoryState& s) { s.ProjectColorPipelineSettings.ManualExposureEV100 = 1.0; } },
             { "color saturation", [&](EditorHistoryState& s) { s.ProjectColorPipelineSettings.PostToneMapSaturation = 1.5; } },

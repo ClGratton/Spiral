@@ -54,6 +54,8 @@ namespace Engine::RHI
                 case Format::BC7Unorm: return nvrhi::Format::BC7_UNORM;
                 case Format::BC7UnormSrgb: return nvrhi::Format::BC7_UNORM_SRGB;
                 case Format::R32Uint: return nvrhi::Format::R32_UINT;
+                case Format::R16G16Float: return nvrhi::Format::RG16_FLOAT;
+                case Format::R32G32Float: return nvrhi::Format::RG32_FLOAT;
                 case Format::D32Float: return nvrhi::Format::D32;
                 default: return nvrhi::Format::UNKNOWN;
             }
@@ -772,21 +774,30 @@ namespace Engine::RHI
                 m_TextureTable = &table;
                 return true;
             }
-            bool BindGraphicsSampledTexture(Texture& texture) override
+            bool BindGraphicsSampledTextures(std::span<Texture* const> textures) override
             {
-                auto* native = dynamic_cast<VulkanTexture*>(&texture);
-                if (m_State != State::Recording || !m_Pipeline || !native
+                if (m_State != State::Recording || !m_Pipeline
                     || !m_Pipeline->GetDescription().FixedSampledTexture
                     || !IsValidFixedSampledTexturePipeline(m_Pipeline->GetDescription())
-                    || !m_Pipeline->FixedBindings() || !CanUseTexture(&texture)
-                    || GetTextureState(*native) != ResourceState::ShaderResource
-                    || !HasTextureUsage(texture.GetDescription().Usage, TextureUsage::ShaderResource)
-                    || texture.GetDescription().ArrayLayers != 1
-                    || (texture.GetDescription().SampleCount > 1)
-                        != m_Pipeline->GetDescription().FixedSampledTexture->Multisampled)
+                    || textures.size() != m_Pipeline->GetDescription().FixedSampledTexture->TextureCount
+                    || !m_Pipeline->FixedBindings())
                     return false;
-                TrackTexture(*native);
-                if (m_CachedFixedBindingSet && m_CachedFixedTexture == native->Native()
+                std::vector<nvrhi::ITexture*> natives;
+                for (Texture* texture : textures)
+                {
+                    auto* native = dynamic_cast<VulkanTexture*>(texture);
+                    if (!native || !CanUseTexture(texture)
+                        || GetTextureState(*native) != ResourceState::ShaderResource
+                        || !HasTextureUsage(texture->GetDescription().Usage, TextureUsage::ShaderResource)
+                        || texture->GetDescription().ArrayLayers != 1
+                        || (texture->GetDescription().SampleCount > 1)
+                            != m_Pipeline->GetDescription().FixedSampledTexture->Multisampled)
+                        return false;
+                    natives.push_back(native->Native());
+                }
+                for (Texture* texture : textures)
+                    TrackTexture(static_cast<VulkanTexture&>(*texture));
+                if (m_CachedFixedBindingSet && m_CachedFixedTextures == natives
                     && m_CachedFixedLayout == m_Pipeline->FixedBindings())
                 {
                     m_FixedBindingSet = m_CachedFixedBindingSet;
@@ -801,7 +812,7 @@ namespace Engine::RHI
                     || m_CachedFixedPointSampling != pointSampling)
                 {
                     m_CachedFixedBindingSet = nullptr;
-                    m_CachedFixedTexture = nullptr;
+                    m_CachedFixedTextures.clear();
                     m_CachedFixedLayout = nullptr;
                     nvrhi::SamplerDesc samplerDescription;
                     samplerDescription.setAllFilters(!pointSampling)
@@ -812,10 +823,11 @@ namespace Engine::RHI
                 }
                 if (!m_CachedFixedSampler) return false;
                 nvrhi::BindingSetDesc bindings;
-                bindings.bindings.push_back(nvrhi::BindingSetItem::Texture_SRV(0, native->Native()));
+                for (u32 index = 0; index < natives.size(); ++index)
+                    bindings.bindings.push_back(nvrhi::BindingSetItem::Texture_SRV(index, natives[index]));
                 bindings.bindings.push_back(nvrhi::BindingSetItem::Sampler(0, m_CachedFixedSampler));
                 m_CachedFixedBindingSet = m_Device->createBindingSet(bindings, m_Pipeline->FixedBindings());
-                m_CachedFixedTexture = native->Native();
+                m_CachedFixedTextures = std::move(natives);
                 m_CachedFixedLayout = m_Pipeline->FixedBindings();
                 m_FixedBindingSet = m_CachedFixedBindingSet;
                 m_FixedSampler = m_CachedFixedSampler;
@@ -1289,7 +1301,7 @@ namespace Engine::RHI
             nvrhi::SamplerHandle m_FixedSampler;
             nvrhi::BindingSetHandle m_CachedFixedBindingSet;
             nvrhi::SamplerHandle m_CachedFixedSampler;
-            nvrhi::ITexture* m_CachedFixedTexture = nullptr;
+            std::vector<nvrhi::ITexture*> m_CachedFixedTextures;
             nvrhi::IBindingLayout* m_CachedFixedLayout = nullptr;
             bool m_CachedFixedPointSampling = false;
             bool m_CachedFixedSamplerModeValid = false;
@@ -1538,9 +1550,10 @@ namespace Engine::RHI
                     nvrhi::BindingLayoutDesc fixedLayout;
                     fixedLayout.setVisibility(nvrhi::ShaderType::Pixel)
                         .setRegisterSpaceAndDescriptorSet(description.FixedSampledTexture->RegisterSpace)
-                        .setBindingOffsets(fixedOffsets)
-                        .addItem(nvrhi::BindingLayoutItem::Texture_SRV(description.FixedSampledTexture->TextureRegister))
-                        .addItem(nvrhi::BindingLayoutItem::Sampler(description.FixedSampledTexture->SamplerRegister));
+                        .setBindingOffsets(fixedOffsets);
+                    for (u32 index = 0; index < description.FixedSampledTexture->TextureCount; ++index)
+                        fixedLayout.addItem(nvrhi::BindingLayoutItem::Texture_SRV(description.FixedSampledTexture->TextureRegister + index));
+                    fixedLayout.addItem(nvrhi::BindingLayoutItem::Sampler(description.FixedSampledTexture->SamplerRegister));
                     fixedBindings = m_Device->createBindingLayout(fixedLayout);
                 }
                 nvrhi::BindingLayoutHandle structuredBindings;
