@@ -10,6 +10,7 @@
     #endif
 #endif
 
+#include "Engine/Platform/WindowBackgroundPolicy.h"
 #include "Engine/Core/Log.h"
 #include "Engine/Core/LayerStack.h"
 #include "Engine/Core/Sha256.h"
@@ -7354,7 +7355,12 @@ namespace
             && prepared.Casters[2].Mode == SceneShadowCasterMode::ConservativeError
             && prepared.WorldUnitsPerTexel > 0.0f
             && prepared.ConstantDepthBias > 0.0f
-            && prepared.SlopeDepthBias > prepared.ConstantDepthBias;
+            && prepared.SlopeDepthBias > prepared.ConstantDepthBias
+            // At least two texels of depth, or large receivers show acne.
+            && prepared.ConstantDepthBias >= 1.999f * prepared.WorldUnitsPerTexel
+                * std::hypot(prepared.CameraRelativeToShadowClip.Values[2],
+                    prepared.CameraRelativeToShadowClip.Values[6],
+                    prepared.CameraRelativeToShadowClip.Values[10]);
 
         SceneRasterFrame rebased = frame;
         constexpr float originShift = 123.25f;
@@ -13524,6 +13530,35 @@ bool TestLayerStackClearDetachesExactlyOnce()
     return Expect(detachCount == 2, "an explicitly cleared layer stack stays detached during destruction");
 }
 
+// The Editor's new-project default under its default sun (30000 lux, a light
+// grey-blue material) must be displayable: EV100 0 clipped the whole scene white.
+static bool TestNewProjectExposureShowsDefaultSceneUnclipped()
+{
+    const Engine::RendererColorPipelineSettings settings = Engine::NewProjectColorPipelineSettings();
+    const double litFace = 0.75 / 3.14159265358979 * 30000.0 * 0.7 * Engine::ManualExposureScale(settings);
+    return Engine::IsValidRendererColorPipelineSettings(settings)
+        && litFace > 0.18 && litFace < 1.0
+        && Engine::RendererColorPipelineSettings {}.ManualExposureEV100 == 0.0;
+}
+
+// D3D12 binds the light payload as a root SRV, where GetDimensions is garbage:
+// it made every lit pixel the magenta error colour.
+static bool TestSceneShaderDoesNotQueryRootDescriptorSize()
+{
+    std::ifstream file("Engine/Shaders/EditorViewport.hlsl");
+    const std::string source((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
+    return !source.empty() && source.find("SceneLightPayload.GetDimensions") == std::string::npos;
+}
+
+static bool TestBackgroundWindowDecision()
+{
+    using Engine::ResolveBackgroundWindow;
+    return !ResolveBackgroundWindow(true, "0", true) && !ResolveBackgroundWindow(false, "0", true)
+        && ResolveBackgroundWindow(false, "1", false) && ResolveBackgroundWindow(false, nullptr, true)
+        && ResolveBackgroundWindow(true, nullptr, false) && !ResolveBackgroundWindow(false, nullptr, false);
+}
+
+
 int main(int argc, char** argv)
 {
 #if defined(_WIN32)
@@ -13544,6 +13579,9 @@ int main(int argc, char** argv)
 #define FAST_TEST(name, function) TestCase { name, function, TestTier::Fast }
 #define INTEGRATION_TEST(name, function) TestCase { name, function, TestTier::Integration }
     const std::vector<TestCase> tests = {
+        FAST_TEST("New project exposure shows the default scene unclipped", TestNewProjectExposureShowsDefaultSceneUnclipped),
+        FAST_TEST("Scene shader never queries a root descriptor size", TestSceneShaderDoesNotQueryRootDescriptorSize),
+        FAST_TEST("Background window decision honours the on-screen override", TestBackgroundWindowDecision),
         FAST_TEST("Core SHA-256 matches independent vectors and streaming boundaries", TestCoreSha256VectorsAndStreaming),
         FAST_TEST("External HTTPS navigation accepts only the declared host", TestExternalHttpsUrlPolicy),
         INTEGRATION_TEST("Fab receipts derive stable identity and preserve provenance transactionally", Spiral::Tests::TestFabImportReceiptAuthority),

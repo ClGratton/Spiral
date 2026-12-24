@@ -1,3 +1,4 @@
+#include "Engine/Platform/WindowBackgroundPolicy.h"
 #include "Engine/Platform/GLFW/GLFWWindow.h"
 
 #include "Engine/Core/Log.h"
@@ -73,11 +74,9 @@ namespace Engine
         : m_Specification(std::move(specification))
     {
         // Supervised script children and agent shells, including direct Window users.
-        for (const char* variable : { "GE_BACKGROUND_WINDOW", "CLAUDECODE", "CODEX_THREAD_ID" })
-        {
-            if (std::getenv(variable))
-                m_Specification.Background = true;
-        }
+        m_Specification.Background = ResolveBackgroundWindow(m_Specification.Background,
+            std::getenv("GE_BACKGROUND_WINDOW"),
+            std::getenv("CLAUDECODE") || std::getenv("CODEX_THREAD_ID"));
 
         Initialize();
     }
