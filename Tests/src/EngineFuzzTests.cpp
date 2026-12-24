@@ -1,5 +1,6 @@
 #include "Engine/Core/LongPaths.h"
 #include "Engine/Core/Log.h"
+#include "TestSupport/PrivateTempFolder.h"
 #include "TestSupport/StructuredFuzz.h"
 
 #include <charconv>
@@ -75,6 +76,8 @@ int main(int argc, char** argv)
         else return 2;
     }
 
+    // The input that failed is written to the failure directory, so nothing here has to stay.
+    const Spiral::Tests::PrivateTempFolder temporary;
     std::string error;
     if (!replay.empty())
     {

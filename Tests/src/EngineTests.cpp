@@ -105,6 +105,7 @@
 #include "RhiTextureWriteTests.h"
 #include "FabImportReceiptTests.h"
 #include "TestSupport/GeneratedTest.h"
+#include "TestSupport/PrivateTempFolder.h"
 #include "TestSupport/StructuredFuzz.h"
 
 #include <algorithm>
@@ -14029,6 +14030,11 @@ static bool TestSceneShaderDoesNotQueryRootDescriptorSize()
     return !source.empty() && source.find("SceneLightPayload.GetDimensions") == std::string::npos;
 }
 
+static bool TestProcessHasItsOwnTempFolder()
+{
+    return (std::filesystem::temp_directory_path() / "file").parent_path().filename() == Spiral::Tests::PrivateTempFolder::Name();
+}
+
 static bool TestBackgroundWindowDecision()
 {
     using Engine::ResolveBackgroundWindow;
@@ -14144,6 +14150,7 @@ int main(int argc, char** argv)
         FAST_TEST("New project exposure shows the default scene unclipped", TestNewProjectExposureShowsDefaultSceneUnclipped),
         FAST_TEST("Scene shader never queries a root descriptor size", TestSceneShaderDoesNotQueryRootDescriptorSize),
         FAST_TEST("Background window decision honours the on-screen override", TestBackgroundWindowDecision),
+        FAST_TEST("Every test process has a temp folder of its own", TestProcessHasItsOwnTempFolder),
         FAST_TEST("Core SHA-256 matches independent vectors and streaming boundaries", TestCoreSha256VectorsAndStreaming),
         FAST_TEST("External HTTPS navigation accepts only the declared host", TestExternalHttpsUrlPolicy),
         INTEGRATION_TEST("Fab receipts derive stable identity and preserve provenance transactionally", Spiral::Tests::TestFabImportReceiptAuthority),
@@ -14561,6 +14568,7 @@ int main(int argc, char** argv)
     g_GeneratedReplay = options.ReplayTrace;
     g_GeneratedFailureDirectory = options.FailureDirectory;
     g_TestExecutable = argv[0];
+    Spiral::Tests::PrivateTempFolder temporary;
     Engine::Log::Init();
 
     const auto suiteStart = std::chrono::steady_clock::now();
@@ -14630,5 +14638,7 @@ int main(int argc, char** argv)
         << " budgetExceeded=" << (budgetExceeded ? "yes" : "no")
         << " report=" << (options.ReportPath ? (reportWritten ? "written" : "failed") : "not-requested")
         << " skipped=" << skipped << '\n';
+    if (failures != 0)
+        temporary.Keep();
     return failures == 0 && !budgetExceeded && reportWritten ? 0 : 1;
 }
