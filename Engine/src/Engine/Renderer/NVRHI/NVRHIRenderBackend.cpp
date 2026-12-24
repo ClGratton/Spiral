@@ -4950,7 +4950,42 @@ float4 PSVertexStrideSmoke(RHIVertexStrideOutput input) : SV_Target0
         {
             const std::shared_ptr<const SceneRasterFrame> skyFrame =
                 Renderer::GetPreparedSceneRasterFrame();
-            snapshot.FrameIndex = 2;
+            // The sun is behind this surface, so all its light is indirect: a pure
+            // metal has no diffuse term and shows the sky reflection alone.
+            const auto indirectBrightness = [&](float metallic, float roughness, bool sky)
+            {
+                SceneRenderSnapshot probe = snapshot;
+                probe.FrameIndex = 2;
+                if (!sky)
+                    probe.Lights.clear();
+                MaterialAsset surface;
+                surface.Name = "Vulkan Sky Reflection Probe";
+                surface.BaseColor = { 0.5f, 0.5f, 0.5f };
+                surface.Metallic = metallic;
+                surface.Roughness = roughness;
+                RHI::TextureReadback pixels;
+                if (!materials.Set(smokeMaterial, surface))
+                    return -1;
+                Renderer::PublishArtifactResolvers(smokeRegistry, materials);
+                Renderer::PublishSceneRenderSnapshot(probe);
+                if (!Renderer::PrepareCurrentSceneRasterFrame()
+                    || !m_VulkanSceneRenderer->RenderCurrentSnapshot(secondWidth, secondHeight, background)
+                    || !m_VulkanSceneRenderer->ReadbackColor(pixels)
+                    || pixels.Data.size() < static_cast<size_t>(pixels.RowPitchBytes) * secondHeight)
+                    return -1;
+                const u8* pixel = &pixels.Data[static_cast<size_t>(90u) * pixels.RowPitchBytes + 160u * 4u];
+                return static_cast<int>(pixel[0]) + pixel[1] + pixel[2];
+            };
+            const int metalSky = indirectBrightness(1.0f, 0.3f, true);
+            const int metalNoSky = indirectBrightness(1.0f, 0.3f, false);
+            const int roughSky = indirectBrightness(0.0f, 1.0f, true);
+            const int roughNoSky = indirectBrightness(0.0f, 1.0f, false);
+            const bool reflectionOracle = metalNoSky == 0 && roughNoSky == 0
+                && metalSky > 60 && roughSky > 60;
+            Log::Info("SceneInterimSkyReflectionV1 backend=Vulkan metal=", metalSky, ",", metalNoSky,
+                " roughDielectric=", roughSky, ",", roughNoSky,
+                " order=skyEnabled,skyDisabled result=", reflectionOracle ? "pass" : "fail");
+            snapshot.FrameIndex = 3;
             snapshot.Lights.clear();
             Renderer::PublishSceneRenderSnapshot(snapshot);
             RHI::TextureReadback noSkyReadback;
@@ -5074,7 +5109,7 @@ float4 PSVertexStrideSmoke(RHIVertexStrideOutput input) : SV_Target0
                 && litSurfaceBrightness > unlitSurfaceBrightness + 10u;
             const bool skyOracle = resizedRaster && firstGeneration == 1
                 && outputGeneration == 2 && frameValid && hdrFinite
-                && noSkyRendered && visual;
+                && noSkyRendered && visual && reflectionOracle;
             Renderer::SetColorPipelineSettings(previousColorSettings);
             Log::Info("SceneSkyAtmosphereVisualV1 backend=Vulkan model=Preetham1999 turbidity=3 groundAlbedo=0.1 sun=first-directional angularRadiusDegrees=0.266 exposureEV100=11 skyDome=production-pass diffuseIrradiance=first-order-zonal ormOcclusion=indirect-only upper=",
                 upper ? static_cast<u32>(upper[0]) : 0u, ",",

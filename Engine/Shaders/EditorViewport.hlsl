@@ -369,6 +369,33 @@ float3 EvaluateDirectBrdf(float3 surfaceBaseColor, float metallic,
     return (diffuseBrdf + specularBrdf) * incidentIlluminance * NoL;
 }
 
+// Interim environment reflection, replaced by the Phase 8 specular environment.
+// It mirrors the mean sky radiance and the visible ground radiance; the sun disk
+// is left out because direct lighting already reflects it.
+float3 EvaluateInterimSkyReflection(float3 F0, float perceptualRoughness,
+    float3 N, float3 V, out float3 specularAlbedo)
+{
+    // Karis' analytic fit of the split-sum environment BRDF.
+    const float NoV = saturate(dot(N, V));
+    const float4 r = perceptualRoughness * float4(-1.0f, -0.0275f, -0.572f, 0.022f)
+        + float4(1.0f, 0.0425f, 1.04f, -0.04f);
+    const float a004 = min(r.x * r.x, exp2(-9.28f * NoV)) * r.x + r.y;
+    const float2 scaleAndBias = float2(-1.04f, 1.04f) * a004 + r.zw;
+    specularAlbedo = saturate(F0 * scaleAndBias.x + scaleAndBias.y);
+
+    // Column 1 of the inverse-transpose model matrix times ModelView leaves the
+    // view-space world up, whatever the model rotation and scale are.
+    const float3 worldUp = NormalizeOrFallback(mul(float3(NormalTransform[0][1],
+        NormalTransform[1][1], NormalTransform[2][1]), (float3x3)ModelView),
+        float3(0.0f, 1.0f, 0.0f));
+    // The horizon is as sharp as the visible one for a mirror and fades to the
+    // diffuse hemisphere blend at full roughness.
+    const float width = lerp(0.02f, 1.0f, perceptualRoughness);
+    const float skyWeight = smoothstep(-width, width, dot(reflect(-V, N), worldUp));
+    return specularAlbedo * lerp(SkyIrradianceLower.rgb, SkyIrradianceUpper.rgb, skyWeight)
+        / 3.14159265359f;
+}
+
 #if GE_SCENE_SHADOW_MAP
 bool ValidateSceneShadowState()
 {
@@ -650,9 +677,13 @@ float4 PSMain(VSOutput input) : SV_Target0
         SkyIrradianceUpper.rgb, skyWeight) * SkyIrradianceUpper.w;
     const float ambientOcclusion = lerp(1.0f, saturate(ormSample.r),
         saturate(SurfaceFactors.w));
-    const float3 skyDiffuse = surfaceBaseColor * (1.0f - metallic)
+    float3 specularAlbedo = 0.0f.xxx;
+    const float3 skySpecular = EvaluateInterimSkyReflection(
+        lerp(0.04f.xxx, surfaceBaseColor, metallic), perceptualRoughness, N, V, specularAlbedo)
+        * SkyIrradianceUpper.w * ambientOcclusion;
+    const float3 skyDiffuse = surfaceBaseColor * (1.0f - metallic) * (1.0f - specularAlbedo)
         * skyIrradiance * ambientOcclusion / 3.14159265359f;
-    const float3 shaded = direct + skyDiffuse + emissive;
+    const float3 shaded = direct + skyDiffuse + skySpecular + emissive;
 #else
     // Shader-tool probes without the Scene payload retain deterministic
     // illumination, but every production Scene permutation defines it.
