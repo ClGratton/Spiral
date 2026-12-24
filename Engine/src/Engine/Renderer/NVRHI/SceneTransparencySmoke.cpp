@@ -307,6 +307,10 @@ namespace Engine
         lit.BaseColor = { 0.5f, 0.4f, 0.3f };
         lit.Roughness = 0.5f;
         const AssetHandle litOpaque = addMaterial("lit-opaque", lit);
+        const AssetHandle halfBlack = addMaterial("half-black", flat({ 0.0, 0.0, 0.0 }, MaterialAlphaMode::Blend, 0.5f));
+        MaterialAsset bright = lit;
+        bright.BaseColor = { 0.9f, 0.9f, 0.9f };
+        const AssetHandle litBright = addMaterial("lit-bright", bright);
         lit.AlphaMode = MaterialAlphaMode::Blend;
         const AssetHandle litFull = addMaterial("lit-full", lit);
         lit.Opacity = 0.0f;
@@ -455,7 +459,7 @@ namespace Engine
         if (vulkan && !vulkanRenderer.Initialize(&device))
             return finish(false, "Vulkan renderer");
 
-        const ClearColor background { 0.0f, 0.0f, 0.0f, 1.0f };
+        ClearColor background { 0.0f, 0.0f, 0.0f, 1.0f };
         u64 frameIndex = 0;
         bool rendered = true;
         u32 width = kSize, height = kSize;
@@ -559,16 +563,11 @@ namespace Engine
         };
         const auto atLeast = [&](const char* name, int difference, int needed)
         { report(name, difference >= needed ? 0 : 255, 0, " measured=" + std::to_string(difference)); };
-        // `front` drawn with coverage 0.5 must be the mean, in light, of the scene without it and
-        // the scene where it is solid. The solid picture has the same light, shadow and haze.
-        const auto halfway = [&](const char* name, const SmokeScene& without, const Part& front)
+        // `actual` must be, in light, what `combine` makes of the scene without the front surface
+        // and the scene where it is solid.
+        const auto combined = [&](const char* name, const Picture& behind, const Picture& solidFront, const Picture& actual,
+            const std::function<Color(const Color&, const Color&)>& combine)
         {
-            SmokeScene opaque = without, blended = without;
-            opaque.Parts.push_back(front);
-            opaque.Parts.back().Materials = { litOpaque };
-            blended.Parts.insert(blended.Parts.begin(), front);
-            blended.Parts.front().Materials = { litHalf };
-            const Picture behind = draw(without), solidFront = draw(opaque), actual = draw(blended);
             int worst = 0;
             u32 checked = 0, changed = 0;
             for (u32 y = 2; y < kSize - 2; y += 3)
@@ -585,10 +584,22 @@ namespace Engine
                     ++checked;
                     changed += Difference(behind.At(x, y), solidFront.At(x, y)) > 20 ? 1 : 0;
                     worst = std::max(worst, Difference(actual.At(x, y),
-                        ToDisplay(Mix(ToLinear(behind.At(x, y)), ToLinear(solidFront.At(x, y)), 0.5))));
+                        ToDisplay(combine(ToLinear(behind.At(x, y)), ToLinear(solidFront.At(x, y))))));
                 }
             report(name, checked > 100 && changed > 60 ? worst : 255, 3,
                 " pixels=" + std::to_string(checked) + " covered=" + std::to_string(changed));
+        };
+        // `front` drawn with coverage 0.5 must be the mean of both. The solid picture has the same
+        // light, shadow and haze.
+        const auto halfway = [&](const char* name, const SmokeScene& without, const Part& front)
+        {
+            SmokeScene opaque = without, blended = without;
+            opaque.Parts.push_back(front);
+            opaque.Parts.back().Materials = { litOpaque };
+            blended.Parts.insert(blended.Parts.begin(), front);
+            blended.Parts.front().Materials = { litHalf };
+            const Picture behind = draw(without), solidFront = draw(opaque), actual = draw(blended);
+            combined(name, behind, solidFront, actual, [](const Color& b, const Color& f) { return Mix(b, f, 0.5); });
         };
 
         const Part backdrop { quad, { back }, { 0.0, 0.0, 9.0 }, { 9.0f, 9.0f, 1.0f } };
@@ -756,6 +767,76 @@ namespace Engine
             withoutOne("shadow-matters", [](SmokeScene& scene) { scene.Parts[1].CastsShadows = false; });
             withoutOne("lamp-matters", [](SmokeScene& scene) { scene.Lights.pop_back(); });
             withoutOne("window-matters", [](SmokeScene& scene) { scene.Parts.pop_back(); });
+
+            // Ambient occlusion with see-through surfaces: a box against a wall, lit by the sky alone,
+            // because the sun stands behind the wall.
+            SceneRenderLight sunBehind = sun;
+            sunBehind.Transform.RotationDegrees = { 40.0f, 180.0f, 0.0f };
+            if (!Renderer::SetColorPipelineSettings({ 12.0 }))
+                return finish(false, "exposure");
+            const SmokeScene crevice { { { quad, { litBright }, { 0.0, 0.0, 6.0 }, { 6.0f, 6.0f, 1.0f } },
+                { solid, { litBright }, { 0.0, 0.0, 5.9 }, { 2.0f, 2.0f, 0.6f } } }, { sunBehind }, true };
+            // Within reach of the wall: a pane in the map would take the box's place there.
+            const Part pane { quad, { litEmpty }, { 0.0, 0.0, 5.2 }, { 6.0f, 6.0f, 1.0f } };
+            const auto withPane = [&](AssetHandle material)
+            {
+                SmokeScene scene = crevice;
+                scene.Parts.push_back(pane);
+                scene.Parts.back().Materials = { material };
+                return draw(scene);
+            };
+            // Nothing but glass: there is no solid surface to take occlusion from.
+            const SmokeScene glassOnly { { { quad, { litHalf }, { 0.0, 0.0, 3.0 } }, { quad, { clearGlass }, { 0.2, 0.0, 2.9 } } }, { sunBehind }, true };
+            const Picture unoccluded = draw(crevice), glassWithout = draw(glassOnly);
+            SceneRenderingSettings occluding = rendering;
+            occluding.AmbientOcclusion = SceneAmbientOcclusion::High;
+            occluding.AmbientOcclusionRadius = 2.0;
+            occluding.AmbientOcclusionStrength = 2.0;
+            if (!Renderer::SetSceneRenderingSettings(occluding))
+                return finish(false, "ambient occlusion settings");
+            const Picture occluded = draw(crevice);
+            atLeast("occlusion-matters", WorstDifference(unoccluded, occluded), 20);
+            report("empty-pane-leaves-the-occlusion-behind-it", WorstDifference(occluded, withPane(litEmpty)), 0, "");
+            halfway("half-pane-over-occlusion", crevice, pane);
+            combined("clear-glass-over-occlusion", occluded, withPane(reflectionsOnly), withPane(clearGlass),
+                [&](const Color& b, const Color& f)
+                {
+                    Color result = f;
+                    for (size_t channel = 0; channel < 3; ++channel)
+                        result[channel] += (1.0 - reflected) * b[channel];
+                    return result;
+                });
+            report("glass-alone-has-no-occlusion", WorstDifference(glassWithout, draw(glassOnly)), 0, "");
+
+            // Metered exposure and a picked background: it is not light, so it keeps its colour
+            // beside glass and through it, from the first frame on, however bright the light is.
+            RendererColorPipelineSettings automatic;
+            automatic.ExposureMode = RendererExposureMode::Automatic;
+            if (!Renderer::SetColorPipelineSettings(automatic))
+                return finish(false, "automatic exposure");
+            background = { 0.2f, 0.4f, 0.1f, 1.0f };
+            const Color picked { background.R, background.G, background.B };
+            const SmokeScene lamplit { { { quad, { litOpaque }, { -1.2, 0.0, 3.0 }, { 0.5f, 1.7f, 1.0f } },
+                { quad, { halfBlack }, { 0.4, 0.0, 3.0 }, { 0.8f, 1.0f, 1.0f } } }, { sun } };
+            // Without light first, so that the first lit frame is corrected on the GPU.
+            draw({});
+            draw({});
+            int worstThrough = 0, worstBeside = 0;
+            std::string shown;
+            for (int frame = 0; frame < 4; ++frame)
+            {
+                const Picture metered = draw(lamplit);
+                const std::array<int, 3> through = metered.At(38, 32), beside = metered.At(60, 32), patch = metered.At(10, 32);
+                worstThrough = std::max(worstThrough, Difference(through, ToDisplay(Mix(picked, {}, 0.5))));
+                worstBeside = std::max(worstBeside, Difference(beside, ToDisplay(picked)));
+                // Sunlight at the exposure of the other scenes would be plain white.
+                if (*std::max_element(patch.begin(), patch.end()) < 40 || *std::min_element(patch.begin(), patch.end()) > 235)
+                    worstThrough = 255;
+                shown += " through=" + text(through) + " beside=" + text(beside) + " lit=" + text(patch);
+            }
+            report("picked-background-through-glass-while-metered", worstThrough, 2, shown);
+            report("picked-background-while-metered", worstBeside, 2, "");
+            background = { 0.0f, 0.0f, 0.0f, 1.0f };
         }
         if (Application::Get().GetSpecification().CommandLineArgs.HasFlag("--scene-transparency-cost"))
         {

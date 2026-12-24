@@ -118,7 +118,17 @@ void EditorLayer::RunRecoverySmoke()
         if (!material && (material = m_MaterialLibrary.Get(asset.Handle)))
             materialHandle = asset.Handle;
     expect(material && DiscreteEdit(EditorHistory::MakeEditLabel(EditorHistory::EditProperty::MaterialRoughness, material->Name),
-        [&] { material->Roughness = 0.123456789f; return true; }), "the material could not be edited");
+        [&]
+        {
+            material->Roughness = 0.123456789f;
+            material->Opacity = 0.25f;
+            material->Transmission = 0.75f;
+            m_ProjectSceneRendering.AmbientOcclusion = Engine::SceneAmbientOcclusion::High;
+            m_ProjectSceneRendering.AmbientOcclusionRadius = 2.5;
+            m_ProjectColorPipelineSettings.ExposureMode = Engine::RendererExposureMode::Automatic;
+            m_ProjectColorPipelineSettings.ExposureCompensation = -1.25;
+            return true;
+        }), "the material and the project's picture could not be edited");
     m_ProjectFramePacingPolicy.SmoothTargetFramesPerSecond += 7.0;
     for (const Engine::SceneEntity& entity : m_ActiveScene.GetEntities())
         if (entity.Environment)
@@ -181,6 +191,7 @@ void EditorLayer::RunRecoverySmoke()
     };
     expect(!open("Recover Unsaved Work") && EditorHistoryStatesEqual(*CaptureHistorySnapshot(), *lost)
             && m_MaterialLibrary.Get(materialHandle)->Roughness == 0.123456789f
+            && m_MaterialLibrary.Get(materialHandle)->Transmission == 0.75f
             && m_ProjectFramePacingPolicy.SmoothTargetFramesPerSecond == fps,
         "Recover did not bring back everything that was unsaved:" + difference());
     expect(HasUnsavedChanges() && ProjectLabel().back() == '*', "the recovered work is not marked unsaved");
@@ -236,6 +247,14 @@ void EditorLayer::RunRecoverySmoke()
     };
     expect(insideNew() && LoadProject() == true && m_ActiveScene.GetEntities().size() == entities && insideNew(),
         "the saved copy does not reopen with its own files");
+    material = m_MaterialLibrary.Get(materialHandle);
+    expect(m_ProjectSceneRendering == lost->ProjectSceneRendering
+            && m_ProjectSceneRendering.AmbientOcclusion == Engine::SceneAmbientOcclusion::High
+            && m_ProjectColorPipelineSettings == lost->ProjectColorPipelineSettings
+            && m_ProjectColorPipelineSettings.ExposureMode == Engine::RendererExposureMode::Automatic
+            && m_ProjectFramePacingPolicy.SmoothTargetFramesPerSecond == fps
+            && material && material->Opacity == 0.25f && material->Transmission == 0.75f,
+        "Save As dropped a project setting or a material value");
 
     // The same again, with an undo step from before the move and the name already taken.
     create("Undone After Save As");

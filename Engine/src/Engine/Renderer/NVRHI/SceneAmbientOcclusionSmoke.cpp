@@ -48,7 +48,7 @@ namespace Engine
         }
         D3 Unit(const D3& a) { return a * (1.0 / std::sqrt(Dot(a, a))); }
 
-        enum class Material { Opaque, CutOut, Transparent };
+        enum class Material { Opaque, CutOut, Transparent, Glass };
 
         // A parallelogram from a corner and two edges; `Hole` is the transparent first half along U.
         struct Patch { D3 Corner, U, V; Material Surface = Material::Opaque; };
@@ -84,7 +84,7 @@ namespace Engine
             Hit hit;
             for (const Patch& patch : scene.Patches)
             {
-                if (patch.Surface == Material::Transparent)
+                if (patch.Surface == Material::Transparent || patch.Surface == Material::Glass)
                     continue;
                 const D3 normal = Cross(patch.U, patch.V);
                 const double facing = Dot(normal, direction);
@@ -142,7 +142,7 @@ namespace Engine
 
         std::vector<Batch> BuildMeshes(const TestScene& scene)
         {
-            std::vector<Batch> batches { { Material::Opaque }, { Material::CutOut }, { Material::Transparent } };
+            std::vector<Batch> batches { { Material::Opaque }, { Material::CutOut }, { Material::Transparent }, { Material::Glass } };
             const auto vertex = [](const D3& p, double u, double v)
             {
                 MeshArtifactVertex result;
@@ -223,7 +223,7 @@ namespace Engine
         hole.Mips = {{ 255, 255, 255, 0, 255, 255, 255, 255 }, { 255, 255, 255, 255 }};
         if (!TextureImporter::CookNormalizedRgba8(hole, registry, TextureTargetProfile::RGBAFallback, holeTexture, error))
             return fail("texture: " + error);
-        std::array<AssetHandle, 3> handles {};
+        std::array<AssetHandle, 4> handles {};
         for (size_t index = 0; index < handles.size(); ++index)
         {
             MaterialAsset material;
@@ -236,6 +236,8 @@ namespace Engine
             }
             else if (index == static_cast<size_t>(Material::Transparent))
                 material.AlphaMode = MaterialAlphaMode::Blend;
+            else if (index == static_cast<size_t>(Material::Glass))
+                material.Transmission = 0.5f;
             handles[index] = registry.RegisterAsset(AssetType::Material,
                 "Engine/Generated/AmbientOcclusionSmoke-" + std::to_string(index) + ".spiralmat", material.Name);
             if (!materials.Set(handles[index], material))
@@ -351,9 +353,10 @@ namespace Engine
             { "wall-outside-border", { floor, wall, { { 4.0 / view.ScaleX() + 0.05, -1, 0.02 }, { 0, 0, 40 }, { 0, 40, 0 } } }, {},
                 view.Width == kFull.Width ? std::array<TestScene::Limit, 3> {{ { 0.098, 0.153 }, { 0.059, 0.088 }, { 0.05, 0.076 } }}
                     : std::array<TestScene::Limit, 3> {{ { 0.075, 0.145 }, { 0.041, 0.07 }, { 0.032, 0.06 } }} },
-            // Panels standing against the wall: one with its front half cut away, one transparent.
+            // Panels standing against the wall: one with its front half cut away, one transparent, one of glass.
             { "cut-out-and-transparent", { floor, wall, { { -0.5, -1, 2.4 }, { 0, 0, 1.6 }, { 0, 1.5, 0 }, Material::CutOut },
-                { { 0.6, -1, 2.4 }, { 0, 0, 1.6 }, { 0, 1.5, 0 }, Material::Transparent } }, {},
+                { { 0.6, -1, 2.4 }, { 0, 0, 1.6 }, { 0, 1.5, 0 }, Material::Transparent },
+                { { 1.2, -1, 2.4 }, { 0, 0, 1.6 }, { 0, 1.5, 0 }, Material::Glass } }, {},
                 {{ { 0.018, 0.105 }, { 0.0095, 0.06 }, { 0.005, 0.026 } }} }
         }; };
         bool passed = true;

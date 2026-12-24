@@ -14383,6 +14383,7 @@ int main(int argc, char** argv)
         INTEGRATION_TEST("JobSystem WaitIdle outlasts the destruction of a job's captured state", SpiralTests::TestJobSystemWaitIdleOutlastsJobCaptureDestruction),
         INTEGRATION_TEST("JobSystem accounts for a job only after its work and captured state are finished", SpiralTests::TestJobSystemAccountsForJobAfterItsWorkFinished),
         INTEGRATION_TEST("A recovery copy restores everything unsaved, exactly", SpiralTests::TestRecoveryCopyRestoresEverythingUnsaved),
+        INTEGRATION_TEST("Recovery copies in earlier formats and below long paths open", SpiralTests::TestRecoveryCopyOpensEarlierFormatsAndLongPaths),
         INTEGRATION_TEST("Damaged, newer and foreign recovery copies are never offered or removed", SpiralTests::TestRecoveryCopyRejectsDamageAndForeignCopies),
         INTEGRATION_TEST("A failed recovery write and a second Editor keep every good copy", SpiralTests::TestRecoveryCopyFailuresKeepTheGoodCopy),
         INTEGRATION_TEST("An atomic replacement is confirmed on disk and leaves no temporary file", SpiralTests::TestAtomicFileKeepsOldBytesUntilReplaced),

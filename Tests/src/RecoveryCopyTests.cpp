@@ -4,6 +4,7 @@
 
 #include "Engine/Core/AtomicFile.h"
 #include "Engine/Core/PathText.h"
+#include "Engine/Core/Sha256.h"
 
 #include <chrono>
 #include <fstream>
@@ -89,6 +90,8 @@ namespace
         Engine::MaterialAsset rust;
         rust.Name = "Rust";
         rust.Roughness = 0.123456789f;
+        rust.Opacity = 0.25f;
+        rust.Transmission = 0.75f;
         state->MaterialLibrary.Set(material, rust);
 
         Content content;
@@ -96,6 +99,11 @@ namespace
         content.Manifest.ScenePath = "Scenes/Main.spiral";
         content.Manifest.AssetRegistryPath = "Assets/assets.spiralassets";
         content.Manifest.FramePacingPolicy.SmoothTargetFramesPerSecond = 93.0;
+        content.Manifest.SceneRendering.AmbientOcclusion = Engine::SceneAmbientOcclusion::High;
+        content.Manifest.SceneRendering.AmbientOcclusionRadius = 2.5;
+        content.Manifest.SceneRendering.AmbientOcclusionStrength = 1.75;
+        content.Manifest.ColorPipelineSettings.ExposureMode = Engine::RendererExposureMode::Automatic;
+        content.Manifest.ColorPipelineSettings.ExposureCompensation = -1.25;
         content.State = std::move(state);
         content.Edits = { "Move \"Rock\"", "Create Rock" };
         content.EditCount = 9;
@@ -149,12 +157,15 @@ namespace SpiralTests
                     && copy.Edits == std::vector<std::string> { "Move \"Rock\"", "Create Rock" },
                 "the description differs: time " + std::to_string(copy.UnixSeconds) + " edits " + std::to_string(copy.EditCount)
                     + " entities " + std::to_string(copy.EntityCount) + " names " + std::to_string(copy.Edits.size()));
-            test.Expect(copy.Manifest.FramePacingPolicy.SmoothTargetFramesPerSecond == 93.0, "a project setting differs");
+            test.Expect(copy.Manifest.FramePacingPolicy.SmoothTargetFramesPerSecond == 93.0
+                    && copy.Manifest.SceneRendering == content.Manifest.SceneRendering
+                    && copy.Manifest.ColorPipelineSettings == content.Manifest.ColorPipelineSettings, "a project setting differs");
             test.Expect(copy.Scene.GetName() == "Level \"One\"" && entities.size() == 4 && entities[1].Name == "Rock 0"
                     && entities[2].Name == "Half typed" && entities[3].Name == "Rock 2", "the scene differs: " + copy.Scene.GetName() + ", "
                     + std::to_string(entities.size()) + " entities, second " + (entities.size() > 1 ? entities[1].Name : ""));
             test.Expect(copy.Materials.size() == 1 && copy.Materials[0].first == rust
-                    && copy.Materials[0].second.Roughness == 0.123456789f && copy.Materials[0].second.Metallic == 0.75f,
+                    && copy.Materials[0].second.Roughness == 0.123456789f && copy.Materials[0].second.Metallic == 0.75f
+                    && copy.Materials[0].second.Opacity == 0.25f && copy.Materials[0].second.Transmission == 0.75f,
                 "the material differs");
             EditorHistoryState expected = *written;
             expected.Scene.TryGetEntity(content.EditedEntity->EntityHandle)->Name = "Half typed";
@@ -180,6 +191,62 @@ namespace SpiralTests
         store.Remove();
         store.Finish();
         test.Expect(test.Files().size() == 1, "Remove did not remove exactly this Editor's copy");
+        return test.Ok;
+    }
+
+    // A copy written before ambient occlusion and see-through materials existed, and a copy and a
+    // project whose paths are longer than Windows allows by default.
+    bool TestRecoveryCopyOpensEarlierFormatsAndLongPaths()
+    {
+        Fixture test { "earlier formats" };
+        Content content = MakeContent(test.Project);
+        content.Manifest.SceneRendering = {};
+        auto state = std::make_shared<EditorHistoryState>(*content.State);
+        const Engine::AssetHandle rust = state->AssetRegistry.GetAssets().front().Handle;
+        Engine::MaterialAsset solid = *state->MaterialLibrary.Get(rust);
+        solid.Opacity = 1.0f;
+        solid.Transmission = 0.0f;
+        state->MaterialLibrary.Set(rust, solid);
+        content.State = state;
+        std::string bytes;
+        test.Expect(Serialize(content, bytes), "could not serialize");
+        const size_t part = bytes.find("Part Manifest "), text = bytes.find('\n', part) + 1;
+        const size_t end = bytes.find("Part Registry "), added = bytes.find("SceneAmbientOcclusion ");
+        test.Expect(part < text && text < added && added < end
+                && bytes.find("Part Material:" + std::to_string(rust)) < bytes.find("SpiralMaterial 2\n"), "the layout of a copy changed");
+        std::string manifest = bytes.substr(text, added - text);
+        manifest.replace(0, manifest.find('\n'), "SpiralProject 9");
+        const size_t body = bytes.find("Project \"");
+        const std::string earlier = bytes.substr(body, part - body) + "Part Manifest " + std::to_string(manifest.size()) + '\n'
+            + manifest + bytes.substr(end);
+        Copy copy;
+        test.Expect(Deserialize("SpiralRecovery 1\nChecksum " + Engine::Sha256Builder::HashString(earlier) + '\n' + earlier, copy) == ReadStatus::Ok,
+            "a copy with the earlier project and material formats was refused");
+        test.Expect(copy.Manifest.SceneRendering == Engine::SceneRenderingSettings {} && copy.HasScene && copy.EntityCount == 4
+                && copy.Manifest.ColorPipelineSettings == content.Manifest.ColorPipelineSettings && copy.Materials.size() == 1
+                && copy.Materials[0].second.Opacity == 1.0f && copy.Materials[0].second.Transmission == 0.0f,
+            "an earlier copy looks different than when it was written");
+
+        const fs::path deep = test.Root / std::string(120, 'a') / std::string(120, 'b');
+        const fs::path project = deep / "Game.spiralproject";
+        std::string error;
+        bool durable = false;
+        test.Expect(project.native().size() > 260 && Engine::WriteFileAtomically(project, "first", error, &durable) && durable
+                && Engine::WriteFileAtomically(project, "second", error, &durable) && durable && ReadAll(project) == "second",
+            "a long path was not replaced durably: " + error);
+        Store store;
+        store.SetRoot(deep / "Copies");
+        test.Expect(WriteAndWait(store, MakeContent(project)).Error.empty(), "a copy below a long path was not written");
+        std::vector<fs::path> files;
+        if (fs::exists(deep / "Copies"))
+            for (const fs::directory_entry& entry : fs::recursive_directory_iterator(deep / "Copies"))
+                if (entry.path().extension() == ".spiralrecovery")
+                    files.push_back(entry.path());
+        test.Expect(files.size() == 1, "not exactly one copy below a long path");
+        if (files.size() == 1)
+            EndAbruptly(files.front());
+        const FindResult found = store.Find(project);
+        test.Expect(found.Copies.size() == 1 && found.Copies[0].ProjectPath == project, "the copy below a long path was not found");
         return test.Ok;
     }
 
