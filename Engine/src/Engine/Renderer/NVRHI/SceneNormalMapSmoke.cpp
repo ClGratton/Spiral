@@ -17,6 +17,7 @@
 #include <cmath>
 #include <cstddef>
 #include <filesystem>
+#include <iterator>
 #include <string>
 #include <vector>
 
@@ -156,6 +157,81 @@ namespace Engine
 
     namespace
     {
+        // The same dome modelled, and as a normal map on flat quads. The picture of the modelled one
+        // is the reference: it uses no tangent, no texture and no normal map convention.
+        constexpr u32 kReliefSize = 64;
+        constexpr double kReliefHalf = 0.6;
+        enum class ReliefUv { Upright, MirroredV, MirroredU, QuarterTurn };
+        struct ReliefCell
+        {
+            const char* Name;
+            bool Modelled = false;
+            ReliefUv Uv = ReliefUv::Upright;
+            float ScaleX = 1.0f;
+            // Control: a map with its green channel upside down must not look like the dome.
+            bool WrongGreen = false;
+        };
+        constexpr ReliefCell kReliefCells[] {
+            { .Name = "modelled", .Modelled = true },
+            { .Name = "mapped" },
+            { .Name = "mapped-mirrored-v", .Uv = ReliefUv::MirroredV },
+            { .Name = "mapped-mirrored-u", .Uv = ReliefUv::MirroredU },
+            { .Name = "mapped-quarter-turn", .Uv = ReliefUv::QuarterTurn },
+            { .Name = "mapped-negative-scale", .ScaleX = -1.0f },
+            { .Name = "control-wrong-green", .WrongGreen = true }
+        };
+
+        // Unit sphere cap over a square, seen along +Z with +X right and +Y up. A dome looks the
+        // same mirrored or turned, so one map serves every UV layout.
+        MeshArtifact MakeRelief(const ReliefCell& cell)
+        {
+            const u32 steps = cell.Modelled ? 64 : 1;
+            MeshArtifact mesh;
+            mesh.Asset = 1;
+            mesh.SourcePath = "Engine/Generated/ReliefSmoke.mesh";
+            for (u32 row = 0; row <= steps; ++row)
+                for (u32 column = 0; column <= steps; ++column)
+                {
+                    const double u = static_cast<double>(column) / steps, v = static_cast<double>(row) / steps;
+                    const double x = (u * 2.0 - 1.0) * kReliefHalf, y = (1.0 - v * 2.0) * kReliefHalf;
+                    const double height = std::sqrt(1.0 - x * x - y * y);
+                    MeshArtifactVertex vertex;
+                    vertex.Position[0] = static_cast<float>(x);
+                    vertex.Position[1] = static_cast<float>(y);
+                    vertex.Position[2] = cell.Modelled ? static_cast<float>(-height) : 0.0f;
+                    vertex.Normal[0] = cell.Modelled ? static_cast<float>(x) : 0.0f;
+                    vertex.Normal[1] = cell.Modelled ? static_cast<float>(y) : 0.0f;
+                    vertex.Normal[2] = cell.Modelled ? static_cast<float>(-height) : -1.0f;
+                    vertex.UV[0] = static_cast<float>(cell.Uv == ReliefUv::QuarterTurn ? v : cell.Uv == ReliefUv::MirroredU ? 1.0 - u : u);
+                    vertex.UV[1] = static_cast<float>(cell.Uv == ReliefUv::QuarterTurn ? 1.0 - u : cell.Uv == ReliefUv::MirroredV ? 1.0 - v : v);
+                    mesh.Vertices.push_back(vertex);
+                }
+            for (u32 row = 0; row < steps; ++row)
+                for (u32 column = 0; column < steps; ++column)
+                {
+                    const u32 first = row * (steps + 1) + column, below = first + steps + 1;
+                    mesh.Indices.insert(mesh.Indices.end(), { below, first, first + 1, below, first + 1, below + 1 });
+                }
+            mesh.Primitives = {{ 0, 0, 0, mesh.Vertices.size() * sizeof(MeshArtifactVertex), 0, mesh.Indices.size() * sizeof(u32) }};
+            return mesh;
+        }
+
+        // glTF 2.0: red points right in the image, green up, blue out of it.
+        std::vector<u8> MakeReliefMap(bool wrongGreen)
+        {
+            std::vector<u8> texels;
+            const auto encode = [](double value) { return static_cast<u8>(std::lround((value * 0.5 + 0.5) * 255.0)); };
+            for (u32 row = 0; row < kReliefSize; ++row)
+                for (u32 column = 0; column < kReliefSize; ++column)
+                {
+                    const double right = ((column + 0.5) / kReliefSize * 2.0 - 1.0) * kReliefHalf;
+                    const double up = (1.0 - (row + 0.5) / kReliefSize * 2.0) * kReliefHalf;
+                    texels.insert(texels.end(), { encode(right), encode(wrongGreen ? -up : up),
+                        encode(std::sqrt(1.0 - right * right - up * up)), 255 });
+                }
+            return texels;
+        }
+
         // Moves a 12x12 case quad into the unit cell of one part; `back` turns it about Y.
         MeshArtifact MakePart(const SurfaceCase& surface, u32 part, bool back)
         {
@@ -309,6 +385,30 @@ namespace Engine
             if (!materials.Set(materialHandles.back(), material))
                 return fail("material");
         }
+        // No map, the dome's map, and the same map with its green channel upside down.
+        std::array<TextureArtifact, 2> reliefTextures;
+        std::array<AssetHandle, 3> reliefMaterials {};
+        for (size_t index = 0; index < reliefMaterials.size(); ++index)
+        {
+            MaterialAsset material;
+            material.Name = "Relief " + std::to_string(index);
+            material.BaseColor = { kAlbedo, kAlbedo, kAlbedo };
+            material.Roughness = 1.0f;
+            if (index > 0)
+            {
+                NormalizedTextureSource map = texel;
+                map.SourcePath = "Engine/Generated/ReliefSmoke-" + std::to_string(index) + ".rgba8";
+                map.Width = map.Height = kReliefSize;
+                map.Mips = { MakeReliefMap(index == 2) };
+                if (!TextureImporter::CookNormalizedRgba8(map, registry, TextureTargetProfile::RGBAFallback, reliefTextures[index - 1], error))
+                    return fail("relief texture: " + error);
+                material.Textures.Normal = reliefTextures[index - 1].Asset;
+            }
+            reliefMaterials[index] = registry.RegisterAsset(AssetType::Material,
+                "Engine/Generated/ReliefSmoke-" + std::to_string(index) + ".spiralmat", material.Name);
+            if (!materials.Set(reliefMaterials[index], material))
+                return fail("relief material");
+        }
         const std::array<SurfaceCase, kParts> parts {{ { .Name = "part-opaque", .Map = NormalMap::None },
             { .Name = "part-cut-out", .Map = NormalMap::None }, { .Name = "part-two-sided-mapped", .TwoSided = true } }};
         TextureArtifact cutOutTexture;
@@ -367,43 +467,67 @@ namespace Engine
             return buffer && device.UploadBuffer(*buffer, data, size) ? std::move(buffer) : nullptr;
         };
         struct Draw { Scope<RHI::Buffer> Vertices, Indices, Constants; double Expected = 0.0, WrongHandedness = 0.0; };
-        std::vector<Draw> draws;
-        for (size_t index = 0; index < cases.size(); ++index)
+        // Fills the buffers of one draw at `depth`; `zoom` maps half the picture to 1 / zoom units.
+        const auto prepareDraw = [&](const SurfaceCase& surface, MeshArtifact& mesh, AssetHandle material,
+            float depth, float zoom, SceneRasterInstance& instance, Draw& draw)
         {
-            const SurfaceCase& surface = cases[index];
-            MeshArtifact mesh = MakeQuad(surface);
             MaterialTextureBindingSet bindings;
-            if (!EnsureMeshArtifactTangents(mesh, error) || !runtime->ResolveMaterialTextures(materialHandles[index], bindings, error))
-                return fail(std::string(surface.Name) + ": " + error);
-            SceneRasterInstance instance;
+            if (!EnsureMeshArtifactTangents(mesh, error) || !runtime->ResolveMaterialTextures(material, bindings, error))
+                return false;
             instance.MaterialId = 1;
             const Math::Vec3& degrees = surface.RotationDegrees;
             instance.ModelView = Math::Multiply(Math::Multiply(Math::Scale(surface.Scale),
                 Math::RotationYawPitchRoll(Math::DegreesToRadians(degrees.Y), Math::DegreesToRadians(degrees.X),
-                    Math::DegreesToRadians(degrees.Z))), Math::Translation({ 0.0f, 0.0f, 2.0f }));
+                    Math::DegreesToRadians(degrees.Z))), Math::Translation({ 0.0f, 0.0f, depth }));
             // The view is the identity, so world and view space coincide. Depth only has to stay in range.
             Math::Mat4 projection = Math::Mat4::Identity();
+            projection.Values[0] = projection.Values[5] = zoom;
             projection.Values[10] = 0.02f;
             projection.Values[14] = 0.5f;
             instance.ModelViewProjection = Math::Multiply(instance.ModelView, projection);
             SceneSurfaceConstants constants;
             if (!BuildSceneNormalTransform(surface.Scale, degrees, instance.NormalTransform))
-                return fail("normal transform");
+                return false;
             instance.NormalViewTransform = instance.NormalTransform;
             if (!TryBuildSceneSurfaceConstants(instance, bindings, false, constants))
-                return fail("constants");
-            Draw draw;
+                return false;
             draw.Vertices = upload("NormalMapSmoke Vertices", mesh.Vertices.data(),
                 mesh.Vertices.size() * sizeof(MeshArtifactVertex), sizeof(MeshArtifactVertex), RHI::BufferUsage::Vertex);
             draw.Indices = upload("NormalMapSmoke Indices", mesh.Indices.data(), mesh.Indices.size() * sizeof(u32),
                 sizeof(u32), RHI::BufferUsage::Index);
             draw.Constants = upload("NormalMapSmoke Constants", &constants, sizeof(constants), 0, RHI::BufferUsage::Constant);
-            if (!draw.Vertices || !draw.Indices || !draw.Constants)
-                return fail("buffers");
+            return draw.Vertices && draw.Indices && draw.Constants;
+        };
+        std::vector<Draw> draws;
+        for (size_t index = 0; index < cases.size(); ++index)
+        {
+            const SurfaceCase& surface = cases[index];
+            MeshArtifact mesh = MakeQuad(surface);
+            SceneRasterInstance instance;
+            Draw draw;
+            if (!prepareDraw(surface, mesh, materialHandles[index], 2.0f, 1.0f, instance, draw))
+                return fail(std::string(surface.Name) + " draw: " + error);
             const double offset = (kCell / 2 + 0.5) / kCell * 2.0 - 1.0;
             draw.Expected = ExpectedRadiance(surface, mesh, instance.ModelView, offset, -offset, 1.0);
             draw.WrongHandedness = ExpectedRadiance(surface, mesh, instance.ModelView, offset, -offset, -1.0);
             draws.push_back(std::move(draw));
+        }
+
+        struct ReliefDraw { Draw Buffers; u32 IndexCount = 0; };
+        std::vector<ReliefDraw> reliefDraws;
+        for (const ReliefCell& cell : kReliefCells)
+        {
+            MeshArtifact mesh = MakeRelief(cell);
+            // Turned so that the light, which has no Y of its own, tells up from down. Far away, so
+            // that the height of the modelled dome does not change the view direction.
+            SurfaceCase surface { .Name = cell.Name, .Scale = { cell.ScaleX, 1.0f, 1.0f } };
+            SceneRasterInstance instance;
+            ReliefDraw draw;
+            draw.IndexCount = static_cast<u32>(mesh.Indices.size());
+            const size_t material = cell.Modelled ? 0 : cell.WrongGreen ? 2 : 1;
+            if (!prepareDraw(surface, mesh, reliefMaterials[material], 20.0f, 1.0f / 0.42f, instance, draw.Buffers))
+                return fail(std::string(cell.Name) + " draw: " + error);
+            reliefDraws.push_back(std::move(draw));
         }
 
         // The parts go through the same preparation, mesh upload and slot test as a real scene.
@@ -468,20 +592,30 @@ namespace Engine
         depthDescription.Usage = RHI::TextureUsage::DepthStencil;
         const Scope<RHI::Texture> color = device.CreateTexture(colorDescription);
         const Scope<RHI::Texture> depth = device.CreateTexture(depthDescription);
-        const Scope<RHI::CommandList> list = color && depth
+        colorDescription.DebugName = "SceneReliefReadbackV1 Color";
+        colorDescription.Extent = { kReliefSize * static_cast<u32>(std::size(kReliefCells)), kReliefSize };
+        depthDescription.DebugName = "SceneReliefReadbackV1 Depth";
+        depthDescription.Extent = colorDescription.Extent;
+        const Scope<RHI::Texture> reliefColor = device.CreateTexture(colorDescription);
+        const Scope<RHI::Texture> reliefDepth = device.CreateTexture(depthDescription);
+        const Scope<RHI::CommandList> list = color && depth && reliefColor && reliefDepth
             ? device.CreateCommandList(RHI::QueueType::Graphics, "SceneNormalMapReadbackV1") : nullptr;
         RHI::ViewportClear clear;
         clear.Color[0] = clear.Color[1] = clear.Color[2] = 1.0f;
-        if (!list || !list->Begin() || !list->BindViewportOutputs(*color, depth.get())
-            || !list->TransitionTexture(*color, RHI::ResourceState::RenderTarget)
-            || !list->TransitionTexture(*depth, RHI::ResourceState::DepthWrite)
-            || !list->ClearViewportOutputs(clear)
-            || !list->TransitionTexture(*color, RHI::ResourceState::RenderTarget)
-            || !list->TransitionTexture(*depth, RHI::ResourceState::DepthWrite))
+        const auto beginTarget = [&](RHI::Texture& target, RHI::Texture& targetDepth)
+        {
+            if (!list->BindViewportOutputs(target, &targetDepth)
+                || !list->TransitionTexture(target, RHI::ResourceState::RenderTarget)
+                || !list->TransitionTexture(targetDepth, RHI::ResourceState::DepthWrite)
+                || !list->ClearViewportOutputs(clear)
+                || !list->TransitionTexture(target, RHI::ResourceState::RenderTarget)
+                || !list->TransitionTexture(targetDepth, RHI::ResourceState::DepthWrite))
+                return false;
+            list->SetGraphicsPipeline(*pipeline);
+            return runtime->GetBindingTable() && list->BindGraphicsSampledTextureTable(*runtime->GetBindingTable());
+        };
+        if (!list || !list->Begin() || !beginTarget(*color, *depth))
             return fail("recording");
-        list->SetGraphicsPipeline(*pipeline);
-        if (!runtime->GetBindingTable() || !list->BindGraphicsSampledTextureTable(*runtime->GetBindingTable()))
-            return fail("texture table");
         for (size_t index = 0; index < draws.size(); ++index)
         {
             const int left = static_cast<int>(index * kCell);
@@ -502,9 +636,26 @@ namespace Engine
             list->SetGraphicsConstantBuffer(0, *draw.Constants);
             list->DrawIndexed(draw.Range.IndexCount, 1, draw.Range.FirstIndex, draw.Range.BaseVertex, 0);
         }
-        RHI::TextureReadback readback;
-        if (!list->TransitionTexture(*color, RHI::ResourceState::CopySource) || !list->End()
-            || !device.SubmitAndWait(*list) || !device.ReadbackTexture(*color, readback))
+        if (!beginTarget(*reliefColor, *reliefDepth))
+            return fail("relief recording");
+        for (size_t index = 0; index < reliefDraws.size(); ++index)
+        {
+            const int left = static_cast<int>(index * kReliefSize);
+            constexpr int size = static_cast<int>(kReliefSize);
+            list->SetViewport({ static_cast<float>(left), 0.0f, static_cast<float>(size), static_cast<float>(size), 0.0f, 1.0f });
+            list->SetScissorRect({ left, 0, left + size, size });
+            list->SetVertexBuffer(0, *reliefDraws[index].Buffers.Vertices);
+            list->SetIndexBuffer(*reliefDraws[index].Buffers.Indices, RHI::IndexFormat::Uint32);
+            list->SetGraphicsConstantBuffer(0, *reliefDraws[index].Buffers.Constants);
+            list->DrawIndexed(reliefDraws[index].IndexCount, 1, 0, 0, 0);
+        }
+        RHI::TextureReadback readback, reliefReadback;
+        if (!list->TransitionTexture(*color, RHI::ResourceState::CopySource)
+            || !list->TransitionTexture(*reliefColor, RHI::ResourceState::CopySource) || !list->End()
+            || !device.SubmitAndWait(*list) || !device.ReadbackTexture(*color, readback)
+            || !device.ReadbackTexture(*reliefColor, reliefReadback)
+            || reliefReadback.Data.size() < static_cast<size_t>(reliefReadback.RowPitchBytes) * (kReliefSize - 1)
+                + std::size(kReliefCells) * kReliefSize * 4)
             return fail("submission");
 
         bool passed = true;
@@ -545,19 +696,48 @@ namespace Engine
                 Log::Info("SceneMaterialSlotCaseV1 backend=", backendName, " part=", parts[part].Name, " column=", column,
                     " actual=", actual[0], ",", actual[1], ",", actual[2], " expected=", expected[0], ",", expected[1], ",", expected[2]);
             }
-        passed = passed && partsPassed;
+        bool reliefPassed = true;
+        const auto reliefPixel = [&](size_t cell, u32 x, u32 y)
+        {
+            return static_cast<int>(reliefReadback.Data[static_cast<size_t>(y) * reliefReadback.RowPitchBytes
+                + (cell * kReliefSize + x) * 4]);
+        };
+        for (size_t cell = 1; cell < std::size(kReliefCells); ++cell)
+        {
+            int worst = 0, brightest = 0;
+            u32 outside = 0;
+            for (u32 y = 0; y < kReliefSize; ++y)
+                for (u32 x = 0; x < kReliefSize; ++x)
+                {
+                    const int reference = reliefPixel(0, x, y);
+                    const int difference = std::abs(reliefPixel(cell, x, y) - reference);
+                    worst = std::max(worst, difference);
+                    brightest = std::max(brightest, reference);
+                    // 8-bit normals and output: two steps of the map plus one of rounding.
+                    outside += difference > 3 ? 1 : 0;
+                }
+            const bool matches = (kReliefCells[cell].WrongGreen ? outside > kReliefSize * kReliefSize / 4 : outside == 0)
+                && brightest > 100 && brightest < 250;
+            reliefPassed = reliefPassed && matches;
+            Log::Info("SceneReliefCaseV1 backend=", backendName, " case=", kReliefCells[cell].Name, " worst=", worst,
+                " pixelsOutside=", outside, " brightest=", brightest, " result=", matches ? "pass" : "fail");
+        }
+        passed = passed && partsPassed && reliefPassed;
         device.WaitIdle();
         partDraws.clear();
         partBundle.reset();
         runtime->ReleaseAfterDeviceIdle();
         Renderer::ClearArtifactResolvers();
         std::error_code ignored;
-        for (const AssetHandle texture : { normalTexture.Asset, wrongRoleTexture.Asset, cutOutTexture.Asset })
+        for (const AssetHandle texture : { normalTexture.Asset, wrongRoleTexture.Asset, cutOutTexture.Asset,
+            reliefTextures[0].Asset, reliefTextures[1].Asset })
             std::filesystem::remove(GetCookedTextureArtifactPath(texture, TextureTargetProfile::RGBAFallback), ignored);
         Log::Info("SceneNormalMapReadbackV1 backend=", backendName, " cases=", cases.size(),
             " oracle=positions-and-uvs result=", passed ? "pass" : "fail");
         Log::Info("SceneMaterialSlotReadbackV1 backend=", backendName, " mesh=one materials=opaque,cut-out,two-sided-mapped result=",
             partsPassed ? "pass" : "fail");
+        Log::Info("SceneReliefReadbackV1 backend=", backendName, " cases=", std::size(kReliefCells) - 1,
+            " reference=modelled-dome result=", reliefPassed ? "pass" : "fail");
         return passed;
     }
 }
