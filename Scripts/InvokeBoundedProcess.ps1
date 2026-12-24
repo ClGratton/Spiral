@@ -1,5 +1,17 @@
 Set-StrictMode -Version Latest
 
+# The user may be in VR on this PC: a run that uses the GPU waits until SteamVR is closed.
+function Wait-VrClosed([string]$Label) {
+    $Waiting = $false
+    while (Get-Process vrcompositor -ErrorAction SilentlyContinue) {
+        if (!$Waiting) {
+            Write-Host "[$Label] Waiting to start: SteamVR is running."
+            $Waiting = $true
+        }
+        Start-Sleep -Seconds 5
+    }
+}
+
 function Invoke-BoundedProcess {
     param(
         [Parameter(Mandatory = $true)]
@@ -48,6 +60,10 @@ function Invoke-BoundedProcess {
 
     function Save-ProcessDump([int]$ProcessId, [string]$InvocationLabel) {
         Write-Host "[$InvocationLabel] Process dump unavailable: no repository-admitted Windows dump utility is configured."
+    }
+
+    if ($FilePath -match '(Editor|Sandbox)(\.exe)?$' -and $Arguments -notcontains '--headless') {
+        Wait-VrClosed $Label
     }
 
     $Lines = [System.Collections.Generic.List[string]]::new()
