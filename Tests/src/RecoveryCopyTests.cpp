@@ -216,6 +216,8 @@ namespace SpiralTests
         content.State = state;
         content.Manifest.ColorPipelineSettings.ExposureCompensation = 1e-310;
         test.Expect(WriteAndWait(store, content).Error.empty(), "the copy was not written");
+        if (!test.Ok)
+            return false;
         const std::string good = ReadAll(test.Files().front());
 
         auto unreadable = std::make_shared<EditorHistoryState>(*state);

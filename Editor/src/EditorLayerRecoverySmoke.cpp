@@ -631,6 +631,8 @@ void EditorLayer::RunSaveAsTest(const std::filesystem::path& location)
     fs::path away = original;
     away += ".moved";
     fs::rename(original, away);
+    // Before opening, which would import a missing model again from its source.
+    expect(shape() == cookedShape, "the copy came without the files of its model");
     expect(LoadProject(), "the copy does not open");
     expect(describe() == before && shape() == cookedShape, "the copy does not look like the original");
     // Someone cleaned the cooked files away: they are made again from the copy's own source.
