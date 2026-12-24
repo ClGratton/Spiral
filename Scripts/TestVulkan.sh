@@ -533,7 +533,7 @@ for ((ATTEMPT = 1; ATTEMPT <= ITERATIONS; ++ATTEMPT)); do
         echo "Vulkan render smoke did not publish VulkanCompletionHistoryV1 diagnostics on attempt $ATTEMPT/$ITERATIONS." >&2
         exit 1
     fi
-    TIMESTAMP_SCOPE_COUNT=$(grep -Ec 'RenderGraphTimestampScopesV1 backend=Vulkan frame=[0-9]+ scopes=7 raw=ready cpuWaitBetween=no result=pass' "$LOG_FILE" || true)
+    TIMESTAMP_SCOPE_COUNT=$(grep -Ec 'RenderGraphTimestampScopesV1 backend=Vulkan frame=[0-9]+ scopes=8 raw=ready cpuWaitBetween=no result=pass' "$LOG_FILE" || true)
     if [[ "$TIMESTAMP_SCOPE_COUNT" -lt 2 ]]; then
         echo "Vulkan render smoke did not prove completion-gated raw timestamp scopes across consecutive frames on attempt $ATTEMPT/$ITERATIONS." >&2
         exit 1
