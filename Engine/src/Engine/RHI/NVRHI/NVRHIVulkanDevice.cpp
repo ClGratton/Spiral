@@ -18,6 +18,7 @@
     #include <functional>
     #include <optional>
     #include <unordered_map>
+    #include <unordered_set>
     #include <thread>
     #include <vector>
 #endif
@@ -357,6 +358,19 @@ namespace Engine::RHI
                 m_OwnerDevice(ownerDevice),
                 m_QueryCompletion(std::move(queryCompletion)), m_TimestampRetirements(timestampRetirements),
                 m_OwnershipTracker(ownershipTracker), m_TextureOwnershipTracker(textureOwnershipTracker), m_ResolveQueue(std::move(resolveQueue)), m_QueueFamily(std::move(queueFamily)), m_CanUseBuffer(std::move(canUseBuffer)), m_CanUseTexture(std::move(canUseTexture)) {}
+            ~VulkanCommandList() override
+            {
+                // An open NVRHI list and its command buffer reference each other until the
+                // list executes, so a recording that was never submitted would leak both.
+                // Reopening drops the abandoned commands; an empty submission ends the cycle.
+                if (!m_List || m_State == State::Ready || m_State == State::Submitted)
+                    return;
+                if (m_State == State::Recording)
+                    m_List->close();
+                m_List->open();
+                m_List->close();
+                m_Device->executeCommandList(m_List, ConvertQueue(m_QueueType));
+            }
             QueueType GetQueueType() const override { return m_QueueType; }
             bool Begin() override
             {
@@ -378,6 +392,7 @@ namespace Engine::RHI
                 m_Viewport = Viewport {};
                 m_Scissor = ScissorRect {};
                 m_TextureStates.clear();
+                m_TrackedTextures.clear();
                 m_BufferStates.clear();
                 m_UsedBuffers.clear();
                 m_OwnershipOperations.clear();
@@ -413,6 +428,12 @@ namespace Engine::RHI
                         m_State = State::Error;
                         return false;
                     }
+                // NVRHI's own clears, copies and draws may have left a texture in another
+                // layout than the one this recording publishes.
+                for (VulkanTexture* texture : m_TrackedTextures)
+                    if (const ResourceState state = GetTextureState(*texture); state != ResourceState::Unknown)
+                        m_List->setTextureState(texture->Native(), nvrhi::AllSubresources, ConvertState(state));
+                m_List->commitBarriers();
                 m_PublishedTimestampStates.reserve(m_TimestampTransactions.size());
                 m_List->close();
                 m_State = State::Closed;
@@ -448,6 +469,8 @@ namespace Engine::RHI
                 if (nativeDepth) framebuffer.setDepthAttachment(nativeDepth->Native());
                 nvrhi::FramebufferHandle created = m_Device->createFramebuffer(framebuffer);
                 if (!created) return false;
+                TrackTexture(*nativeColor);
+                if (nativeDepth) TrackTexture(*nativeDepth);
                 m_Color = nativeColor; m_Depth = nativeDepth; m_Framebuffer = std::move(created);
                 return true;
             }
@@ -463,6 +486,7 @@ namespace Engine::RHI
                 framebuffer.setDepthAttachment(nativeDepth->Native());
                 nvrhi::FramebufferHandle created = m_Device->createFramebuffer(framebuffer);
                 if (!created) return false;
+                TrackTexture(*nativeDepth);
                 m_Depth = nativeDepth; m_Framebuffer = std::move(created);
                 return true;
             }
@@ -483,6 +507,7 @@ namespace Engine::RHI
                 auto* native = dynamic_cast<VulkanTexture*>(&texture);
                 if (m_State != State::Recording || !native || state == ResourceState::Unknown
                     || (!m_AllowPendingTexture && !CanUseTexture(&texture))) return false;
+                TrackTexture(*native);
                 if (GetTextureState(*native) == state) return true;
                 m_List->setTextureState(native->Native(), nvrhi::AllSubresources, ConvertState(state));
                 m_List->commitBarriers();
@@ -494,8 +519,9 @@ namespace Engine::RHI
                 auto* native = dynamic_cast<VulkanTexture*>(&texture);
                 if (m_State != State::Recording || !native || expectedBefore == ResourceState::Unknown || state == ResourceState::Unknown
                     || (!m_AllowPendingTexture && !CanUseTexture(&texture))) return false;
-                m_List->beginTrackingTextureState(native->Native(), nvrhi::AllSubresources, ConvertState(expectedBefore));
-                if (expectedBefore != state) { m_List->setTextureState(native->Native(), nvrhi::AllSubresources, ConvertState(state)); m_List->commitBarriers(); }
+                TrackTexture(*native, expectedBefore);
+                m_List->setTextureState(native->Native(), nvrhi::AllSubresources, ConvertState(state));
+                m_List->commitBarriers();
                 StageTextureState(*native, state, expectedBefore);
                 return true;
             }
@@ -507,6 +533,7 @@ namespace Engine::RHI
                     || (!m_AllowPendingTexture && !CanUseTexture(&texture))
                     || ValidateTextureWrite(texture.GetDescription(), GetTextureState(*native), write, &plan) != TextureWriteStatus::Valid)
                     return false;
+                TrackTexture(*native);
                 if (plan.WholeSubresource)
                 {
                     m_List->writeTexture(native->Native(), write.ArrayLayer, write.MipLevel, write.Data, static_cast<size_t>(plan.RowPitchBytes));
@@ -662,6 +689,7 @@ namespace Engine::RHI
                         if (!texture || !CanUseTexture(texture)
                             || texture->GetCurrentState() != ResourceState::ShaderResource)
                             return false;
+                        TrackTexture(*texture);
                     }
                     m_TableBindingState = std::move(cached);
                     m_TextureTable = &table;
@@ -704,6 +732,8 @@ namespace Engine::RHI
                 }
                 state->BindingSet = m_Device->createBindingSet(tableBindings, m_Pipeline->TableBindings());
                 if (!state->BindingSet) return false;
+                for (const Ref<Texture>& retained : state->RetainedTextures)
+                    TrackTexture(static_cast<VulkanTexture&>(*retained));
                 m_Pipeline->PublishSampledTextureTableState(state);
                 m_TableBindingState = std::move(state);
                 m_TextureTable = &table;
@@ -720,6 +750,7 @@ namespace Engine::RHI
                     || !HasTextureUsage(texture.GetDescription().Usage, TextureUsage::ShaderResource)
                     || texture.GetDescription().ArrayLayers != 1 || texture.GetDescription().SampleCount != 1)
                     return false;
+                TrackTexture(*native);
                 if (m_CachedFixedBindingSet && m_CachedFixedTexture == native->Native()
                     && m_CachedFixedLayout == m_Pipeline->FixedBindings())
                 {
@@ -944,6 +975,17 @@ namespace Engine::RHI
                 return true;
             }
             nvrhi::ICommandList* Native() const { return m_List; }
+            // Tells NVRHI the layout a texture has when this recording first uses it. The
+            // engine owns that state across recordings; within one, NVRHI's is the exact one.
+            void TrackTexture(VulkanTexture& texture, ResourceState before = ResourceState::Unknown)
+            {
+                if (!m_TrackedTextures.insert(&texture).second)
+                    return;
+                if (before == ResourceState::Unknown)
+                    before = GetTextureState(texture);
+                m_List->beginTrackingTextureState(texture.Native(), nvrhi::AllSubresources,
+                    before == ResourceState::Unknown ? nvrhi::ResourceStates::Common : ConvertState(before));
+            }
             std::vector<PublishedTimestampState> TakePublishedTimestampStates() { return std::move(m_PublishedTimestampStates); }
             const std::vector<RecordedBufferOwnershipOperation>& GetOwnershipOperations() const { return m_OwnershipOperations; }
             const std::vector<RecordedTextureOwnershipOperation>& GetTextureOwnershipOperations() const { return m_TextureOwnershipOperations; }
@@ -1028,10 +1070,17 @@ namespace Engine::RHI
                 if (!IsCrossFamily(operation.Source, operation.Destination))
                 {
                     if (operation.Type == TextureOwnershipOperationType::Acquire && operation.Before != operation.After)
-                    { m_List->beginTrackingTextureState(texture->Native(), nvrhi::AllSubresources, ConvertState(operation.Before)); m_List->setTextureState(texture->Native(), nvrhi::AllSubresources, ConvertState(operation.After)); m_List->commitBarriers(); if (stageState) StageTextureState(*texture, operation.After); }
+                    { TrackTexture(*texture, operation.Before); m_List->setTextureState(texture->Native(), nvrhi::AllSubresources, ConvertState(operation.After)); m_List->commitBarriers(); if (stageState) StageTextureState(*texture, operation.After); }
                     return true;
                 }
                 const VkCommandBuffer commandBuffer = NativeCommandBuffer(); if (!commandBuffer) return false;
+                if (operation.Type == TextureOwnershipOperationType::Release && m_TrackedTextures.erase(texture) != 0)
+                {
+                    // The release below states the Before layout, and End() must not touch
+                    // a texture that then belongs to the other queue.
+                    m_List->setTextureState(texture->Native(), nvrhi::AllSubresources, ConvertState(operation.Before));
+                    m_List->commitBarriers();
+                }
                 const NativeState before = ConvertNativeState(operation.Before), after = ConvertNativeState(operation.After);
                 VkImageMemoryBarrier2 barrier {};
                 barrier.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2;
@@ -1041,7 +1090,7 @@ namespace Engine::RHI
                 barrier.image = reinterpret_cast<VkImage>(texture->Native()->getNativeObject(nvrhi::ObjectTypes::VK_Image).integer); barrier.subresourceRange = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1 };
                 if (texture->GetDescription().TextureFormat == Format::D32Float) barrier.subresourceRange.aspectMask = VK_IMAGE_ASPECT_DEPTH_BIT;
                 VkDependencyInfo dependency {}; dependency.sType = VK_STRUCTURE_TYPE_DEPENDENCY_INFO; dependency.imageMemoryBarrierCount = 1; dependency.pImageMemoryBarriers = &barrier; VULKAN_HPP_DEFAULT_DISPATCHER.vkCmdPipelineBarrier2(commandBuffer, &dependency);
-                m_List->beginTrackingTextureState(texture->Native(), nvrhi::AllSubresources, ConvertState(operation.After));
+                if (operation.Type == TextureOwnershipOperationType::Acquire) TrackTexture(*texture, operation.After);
                 if (stageState && operation.Type == TextureOwnershipOperationType::Acquire) StageTextureState(*texture, operation.After);
                 return true;
             }
@@ -1154,6 +1203,7 @@ namespace Engine::RHI
             std::vector<BufferState> m_BufferStates;
             std::vector<Buffer*> m_UsedBuffers;
             std::vector<Texture*> m_UsedTextures;
+            std::unordered_set<VulkanTexture*> m_TrackedTextures;
             std::vector<PendingTimestampTransaction> m_TimestampTransactions;
             std::vector<PublishedTimestampState> m_PublishedTimestampStates;
             std::vector<RecordedBufferOwnershipOperation> m_OwnershipOperations;
@@ -1227,7 +1277,7 @@ namespace Engine::RHI
                             : HasTextureUsage(description.Usage, TextureUsage::CopyDest)
                                 ? nvrhi::ResourceStates::CopyDest
                                 : nvrhi::ResourceStates::CopySource;
-                nvrhi::TextureDesc d; d.setWidth(description.Extent.Width).setHeight(description.Extent.Height).setMipLevels(description.MipLevels).setArraySize(1).setSampleCount(1).setFormat(format).setDebugName(description.DebugName).enableAutomaticStateTracking(initialState);
+                nvrhi::TextureDesc d; d.setWidth(description.Extent.Width).setHeight(description.Extent.Height).setMipLevels(description.MipLevels).setArraySize(1).setSampleCount(1).setFormat(format).setDebugName(description.DebugName).setInitialState(initialState);
                 d.setIsRenderTarget(HasTextureUsage(description.Usage, TextureUsage::RenderTarget) || HasTextureUsage(description.Usage, TextureUsage::DepthStencil)).setIsUAV(HasTextureUsage(description.Usage, TextureUsage::UnorderedAccess)); d.isShaderResource = HasTextureUsage(description.Usage, TextureUsage::ShaderResource);
                 nvrhi::TextureHandle native = m_Device->createTexture(d);
                 if (!native) return nullptr;
@@ -1241,6 +1291,7 @@ namespace Engine::RHI
                 result->SetCurrentState(trackedInitialState);
                 if (!m_TextureOwnership.Register(*result, QueueType::Graphics, trackedInitialState))
                     return nullptr;
+                m_PendingInitialLayouts.emplace_back(native, initialState);
                 result->SetOwnershipTracker(&m_TextureOwnership);
                 return result;
             }
@@ -1470,7 +1521,7 @@ namespace Engine::RHI
                 if (!list || !list->Begin())
                     return false;
                 auto* nativeList = static_cast<VulkanCommandList*>(list.get());
-                nativeList->Native()->beginTrackingTextureState(texture->Native(), nvrhi::AllSubresources, ConvertState(ResourceState::CopyDest));
+                nativeList->TrackTexture(*texture);
                 for (const TextureSubresourceUpload& subresource : upload.Subresources)
                 {
                     nativeList->Native()->writeTexture(texture->Native(), subresource.ArrayLayer, subresource.MipLevel,
@@ -1499,12 +1550,19 @@ namespace Engine::RHI
                 if (!CalculateTextureSubresourceStorage(d.TextureFormat, extent, tightRowPitch, tightByteSize)
                     || tightRowPitch > std::numeric_limits<u32>::max() || tightByteSize > std::numeric_limits<size_t>::max()) return false;
                 const size_t blockRows = static_cast<size_t>((static_cast<u64>(extent.Height) + layout.Height - 1) / layout.Height);
-                nvrhi::TextureSlice slice;
-                slice.setMipLevel(mipLevel);
-                nvrhi::StagingTextureHandle staging = m_Device->createStagingTexture(texture->Native()->getDesc(), nvrhi::CpuAccessMode::Read); if (!staging) return false;
+                nvrhi::TextureSlice sourceSlice;
+                sourceSlice.setMipLevel(mipLevel);
+                // NVRHI copies with the staging extent as the buffer row length and image
+                // height, which Vulkan requires to be whole blocks; small mips are not.
+                const nvrhi::TextureSlice slice;
+                nvrhi::TextureDesc stagingDescription = texture->Native()->getDesc();
+                stagingDescription.setMipLevels(1)
+                    .setWidth((extent.Width + layout.Width - 1) / layout.Width * layout.Width)
+                    .setHeight((extent.Height + layout.Height - 1) / layout.Height * layout.Height);
+                nvrhi::StagingTextureHandle staging = m_Device->createStagingTexture(stagingDescription, nvrhi::CpuAccessMode::Read); if (!staging) return false;
                 Scope<CommandList> list = CreateCommandList(owner, "Vulkan RHI Texture Readback"); if (!list || !list->Begin()) return false;
-                auto* nativeList = static_cast<VulkanCommandList*>(list.get()); nativeList->Native()->beginTrackingTextureState(texture->Native(), nvrhi::AllSubresources, ConvertState(texture->GetCurrentState()));
-                nativeList->Native()->copyTexture(staging, slice, texture->Native(), slice); if (!list->End() || !SubmitAndWait(*list)) return false;
+                auto* nativeList = static_cast<VulkanCommandList*>(list.get()); nativeList->TrackTexture(*texture);
+                nativeList->Native()->copyTexture(staging, slice, texture->Native(), sourceSlice); if (!list->End() || !SubmitAndWait(*list)) return false;
                 size_t rowPitch = 0;
                 void* mapped = m_Device->mapStagingTexture(staging, slice, nvrhi::CpuAccessMode::Read, &rowPitch);
                 if (!mapped)
@@ -1559,6 +1617,7 @@ namespace Engine::RHI
                 // irreversible native execution below.
                 if (!list->CanMarkSubmitted(CompletionToken { m_CompletionDeviceId, m_NextCompletionSubmissionId }))
                     return {};
+                SubmitPendingInitialLayouts(executionQueue);
                 for (const CompletionToken& dependency : dependencies)
                 {
                     const auto found = FindCompletionEntry(dependency);
@@ -1696,6 +1755,30 @@ namespace Engine::RHI
             VulkanCompletionHistory m_CompletionHistory;
             BufferOwnershipTracker m_BufferOwnership;
             TextureOwnershipTracker m_TextureOwnership;
+            std::vector<std::pair<nvrhi::TextureHandle, nvrhi::ResourceStates>> m_PendingInitialLayouts;
+            nvrhi::CommandListHandle m_InitialLayoutList;
+
+            // A Vulkan image is created in the undefined layout; give new textures the
+            // initial state their description promises before any submission can use them.
+            void SubmitPendingInitialLayouts(nvrhi::CommandQueue consumer)
+            {
+                if (m_PendingInitialLayouts.empty())
+                    return;
+                if (!m_InitialLayoutList)
+                    m_InitialLayoutList = m_Device->createCommandList(nvrhi::CommandListParameters().setEnableImmediateExecution(false));
+                m_InitialLayoutList->open();
+                for (const auto& [texture, state] : m_PendingInitialLayouts)
+                {
+                    m_InitialLayoutList->beginTrackingTextureState(texture, nvrhi::AllSubresources, nvrhi::ResourceStates::Common);
+                    m_InitialLayoutList->setTextureState(texture, nvrhi::AllSubresources, state);
+                }
+                m_InitialLayoutList->commitBarriers();
+                m_InitialLayoutList->close();
+                m_PendingInitialLayouts.clear();
+                const u64 submission = m_Device->executeCommandList(m_InitialLayoutList);
+                if (consumer != nvrhi::CommandQueue::Graphics)
+                    m_CompletionDevice->queueWaitForCommandList(consumer, nvrhi::CommandQueue::Graphics, submission);
+            }
 
             bool CanShareResource(QueueType source, QueueType destination) const
             {
