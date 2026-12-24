@@ -119,9 +119,38 @@ namespace Engine
             const cgltf_accessor* Color = nullptr;
             const cgltf_accessor* Indices = nullptr;
             u32 VertexCount = 0;
+            // Indices in the file, and after strips and fans became separate triangles.
+            u32 SourceIndexCount = 0;
             u32 IndexCount = 0;
             u32 MaterialSlot = 0;
         };
+
+        // Which TEXCOORD set a texture reads and its KHR_texture_transform.
+        struct UvMapping
+        {
+            int Set = 0;
+            float Offset[2] { 0.0f, 0.0f };
+            float Rotation = 0.0f;
+            float Scale[2] { 1.0f, 1.0f };
+
+            bool operator==(const UvMapping&) const = default;
+        };
+
+        UvMapping ReadUvMapping(const cgltf_texture_view& view)
+        {
+            UvMapping mapping;
+            mapping.Set = view.texcoord;
+            if (view.has_transform)
+            {
+                const cgltf_texture_transform& transform = view.transform;
+                if (transform.has_texcoord)
+                    mapping.Set = transform.texcoord;
+                std::copy(std::begin(transform.offset), std::end(transform.offset), mapping.Offset);
+                mapping.Rotation = transform.rotation;
+                std::copy(std::begin(transform.scale), std::end(transform.scale), mapping.Scale);
+            }
+            return mapping;
+        }
 
         struct ViewInfo
         {
@@ -129,11 +158,28 @@ namespace Engine
             MaterialTextureSampler Sampler = MaterialTextureSampler::LinearWrap;
         };
 
+        // Vertex colours met by one material. The engine material has one colour, so it gets
+        // their value when they are all equal and their average otherwise.
+        struct VertexTint
+        {
+            std::array<double, 3> Sum { 0.0, 0.0, 0.0 };
+            std::array<float, 3> Lowest { 1.0f, 1.0f, 1.0f };
+            std::array<float, 3> Highest { 0.0f, 0.0f, 0.0f };
+            u64 Count = 0;
+        };
+
         // One material slot; no source means the glTF default material.
         struct MaterialSlotSource
         {
             const cgltf_material* Source = nullptr;
             ViewInfo BaseColor, Emissive, Normal, MetallicRoughness, Occlusion;
+            // A metallic-roughness image the vertex UVs cannot address; its average is used.
+            ViewInfo AveragedMetallicRoughness;
+            float AverageMetallic = 1.0f;
+            float AverageRoughness = 1.0f;
+            // The one mapping baked into the vertex UVs of this material.
+            UvMapping Uv;
+            VertexTint Tint;
             bool Textured = false;
         };
 
@@ -159,6 +205,113 @@ namespace Engine
         {
             return filter == cgltf_filter_type_linear || filter == cgltf_filter_type_linear_mipmap_nearest
                 || filter == cgltf_filter_type_linear_mipmap_linear;
+        }
+
+        bool HasExtension(char* const* names, cgltf_size count, std::string_view wanted)
+        {
+            return std::any_of(names, names + count,
+                [wanted](const char* name) { return name && wanted == name; });
+        }
+
+        // Extensions that are implemented, or that a static model loses nothing visible without.
+        bool IsHandledExtension(std::string_view name)
+        {
+            return name == "KHR_texture_transform" || name == "KHR_mesh_quantization"
+                || name == "KHR_lights_punctual" || name == "KHR_animation_pointer"
+                || name == "KHR_xmp" || name == "KHR_xmp_json_ld" || name.starts_with("KHR_materials_");
+        }
+
+        // Extensions that only add a second copy of data the file also holds in plain form.
+        bool IsAlternativeStorageExtension(std::string_view name)
+        {
+            return name == "KHR_draco_mesh_compression" || name == "EXT_meshopt_compression"
+                || name == "KHR_meshopt_compression" || name == "KHR_texture_basisu"
+                || name == "EXT_texture_webp" || name == "EXT_texture_avif" || name == "MSFT_texture_dds";
+        }
+
+        const char* ExplainRequiredExtension(std::string_view name)
+        {
+            if (name == "KHR_draco_mesh_compression" || name.ends_with("_meshopt_compression"))
+                return "the geometry is compressed; use a download or export without mesh compression";
+            if (IsAlternativeStorageExtension(name))
+                return "the textures are in a format Spiral cannot read; use a download with PNG or JPEG textures";
+            if (name == "EXT_mesh_gpu_instancing")
+                return "parts of the model are stored once and repeated by the graphics card";
+            return "the file says it cannot be shown correctly without this feature";
+        }
+
+        double LinearDeterminant(const std::array<double, 16>& m)
+        {
+            return m[0] * (m[5] * m[10] - m[9] * m[6]) - m[4] * (m[1] * m[10] - m[9] * m[2])
+                + m[8] * (m[1] * m[6] - m[5] * m[2]);
+        }
+
+        bool IsTriangleType(cgltf_primitive_type type)
+        {
+            return type == cgltf_primitive_type_triangles || type == cgltf_primitive_type_triangle_strip
+                || type == cgltf_primitive_type_triangle_fan;
+        }
+
+        // Area-weighted normals for the primitives that have none, for meshes the strict shared
+        // rule refuses: a triangle without area adds nothing, and a vertex whose triangles cancel
+        // out takes the direction of one of them. False when no triangle has any area.
+        bool DeriveTolerantNormals(MeshArtifact& mesh)
+        {
+            bool anyVisible = false;
+            for (const MeshArtifactPrimitive& primitive : mesh.Primitives)
+            {
+                MeshArtifactVertex* vertices = mesh.Vertices.data() + primitive.VertexByteOffset / sizeof(MeshArtifactVertex);
+                const u32 firstVertex = static_cast<u32>(primitive.VertexByteOffset / sizeof(MeshArtifactVertex));
+                const size_t vertexCount = static_cast<size_t>(primitive.VertexByteSize / sizeof(MeshArtifactVertex));
+                const u32* indices = mesh.Indices.data() + primitive.IndexByteOffset / sizeof(u32);
+                const size_t indexCount = static_cast<size_t>(primitive.IndexByteSize / sizeof(u32));
+                if (vertices[0].Normal[0] != 0.0f || vertices[0].Normal[1] != 0.0f || vertices[0].Normal[2] != 0.0f)
+                {
+                    anyVisible = true;
+                    continue;
+                }
+                std::vector<std::array<double, 3>> sums(vertexCount), faces(vertexCount);
+                for (size_t index = 0; index < indexCount; index += 3)
+                {
+                    const float* a = vertices[indices[index] - firstVertex].Position;
+                    const float* b = vertices[indices[index + 1] - firstVertex].Position;
+                    const float* c = vertices[indices[index + 2] - firstVertex].Position;
+                    const double ab[3] { double(b[0]) - a[0], double(b[1]) - a[1], double(b[2]) - a[2] };
+                    const double ac[3] { double(c[0]) - a[0], double(c[1]) - a[1], double(c[2]) - a[2] };
+                    const std::array<double, 3> face { ab[1] * ac[2] - ab[2] * ac[1],
+                        ab[2] * ac[0] - ab[0] * ac[2], ab[0] * ac[1] - ab[1] * ac[0] };
+                    if (face[0] == 0.0 && face[1] == 0.0 && face[2] == 0.0)
+                        continue;
+                    anyVisible = true;
+                    for (size_t corner = 0; corner < 3; ++corner)
+                    {
+                        const size_t vertex = indices[index + corner] - firstVertex;
+                        faces[vertex] = face;
+                        for (size_t axis = 0; axis < 3; ++axis)
+                            sums[vertex][axis] += face[axis];
+                    }
+                }
+                for (size_t vertex = 0; vertex < vertexCount; ++vertex)
+                {
+                    const auto length = [](const std::array<double, 3>& value)
+                    {
+                        return std::sqrt(value[0] * value[0] + value[1] * value[1] + value[2] * value[2]);
+                    };
+                    std::array<double, 3> normal = sums[vertex];
+                    if (length(normal) <= 1e-6 * length(faces[vertex]))
+                        normal = faces[vertex];
+                    double scale = length(normal);
+                    // Only triangles without area use this vertex, so its normal is never seen.
+                    if (scale == 0.0)
+                    {
+                        normal = { 0.0, 1.0, 0.0 };
+                        scale = 1.0;
+                    }
+                    for (size_t axis = 0; axis < 3; ++axis)
+                        vertices[vertex].Normal[axis] = static_cast<float>(normal[axis] / scale);
+                }
+            }
+            return anyVisible;
         }
 
         class PrepareSession
@@ -197,6 +350,37 @@ namespace Engine
                 return false;
             }
 
+            // One line for the user about something ignored or approximated. The same text on
+            // several materials becomes one line that names them.
+            void Note(std::string_view text, const cgltf_material* material = nullptr)
+            {
+                auto known = std::find_if(m_Notes.begin(), m_Notes.end(),
+                    [text](const auto& note) { return note.first == text; });
+                if (known == m_Notes.end())
+                    known = m_Notes.insert(m_Notes.end(), { std::string(text), {} });
+                if (!material)
+                    return;
+                std::string name = "\"" + SanitizeName(material->name ? material->name : "", "unnamed") + "\"";
+                if (std::find(known->second.begin(), known->second.end(), name) == known->second.end())
+                    known->second.push_back(std::move(name));
+            }
+
+            std::vector<std::string> DescribeNotes() const
+            {
+                constexpr size_t kNamed = 6;
+                std::vector<std::string> lines;
+                for (const auto& [text, names] : m_Notes)
+                {
+                    std::string line = text;
+                    for (size_t index = 0; index < std::min(names.size(), kNamed); ++index)
+                        line += (index == 0 ? ": " : ", ") + names[index];
+                    if (names.size() > kNamed)
+                        line += " and " + std::to_string(names.size() - kNamed) + " more";
+                    lines.push_back(std::move(line));
+                }
+                return lines;
+            }
+
             bool Poll()
             {
                 if (m_Options.IsCancelled && m_Options.IsCancelled())
@@ -233,6 +417,7 @@ namespace Engine
                 local.VertexCount = static_cast<u32>(local.Mesh.Vertices.size());
                 local.TriangleCount = static_cast<u32>(m_TotalIndices / 3);
                 local.PrimitiveInstanceCount = static_cast<u32>(m_Instances.size());
+                local.Notices = DescribeNotes();
                 if (!Checkpoint(FabGltfStage::Completed, {}))
                     return false;
                 out = std::move(local);
@@ -423,31 +608,36 @@ namespace Engine
             bool CheckDocumentPolicy()
             {
                 const cgltf_data& data = *m_Data;
-                if (data.extensions_required_count > 0)
-                    return Fail(std::string("required glTF extension is not supported: ")
-                        + (data.extensions_required[0] ? data.extensions_required[0] : "?"));
-                if (data.skins_count > 0)
-                    return Fail("skins are not supported");
-                if (data.animations_count > 0)
-                    return Fail("animations are not supported");
+                for (cgltf_size index = 0; index < data.extensions_required_count; ++index)
+                {
+                    const std::string_view name = data.extensions_required[index] ? data.extensions_required[index] : "?";
+                    if (!IsHandledExtension(name))
+                        return Fail("required glTF extension is not supported: " + SanitizeName(name, "?") + " ("
+                            + ExplainRequiredExtension(name) + ")");
+                }
+                m_Quantized = HasExtension(data.extensions_used, data.extensions_used_count, "KHR_mesh_quantization")
+                    || HasExtension(data.extensions_required, data.extensions_required_count, "KHR_mesh_quantization");
                 if (data.nodes_count > m_Options.Limits.MaximumNodeCount)
                     return Fail("glTF node count exceeds the configured limit");
-                for (cgltf_size index = 0; index < data.buffer_views_count; ++index)
-                    if (data.buffer_views[index].has_meshopt_compression)
-                        return Fail("compressed geometry is not supported");
+                // The file must carry a plain copy of geometry whose compression it only lists as used.
                 for (cgltf_size index = 0; index < data.meshes_count; ++index)
-                {
-                    const cgltf_mesh& mesh = data.meshes[index];
-                    if (mesh.weights_count > 0)
-                        return Fail("morph targets are not supported");
-                    for (cgltf_size primitive = 0; primitive < mesh.primitives_count; ++primitive)
+                    for (cgltf_size primitive = 0; primitive < data.meshes[index].primitives_count; ++primitive)
                     {
-                        if (mesh.primitives[primitive].targets_count > 0)
-                            return Fail("morph targets are not supported");
-                        if (mesh.primitives[primitive].has_draco_mesh_compression)
-                            return Fail("compressed geometry is not supported");
+                        const cgltf_primitive& source = data.meshes[index].primitives[primitive];
+                        const auto absent = [](const cgltf_accessor* accessor) { return accessor && !accessor->buffer_view; };
+                        if (source.has_draco_mesh_compression
+                            && (absent(source.indices) || std::any_of(source.attributes, source.attributes + source.attributes_count,
+                                [&absent](const cgltf_attribute& attribute) { return absent(attribute.data); })))
+                            return Fail("compressed geometry is not supported; use a download or export without mesh compression");
                     }
-                }
+                if (data.animations_count > 0)
+                    Note("animations are left out; the model keeps its rest pose");
+                if (data.variants_count > 0)
+                    Note("alternative looks (material variants) are left out; the default one is used");
+                for (cgltf_size index = 0; index < data.extensions_used_count; ++index)
+                    if (const std::string_view name = data.extensions_used[index] ? data.extensions_used[index] : "?";
+                        !IsHandledExtension(name) && !IsAlternativeStorageExtension(name))
+                        Note("an extra feature of the file is ignored: " + SanitizeName(name, "?"));
                 return true;
             }
 
@@ -457,10 +647,14 @@ namespace Engine
                 const cgltf_scene* scene = data.scene;
                 if (!scene)
                 {
-                    if (data.scenes_count != 1)
-                        return Fail("glTF has no default scene and does not contain exactly one scene");
+                    if (data.scenes_count == 0)
+                        return Fail("glTF has no default scene and contains no scene");
                     scene = &data.scenes[0];
                 }
+                if (data.scenes_count > 1)
+                    Note("the file holds several scenes; only its main one is imported");
+                bool skippedEmptySize = false;
+                bool skippedLines = false;
                 std::vector<u8> visited(data.nodes_count, 0);
                 m_NodeWorld.assign(data.nodes_count, std::array<double, 16> {});
                 // Each entry carries the parent it was reached through; that, not node->parent, is
@@ -498,18 +692,39 @@ namespace Engine
                                 }
                         }
                         else
+                            // glTF is right-handed and the engine left-handed. Mirroring X keeps the
+                            // model's up (+Y) and front (+Z); the negative determinant this gives every
+                            // node makes the bake turn the winding and tangents around with it.
                             for (size_t index = 0; index < 16; ++index)
-                                world[index] = local[index];
+                                world[index] = index % 4 == 0 ? -local[index] : local[index];
                     }
-                    if (node->skin || node->weights_count > 0)
-                        return Fail(node->skin ? "skins are not supported" : "morph targets are not supported");
+                    if (node->skin)
+                        return Fail("skins are not supported: this model is rigged to a skeleton; use a static version");
                     if (node->has_mesh_gpu_instancing)
-                        return Fail("EXT_mesh_gpu_instancing is not supported");
-                    if (node->mesh)
+                        return Fail("EXT_mesh_gpu_instancing is not supported: most copies of a repeated part would be missing");
+                    if (node->light || node->camera)
+                        Note("lights and cameras in the file are left out");
+                    const double determinant = LinearDeterminant(m_NodeWorld[nodeIndex]);
+                    if (node->mesh && !std::isfinite(determinant))
+                        return Fail("node transform is singular or not finite");
+                    if (node->mesh && determinant == 0.0)
+                    {
+                        skippedEmptySize = true;
+                        Note("parts scaled to zero size are left out");
+                    }
+                    else if (node->mesh)
                     {
                         const u32 meshIndex = static_cast<u32>(node->mesh - data.meshes);
                         for (cgltf_size primitive = 0; primitive < node->mesh->primitives_count; ++primitive)
                         {
+                            if (!IsTriangleType(node->mesh->primitives[primitive].type))
+                            {
+                                skippedLines = true;
+                                Note("loose points and lines are left out");
+                                continue;
+                            }
+                            if (node->mesh->primitives[primitive].targets_count > 0)
+                                Note("shape changes (morph targets) are left out; the base shape is used");
                             if (m_Instances.size() >= m_Options.Limits.MaximumPrimitiveInstances)
                                 return Fail("primitive instance count exceeds the configured limit");
                             PrimitiveInstance instance;
@@ -523,48 +738,53 @@ namespace Engine
                         stack.emplace_back(node->children[child - 1], node);
                 }
                 if (m_Instances.empty())
-                    return Fail("selected glTF scene contains no renderable mesh");
+                    return Fail(skippedEmptySize ? "node transform is singular: every part is scaled to zero size"
+                        : skippedLines ? "only triangle primitives are supported; the model holds only points or lines"
+                        : "selected glTF scene contains no renderable mesh");
                 return true;
             }
 
-            bool MapSampler(const cgltf_sampler* sampler, MaterialTextureSampler& mapped)
+            bool MapSampler(const cgltf_sampler* sampler, const cgltf_material& material, MaterialTextureSampler& mapped)
             {
                 if (!sampler)
                 {
                     mapped = MaterialTextureSampler::LinearWrap;
                     return true;
                 }
-                const bool repeat = sampler->wrap_s == cgltf_wrap_mode_repeat && sampler->wrap_t == cgltf_wrap_mode_repeat;
-                const bool clamp = sampler->wrap_s == cgltf_wrap_mode_clamp_to_edge
-                    && sampler->wrap_t == cgltf_wrap_mode_clamp_to_edge;
-                if (!repeat && !clamp)
-                    return Fail("unsupported texture sampler wrap mode");
+                for (const cgltf_wrap_mode mode : { sampler->wrap_s, sampler->wrap_t })
+                    if (mode != cgltf_wrap_mode_repeat && mode != cgltf_wrap_mode_clamp_to_edge
+                        && mode != cgltf_wrap_mode_mirrored_repeat)
+                        return Fail("unsupported texture sampler wrap mode");
                 const cgltf_filter_type magnify = sampler->mag_filter;
                 const cgltf_filter_type minify = sampler->min_filter;
-                const bool minifyKnown = minify == cgltf_filter_type_undefined
-                    || IsNearestFilterFamily(minify) || IsLinearFilterFamily(minify);
-                bool point = false;
-                if (magnify == cgltf_filter_type_nearest)
-                    point = true;
-                else if (magnify != cgltf_filter_type_undefined && magnify != cgltf_filter_type_linear)
+                if (magnify != cgltf_filter_type_undefined && magnify != cgltf_filter_type_nearest
+                    && magnify != cgltf_filter_type_linear)
                     return Fail("unsupported texture sampler filter");
-                if (!minifyKnown || (point ? IsLinearFilterFamily(minify) : IsNearestFilterFamily(minify)))
+                if (minify != cgltf_filter_type_undefined && !IsNearestFilterFamily(minify) && !IsLinearFilterFamily(minify))
                     return Fail("unsupported texture sampler filter combination");
-                mapped = point ? (repeat ? MaterialTextureSampler::PointWrap : MaterialTextureSampler::PointClamp)
-                    : (repeat ? MaterialTextureSampler::LinearWrap : MaterialTextureSampler::LinearClamp);
+                const bool clamp = sampler->wrap_s == cgltf_wrap_mode_clamp_to_edge
+                    && sampler->wrap_t == cgltf_wrap_mode_clamp_to_edge;
+                if (sampler->wrap_s == cgltf_wrap_mode_mirrored_repeat || sampler->wrap_t == cgltf_wrap_mode_mirrored_repeat)
+                    Note("mirrored texture tiling is drawn as plain tiling", &material);
+                else if (sampler->wrap_s != sampler->wrap_t)
+                    Note("textures that tile in one direction only are tiled in both", &material);
+                const bool point = magnify == cgltf_filter_type_nearest;
+                if (magnify != cgltf_filter_type_undefined
+                    && (point ? IsLinearFilterFamily(minify) : IsNearestFilterFamily(minify)))
+                    Note("mixed sharp and smooth texture filtering is simplified", &material);
+                mapped = point ? (clamp ? MaterialTextureSampler::PointClamp : MaterialTextureSampler::PointWrap)
+                    : (clamp ? MaterialTextureSampler::LinearClamp : MaterialTextureSampler::LinearWrap);
                 return true;
             }
 
-            bool ReadView(const cgltf_texture_view& view, std::string_view what, ViewInfo& info)
+            bool ReadView(const cgltf_texture_view& view, const cgltf_material& material, std::string_view what, ViewInfo& info)
             {
-                if (view.texcoord != 0)
-                    return Fail(std::string(what) + " texture uses a TEXCOORD set other than 0");
-                if (view.has_transform)
-                    return Fail(std::string(what) + " texture uses the unsupported KHR_texture_transform extension");
+                if (!view.texture)
+                    return true;
                 if (!view.texture->image)
                     return Fail(std::string(what) + " texture has no PNG or JPEG image source");
                 info.Image = view.texture->image;
-                if (!MapSampler(view.texture->sampler, info.Sampler))
+                if (!MapSampler(view.texture->sampler, material, info.Sampler))
                 {
                     m_Error = std::string(what) + " texture: " + m_Error;
                     return false;
@@ -598,37 +818,109 @@ namespace Engine
                 return true;
             }
 
+            // Names what the engine material cannot express; settings that change nothing stay silent.
+            void NoteMaterialExtensions(const cgltf_material& material)
+            {
+                const auto differs = [](const float (&color)[3], float neutral)
+                {
+                    return color[0] != neutral || color[1] != neutral || color[2] != neutral;
+                };
+                const cgltf_specular& specular = material.specular;
+                const std::pair<bool, const char*> ignored[] = {
+                    { material.has_clearcoat && material.clearcoat.clearcoat_factor > 0.0f, "the clear coat layer is not drawn" },
+                    { material.has_transmission && material.transmission.transmission_factor > 0.0f, "see-through glass is drawn solid" },
+                    { material.has_volume && material.volume.thickness_factor > 0.0f, "colour from the thickness of glass is not drawn" },
+                    { material.has_dispersion && material.dispersion.dispersion > 0.0f, "colour splitting in glass is not drawn" },
+                    { material.has_diffuse_transmission && material.diffuse_transmission.diffuse_transmission_factor > 0.0f,
+                        "light shining through thin parts is not drawn" },
+                    { material.has_sheen && differs(material.sheen.sheen_color_factor, 0.0f), "the fabric sheen is not drawn" },
+                    { material.has_iridescence && material.iridescence.iridescence_factor > 0.0f, "the rainbow film (iridescence) is not drawn" },
+                    { material.has_anisotropy && material.anisotropy.anisotropy_strength != 0.0f,
+                        "stretched highlights (brushed metal) are drawn round" },
+                    { (material.has_ior && material.ior.ior != 1.5f) || (material.has_specular
+                        && (specular.specular_factor != 1.0f || differs(specular.specular_color_factor, 1.0f)
+                            || specular.specular_texture.texture || specular.specular_color_texture.texture)),
+                        "a custom reflection strength is replaced by the standard one" } };
+                for (const auto& [active, text] : ignored)
+                    if (active)
+                        Note(text, &material);
+                for (cgltf_size index = 0; index < material.extensions_count; ++index)
+                    if (material.extensions[index].name)
+                        Note("an extra material feature is ignored (" + SanitizeName(material.extensions[index].name, "?") + ")", &material);
+            }
+
+            // Rewrites the parsed material into what the engine material can express, so that the
+            // rest of the cook reads plain metallic-roughness values, then reads its textures.
             bool ResolveMaterial(MaterialSlotSource& slot)
             {
-                const cgltf_material& material = *slot.Source;
-                if (material.has_pbr_specular_glossiness) return Fail("unsupported material extension: KHR_materials_pbrSpecularGlossiness");
-                if (material.has_clearcoat) return Fail("unsupported material extension: KHR_materials_clearcoat");
-                if (material.has_transmission) return Fail("unsupported material extension: KHR_materials_transmission");
-                if (material.has_volume) return Fail("unsupported material extension: KHR_materials_volume");
-                if (material.has_ior) return Fail("unsupported material extension: KHR_materials_ior");
-                if (material.has_specular) return Fail("unsupported material extension: KHR_materials_specular");
-                if (material.has_sheen) return Fail("unsupported material extension: KHR_materials_sheen");
-                if (material.has_emissive_strength) return Fail("unsupported material extension: KHR_materials_emissive_strength");
-                if (material.has_iridescence) return Fail("unsupported material extension: KHR_materials_iridescence");
-                if (material.has_diffuse_transmission) return Fail("unsupported material extension: KHR_materials_diffuse_transmission");
-                if (material.has_anisotropy) return Fail("unsupported material extension: KHR_materials_anisotropy");
-                if (material.has_dispersion) return Fail("unsupported material extension: KHR_materials_dispersion");
-                if (material.unlit) return Fail("unsupported material extension: KHR_materials_unlit");
+                cgltf_material& material = m_Data->materials[slot.Source - m_Data->materials];
+                cgltf_pbr_metallic_roughness& surface = material.pbr_metallic_roughness;
+                NoteMaterialExtensions(material);
+                if (material.has_pbr_specular_glossiness && !material.has_pbr_metallic_roughness)
+                {
+                    const cgltf_pbr_specular_glossiness& glossy = material.pbr_specular_glossiness;
+                    Note("an older kind of material (specular-glossiness) is approximated; metal parts may look like plastic", &material);
+                    surface.base_color_texture = glossy.diffuse_texture;
+                    std::copy(std::begin(glossy.diffuse_factor), std::end(glossy.diffuse_factor), surface.base_color_factor);
+                    surface.metallic_factor = 0.0f;
+                    surface.roughness_factor = 1.0f - glossy.glossiness_factor;
+                }
+                else if (material.has_pbr_specular_glossiness)
+                    Note("the file's standard material is used instead of its specular-glossiness one", &material);
+                if (material.unlit)
+                {
+                    // An unlit surface shows its base colour and nothing else.
+                    surface.metallic_roughness_texture.texture = nullptr;
+                    material.normal_texture.texture = nullptr;
+                    material.occlusion_texture.texture = nullptr;
+                    material.emissive_texture.texture = nullptr;
+                    std::fill(std::begin(material.emissive_factor), std::end(material.emissive_factor), 0.0f);
+                }
+                if (material.normal_texture.texture && (material.normal_texture.scale < 0.0f || material.normal_texture.scale > 4.0f))
+                {
+                    Note("the strength of the surface bumps is limited to 0..4", &material);
+                    material.normal_texture.scale = std::clamp(material.normal_texture.scale, 0.0f, 4.0f);
+                }
 
-                if (material.pbr_metallic_roughness.base_color_texture.texture
-                    && !ReadView(material.pbr_metallic_roughness.base_color_texture, "base color", slot.BaseColor))
-                    return false;
-                if (material.emissive_texture.texture && !ReadView(material.emissive_texture, "emissive", slot.Emissive))
-                    return false;
-                if (material.normal_texture.texture && !ReadView(material.normal_texture, "normal", slot.Normal))
-                    return false;
-                if (material.pbr_metallic_roughness.metallic_roughness_texture.texture
-                    && !ReadView(material.pbr_metallic_roughness.metallic_roughness_texture, "metallic-roughness", slot.MetallicRoughness))
-                    return false;
-                if (material.occlusion_texture.texture && !ReadView(material.occlusion_texture, "occlusion", slot.Occlusion))
-                    return false;
-                slot.Textured = slot.BaseColor.Image || slot.Emissive.Image || slot.Normal.Image
-                    || slot.MetallicRoughness.Image || slot.Occlusion.Image;
+                struct Use
+                {
+                    cgltf_texture_view* View;
+                    const char* Name;
+                    ViewInfo* Info;
+                };
+                // Most visible first: the first one decides the mapping baked into the vertices.
+                const Use uses[] = { { &surface.base_color_texture, "base color", &slot.BaseColor },
+                    { &material.normal_texture, "normal", &slot.Normal },
+                    { &surface.metallic_roughness_texture, "metallic-roughness", &slot.MetallicRoughness },
+                    { &material.emissive_texture, "emissive", &slot.Emissive },
+                    { &material.occlusion_texture, "occlusion", &slot.Occlusion } };
+                for (const Use& use : uses)
+                {
+                    if (!ReadView(*use.View, material, use.Name, *use.Info))
+                        return false;
+                    if (!use.Info->Image)
+                        continue;
+                    const UvMapping mapping = ReadUvMapping(*use.View);
+                    if (!slot.Textured)
+                        slot.Uv = mapping;
+                    slot.Textured = true;
+                    if (mapping == slot.Uv)
+                        continue;
+                    // The engine vertex has one UV pair.
+                    if (use.Info == &slot.MetallicRoughness)
+                    {
+                        Note("the metal and roughness texture is replaced by its average, because it is placed differently from the main texture", &material);
+                        slot.AveragedMetallicRoughness = *use.Info;
+                    }
+                    else
+                    {
+                        Note(std::string("the ") + use.Name + " texture is left out, because it is placed differently from the main texture", &material);
+                        if (use.Info == &slot.Emissive)
+                            std::fill(std::begin(material.emissive_factor), std::end(material.emissive_factor), 0.0f);
+                    }
+                    *use.Info = {};
+                    use.View->texture = nullptr;
+                }
                 return true;
             }
 
@@ -636,6 +928,17 @@ namespace Engine
             {
                 return accessor.type == type && accessor.component_type == cgltf_component_type_r_32f
                     && !accessor.normalized;
+            }
+
+            // The integer vertex formats KHR_mesh_quantization adds to the core ones.
+            bool IsQuantizedVec(const cgltf_accessor& accessor, cgltf_type type, bool direction) const
+            {
+                const bool isSigned = accessor.component_type == cgltf_component_type_r_8
+                    || accessor.component_type == cgltf_component_type_r_16;
+                const bool isUnsigned = accessor.component_type == cgltf_component_type_r_8u
+                    || accessor.component_type == cgltf_component_type_r_16u;
+                return m_Quantized && accessor.type == type
+                    && (direction ? isSigned && accessor.normalized : isSigned || isUnsigned);
             }
 
             bool ValidateInstances()
@@ -647,8 +950,7 @@ namespace Engine
                 for (PrimitiveInstance& instance : m_Instances)
                 {
                     const cgltf_primitive& primitive = data.meshes[instance.MeshIndex].primitives[instance.PrimitiveIndex];
-                    if (primitive.type != cgltf_primitive_type_triangles)
-                        return Fail("only triangle primitives are supported");
+                    const UvMapping& mapping = m_Materials[instance.MaterialSlot].Uv;
                     for (cgltf_size index = 0; index < primitive.attributes_count; ++index)
                     {
                         const cgltf_attribute& attribute = primitive.attributes[index];
@@ -669,26 +971,28 @@ namespace Engine
                                     instance.Tangent = attribute.data;
                                 break;
                             case cgltf_attribute_type_texcoord:
-                                if (attribute.index == 0)
+                                if (attribute.index == mapping.Set)
                                     instance.Uv = attribute.data;
                                 break;
                             case cgltf_attribute_type_color:
                                 if (attribute.index == 0)
                                     instance.Color = attribute.data;
                                 break;
-                            case cgltf_attribute_type_joints:
-                            case cgltf_attribute_type_weights:
-                                return Fail("skinned vertex attributes are not supported");
                             default:
                                 break;
                         }
                     }
-                    if (!instance.Position || !IsFloatVec(*instance.Position, cgltf_type_vec3))
+                    if (!instance.Position || !(IsFloatVec(*instance.Position, cgltf_type_vec3)
+                        || IsQuantizedVec(*instance.Position, cgltf_type_vec3, false)))
                         return Fail("primitive POSITION must be a FLOAT VEC3 accessor");
-                    if (instance.Normal && !IsFloatVec(*instance.Normal, cgltf_type_vec3))
+                    if (instance.Normal && !IsFloatVec(*instance.Normal, cgltf_type_vec3)
+                        && !IsQuantizedVec(*instance.Normal, cgltf_type_vec3, true))
                         return Fail("primitive NORMAL must be a FLOAT VEC3 accessor");
-                    // glTF ignores tangents without normals; an unusable accessor is regenerated.
-                    if (instance.Tangent && (!instance.Normal || !IsFloatVec(*instance.Tangent, cgltf_type_vec4)
+                    // glTF ignores tangents without normals; an unusable accessor is regenerated, and so
+                    // are tangents that no longer follow U once the texture is turned or mirrored.
+                    if (instance.Tangent && (!instance.Normal || mapping.Rotation != 0.0f
+                        || mapping.Scale[0] < 0.0f || mapping.Scale[1] < 0.0f
+                        || !(IsFloatVec(*instance.Tangent, cgltf_type_vec4) || IsQuantizedVec(*instance.Tangent, cgltf_type_vec4, true))
                         || instance.Tangent->count != instance.Position->count))
                         instance.Tangent = nullptr;
                     if (instance.Uv)
@@ -696,11 +1000,12 @@ namespace Engine
                         const cgltf_accessor& uv = *instance.Uv;
                         const bool normalizedInteger = uv.normalized
                             && (uv.component_type == cgltf_component_type_r_8u || uv.component_type == cgltf_component_type_r_16u);
-                        if (uv.type != cgltf_type_vec2 || !(IsFloatVec(uv, cgltf_type_vec2) || normalizedInteger))
-                            return Fail("primitive TEXCOORD_0 must be a VEC2 FLOAT or normalized unsigned accessor");
+                        if (uv.type != cgltf_type_vec2 || !(IsFloatVec(uv, cgltf_type_vec2) || normalizedInteger
+                                || IsQuantizedVec(uv, cgltf_type_vec2, false)))
+                            return Fail("primitive TEXCOORD_" + std::to_string(mapping.Set) + " must be a VEC2 FLOAT or normalized unsigned accessor");
                     }
                     else if (m_Materials[instance.MaterialSlot].Textured)
-                        return Fail("textured material requires TEXCOORD_0");
+                        return Fail("textured material requires TEXCOORD_" + std::to_string(mapping.Set));
                     if (instance.Color)
                     {
                         const cgltf_accessor& color = *instance.Color;
@@ -714,19 +1019,23 @@ namespace Engine
                         needsNormals = true;
 
                     const u64 vertices = instance.Position->count;
-                    const u64 indices = primitive.indices ? primitive.indices->count : vertices;
-                    if (vertices == 0 || indices == 0 || indices % 3 != 0)
+                    const u64 sourceIndices = primitive.indices ? primitive.indices->count : vertices;
+                    const bool separate = primitive.type == cgltf_primitive_type_triangles;
+                    if (vertices == 0 || sourceIndices < 3 || (separate && sourceIndices % 3 != 0)
+                        || sourceIndices > std::numeric_limits<u32>::max())
                         return Fail("primitive has no triangles or a non-multiple-of-three index count");
+                    const u64 indices = separate ? sourceIndices : (sourceIndices - 2) * 3;
                     if (vertices > m_Options.Limits.MaximumVertices - vertexTotal
                         || indices > m_Options.Limits.MaximumIndices - indexTotal
                         || vertices > std::numeric_limits<u32>::max() || indices > std::numeric_limits<u32>::max())
                         return Fail("vertex or index count exceeds the configured limit");
                     instance.VertexCount = static_cast<u32>(vertices);
+                    instance.SourceIndexCount = static_cast<u32>(sourceIndices);
                     instance.IndexCount = static_cast<u32>(indices);
                     vertexTotal += vertices;
                     indexTotal += indices;
                     m_MaxInstanceVertices = std::max<u64>(m_MaxInstanceVertices, vertices);
-                    m_MaxInstanceIndices = std::max<u64>(m_MaxInstanceIndices, indices);
+                    m_MaxInstanceIndices = std::max<u64>(m_MaxInstanceIndices, sourceIndices);
                 }
                 if (vertexTotal > std::numeric_limits<u32>::max() / 2 || indexTotal > std::numeric_limits<u32>::max() / 2)
                     return Fail("vertex or index count exceeds the configured limit");
@@ -777,13 +1086,15 @@ namespace Engine
                         return false;
                     const size_t vertexCount = instance.VertexCount;
                     const size_t indexCount = instance.IndexCount;
+                    const size_t sourceIndexCount = instance.SourceIndexCount;
+                    MaterialSlotSource& slot = m_Materials[instance.MaterialSlot];
                     const cgltf_primitive& primitive = data.meshes[instance.MeshIndex].primitives[instance.PrimitiveIndex];
                     if (cgltf_accessor_unpack_floats(instance.Position, positions.data(), vertexCount * 3) != vertexCount * 3)
                         return Fail("POSITION accessor could not be read");
                     if (instance.Normal && cgltf_accessor_unpack_floats(instance.Normal, normals.data(), vertexCount * 3) != vertexCount * 3)
                         return Fail("NORMAL accessor could not be read");
                     if (instance.Uv && cgltf_accessor_unpack_floats(instance.Uv, uvs.data(), vertexCount * 2) != vertexCount * 2)
-                        return Fail("TEXCOORD_0 accessor could not be read");
+                        return Fail("TEXCOORD accessor could not be read");
                     if (instance.Tangent)
                     {
                         tangents.resize(vertexCount * 4);
@@ -798,17 +1109,35 @@ namespace Engine
                         if (cgltf_accessor_unpack_floats(instance.Color, colors.data(), colors.size()) != colors.size())
                             return Fail("COLOR_0 accessor could not be read");
                         for (size_t vertex = 0; vertex < vertexCount; ++vertex)
-                            if (colors[vertex * components] != 1.0f || colors[vertex * components + 1] != 1.0f
-                                || colors[vertex * components + 2] != 1.0f)
-                                return Fail("COLOR_0 vertex tint is not supported");
+                        {
+                            for (size_t channel = 0; channel < 3; ++channel)
+                            {
+                                const float value = colors[vertex * components + channel];
+                                if (!std::isfinite(value))
+                                    return Fail("COLOR_0 holds a value that is not finite");
+                                slot.Tint.Sum[channel] += value;
+                                slot.Tint.Lowest[channel] = std::min(slot.Tint.Lowest[channel], value);
+                                slot.Tint.Highest[channel] = std::max(slot.Tint.Highest[channel], value);
+                            }
+                            if (components == 4 && colors[vertex * components + 3] < 1.0f && slot.Source
+                                && slot.Source->alpha_mode != cgltf_alpha_mode_opaque)
+                                Note("transparency painted on the vertices is ignored", slot.Source);
+                        }
                     }
+                    else
+                        for (size_t channel = 0; channel < 3; ++channel)
+                        {
+                            slot.Tint.Sum[channel] += static_cast<double>(vertexCount);
+                            slot.Tint.Highest[channel] = std::max(slot.Tint.Highest[channel], 1.0f);
+                        }
+                    slot.Tint.Count += vertexCount;
                     if (primitive.indices)
                     {
-                        if (cgltf_accessor_unpack_indices(primitive.indices, indices.data(), sizeof(u32), indexCount) != indexCount)
+                        if (cgltf_accessor_unpack_indices(primitive.indices, indices.data(), sizeof(u32), sourceIndexCount) != sourceIndexCount)
                             return Fail("index accessor could not be read");
                     }
                     else
-                        for (size_t index = 0; index < indexCount; ++index)
+                        for (size_t index = 0; index < sourceIndexCount; ++index)
                             indices[index] = static_cast<u32>(index);
 
                     double m[16];
@@ -822,11 +1151,13 @@ namespace Engine
                     const double c20 = m[4] * m[9] - m[8] * m[5];
                     const double c21 = -(m[0] * m[9] - m[8] * m[1]);
                     const double c22 = m[0] * m[5] - m[4] * m[1];
-                    const double determinant = m[0] * c00 + m[4] * c01 + m[8] * c02;
-                    if (!std::isfinite(determinant) || determinant == 0.0)
-                        return Fail("node transform is singular or not finite");
+                    // CollectInstances refused or skipped every transform without a finite inverse.
+                    const double determinant = LinearDeterminant(m_NodeWorld[static_cast<size_t>(instance.Node - data.nodes)]);
                     const double handedness = determinant < 0.0 ? -1.0 : 1.0;
 
+                    const UvMapping& mapping = slot.Uv;
+                    const double turnCos = std::cos(static_cast<double>(mapping.Rotation));
+                    const double turnSin = std::sin(static_cast<double>(mapping.Rotation));
                     MeshArtifactVertex* output = local.Vertices.data() + firstVertex;
                     for (size_t vertex = 0; vertex < vertexCount; ++vertex)
                     {
@@ -870,6 +1201,16 @@ namespace Engine
                         {
                             target.UV[0] = uvs[vertex * 2];
                             target.UV[1] = uvs[vertex * 2 + 1];
+                            if (mapping != UvMapping { mapping.Set })
+                            {
+                                // KHR_texture_transform: offset + rotation * (scale * uv). The turn is
+                                // counter-clockwise with V pointing down, as in the extension's own example;
+                                // its GLSL snippet read as column-major turns the other way.
+                                const double u = static_cast<double>(target.UV[0]) * mapping.Scale[0];
+                                const double v = static_cast<double>(target.UV[1]) * mapping.Scale[1];
+                                target.UV[0] = static_cast<float>(turnCos * u + turnSin * v + mapping.Offset[0]);
+                                target.UV[1] = static_cast<float>(turnCos * v - turnSin * u + mapping.Offset[1]);
+                            }
                         }
                     }
 
@@ -883,7 +1224,13 @@ namespace Engine
                     const bool flip = determinant < 0.0;
                     for (size_t index = 0; index < indexCount; index += 3)
                     {
-                        const u32 a = indices[index], b = indices[index + 1], c = indices[index + 2];
+                        // Triangle n of a strip or fan, in the vertex order the glTF specification gives.
+                        const size_t n = index / 3;
+                        const bool strip = primitive.type == cgltf_primitive_type_triangle_strip;
+                        const bool fan = primitive.type == cgltf_primitive_type_triangle_fan;
+                        const u32 a = indices[strip ? n : fan ? n + 1 : index];
+                        const u32 b = indices[strip ? n + 1 + n % 2 : fan ? n + 2 : index + 1];
+                        const u32 c = indices[strip ? n + 2 - n % 2 : fan ? 0 : index + 2];
                         if (a >= vertexCount || b >= vertexCount || c >= vertexCount)
                             return Fail("primitive index is outside its vertex range");
                         indexOutput[index] = vertexBase + a;
@@ -909,7 +1256,7 @@ namespace Engine
                 // The mesh identity is assigned by AssembleAssets; the geometric-normal
                 // derivation does not depend on it.
                 std::string geometryError;
-                if (m_DeriveNormals && !EnsureMeshArtifactGeometricNormals(local, geometryError))
+                if (m_DeriveNormals && !EnsureMeshArtifactGeometricNormals(local, geometryError) && !DeriveTolerantNormals(local))
                     return Fail(geometryError);
                 if (!EnsureMeshArtifactTangents(local, geometryError))
                     return Fail(geometryError);
@@ -1042,7 +1389,7 @@ namespace Engine
 
             bool BuildTextures(FabGltfPreparedPackage& package, u32 slotIndex)
             {
-                const MaterialSlotSource& slot = m_Materials[slotIndex];
+                MaterialSlotSource& slot = m_Materials[slotIndex];
                 const bool opaque = !slot.Source || slot.Source->alpha_mode == cgltf_alpha_mode_opaque;
                 const DecodedCommonImage* decoded = nullptr;
                 if (const TextureKey key { TextureRole::BaseColor, slot.BaseColor.Image, nullptr, opaque };
@@ -1053,9 +1400,24 @@ namespace Engine
                             opaque ? OpaqueCopy(*decoded) : std::vector<u8>(decoded->Rgba8), slot.BaseColor.Sampler))
                         return false;
                 }
+                if (slot.AveragedMetallicRoughness.Image)
+                {
+                    if (!DecodeImage(slot.AveragedMetallicRoughness.Image, "metallic-roughness", decoded))
+                        return false;
+                    u64 roughness = 0;
+                    u64 metallic = 0;
+                    for (size_t offset = 0; offset < decoded->Rgba8.size(); offset += 4)
+                    {
+                        roughness += decoded->Rgba8[offset + 1];
+                        metallic += decoded->Rgba8[offset + 2];
+                    }
+                    const double full = 255.0 * static_cast<double>(decoded->Rgba8.size() / 4);
+                    slot.AverageRoughness = static_cast<float>(static_cast<double>(roughness) / full);
+                    slot.AverageMetallic = static_cast<float>(static_cast<double>(metallic) / full);
+                }
                 if (slot.MetallicRoughness.Image && slot.Occlusion.Image
                     && slot.MetallicRoughness.Sampler != slot.Occlusion.Sampler)
-                    return Fail("metallic-roughness and occlusion textures use different samplers");
+                    Note("the occlusion texture follows the tiling and filtering of the roughness texture", slot.Source);
                 const MaterialTextureSampler ormSampler = slot.MetallicRoughness.Image
                     ? slot.MetallicRoughness.Sampler : slot.Occlusion.Sampler;
                 if (const TextureKey key { TextureRole::Orm, slot.MetallicRoughness.Image, slot.Occlusion.Image, true };
@@ -1070,16 +1432,45 @@ namespace Engine
                     if (slot.Occlusion.Image && !DecodeImage(slot.Occlusion.Image, "occlusion", occlusion))
                         return false;
                     const DecodedCommonImage& shape = metallicRoughness ? *metallicRoughness : *occlusion;
-                    if (metallicRoughness && occlusion && metallicRoughness != occlusion
-                        && (metallicRoughness->Width != occlusion->Width || metallicRoughness->Height != occlusion->Height))
-                        return Fail("metallic-roughness and occlusion textures differ in size");
-                    std::vector<u8> pixels = OpaqueCopy(shape);
-                    if (metallicRoughness && occlusion && metallicRoughness != occlusion)
+                    u32 width = shape.Width;
+                    u32 height = shape.Height;
+                    std::vector<u8> pixels;
+                    if (metallicRoughness && occlusion && (occlusion->Width != width || occlusion->Height != height))
                     {
-                        for (size_t offset = 0; offset < pixels.size(); offset += 4)
-                            pixels[offset] = occlusion->Rgba8[offset];
+                        Note("the occlusion and roughness images have different sizes and are resized to match", slot.Source);
+                        const u32 widest = std::max(width, occlusion->Width);
+                        const u32 tallest = std::max(height, occlusion->Height);
+                        if (static_cast<u64>(widest) * tallest <= m_Options.ImageLimits.MaximumPixels)
+                        {
+                            width = widest;
+                            height = tallest;
+                        }
+                        const auto nearest = [width, height](const DecodedCommonImage& image, u32 x, u32 y)
+                        {
+                            const u64 column = static_cast<u64>(x) * image.Width / width;
+                            const u64 row = static_cast<u64>(y) * image.Height / height;
+                            return image.Rgba8.data() + static_cast<size_t>((row * image.Width + column) * 4);
+                        };
+                        pixels.resize(static_cast<size_t>(width) * height * 4);
+                        for (u32 y = 0; y < height; ++y)
+                            for (u32 x = 0; x < width; ++x)
+                            {
+                                u8* pixel = pixels.data() + (static_cast<size_t>(y) * width + x) * 4;
+                                const u8* surface = nearest(*metallicRoughness, x, y);
+                                pixel[0] = nearest(*occlusion, x, y)[0];
+                                pixel[1] = surface[1];
+                                pixel[2] = surface[2];
+                                pixel[3] = 255;
+                            }
                     }
-                    else if (!occlusion)
+                    else
+                    {
+                        pixels = OpaqueCopy(shape);
+                        if (metallicRoughness && occlusion && metallicRoughness != occlusion)
+                            for (size_t offset = 0; offset < pixels.size(); offset += 4)
+                                pixels[offset] = occlusion->Rgba8[offset];
+                    }
+                    if (!occlusion)
                     {
                         for (size_t offset = 0; offset < pixels.size(); offset += 4)
                             pixels[offset] = 255;
@@ -1093,7 +1484,7 @@ namespace Engine
                             pixels[offset + 2] = 255;
                         }
                     }
-                    if (!AddTexture(package, slotIndex, key, shape.Width, shape.Height,
+                    if (!AddTexture(package, slotIndex, key, width, height,
                         std::move(pixels), ormSampler))
                         return false;
                 }
@@ -1118,7 +1509,8 @@ namespace Engine
 
             bool BuildMaterial(MaterialAsset& material, u32 slot)
             {
-                const cgltf_material* gltfMaterial = m_Materials[slot].Source;
+                const MaterialSlotSource& resolved = m_Materials[slot];
+                const cgltf_material* gltfMaterial = resolved.Source;
                 std::string fallbackName = SanitizeName(m_Declaration.ProductName, "Fab Material");
                 if (m_Materials.size() > 1)
                     fallbackName = gltfMaterial ? fallbackName + " " + std::to_string(slot + 1) : "Default";
@@ -1137,18 +1529,35 @@ namespace Engine
                 {
                     const cgltf_material& source = *gltfMaterial;
                     material.TwoSided = source.double_sided != 0;
+                    if (source.unlit)
+                        material.ShadingModel = MaterialShadingModel::Unlit;
+                    if (source.has_emissive_strength)
+                        material.EmissiveStrength = QuantizeToMaterialPrecision(source.emissive_strength.emissive_strength);
                     ReadGltfAlpha(source, material);
                     material.AlphaCutoff = QuantizeToMaterialPrecision(material.AlphaCutoff);
                     std::copy(std::begin(source.pbr_metallic_roughness.base_color_factor),
                         std::begin(source.pbr_metallic_roughness.base_color_factor) + 3, baseColor);
-                    metallic = source.pbr_metallic_roughness.metallic_factor;
-                    roughness = source.pbr_metallic_roughness.roughness_factor;
+                    metallic = source.pbr_metallic_roughness.metallic_factor * resolved.AverageMetallic;
+                    roughness = source.pbr_metallic_roughness.roughness_factor * resolved.AverageRoughness;
                     std::copy(std::begin(source.emissive_factor), std::end(source.emissive_factor), emissive);
                     if (source.normal_texture.texture)
                         normalScale = source.normal_texture.scale;
                     if (source.occlusion_texture.texture)
                         occlusionStrength = source.occlusion_texture.scale;
                 }
+                bool painted = false;
+                for (size_t channel = 0; channel < 3; ++channel)
+                {
+                    const VertexTint& tint = resolved.Tint;
+                    // One 8-bit step of difference still counts as one colour.
+                    const bool uniform = tint.Highest[channel] - tint.Lowest[channel] <= 1.5f / 255.0f;
+                    painted |= !uniform;
+                    const float factor = uniform ? tint.Highest[channel]
+                        : static_cast<float>(tint.Sum[channel] / static_cast<double>(std::max<u64>(tint.Count, 1)));
+                    baseColor[channel] *= std::clamp(factor, 0.0f, 1.0f);
+                }
+                if (painted)
+                    Note("colours painted on the vertices are not drawn; their average colours the whole material", gltfMaterial);
                 material.BaseColor = { QuantizeToMaterialPrecision(baseColor[0]),
                     QuantizeToMaterialPrecision(baseColor[1]), QuantizeToMaterialPrecision(baseColor[2]) };
                 material.Metallic = QuantizeToMaterialPrecision(metallic);
@@ -1236,6 +1645,9 @@ namespace Engine
             std::map<TextureKey, AssetHandle> m_CookedTextures;
             // Material slot each prepared texture was cooked for.
             std::vector<u32> m_TextureSlots;
+            // Plain-language lines about what was ignored or approximated, with the materials concerned.
+            std::vector<std::pair<std::string, std::vector<std::string>>> m_Notes;
+            bool m_Quantized = false;
             bool m_DeriveNormals = false;
             u64 m_TotalVertices = 0;
             u64 m_TotalIndices = 0;

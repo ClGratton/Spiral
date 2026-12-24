@@ -14014,6 +14014,7 @@ int main(int argc, char** argv)
         INTEGRATION_TEST("Material asset saves non-finite and precise values that reload exactly", SpiralTests::TestMaterialAssetSavesNonFiniteAndPreciseValuesRoundTripExactly),
         INTEGRATION_TEST("Fab glTF prepare bakes node transforms and derives normals against independent oracles", SpiralTests::TestFabGltfPrepareBakesGeometryAgainstIndependentOracles),
         INTEGRATION_TEST("Fab glTF prepare maps materials textures roles and colour spaces exactly", SpiralTests::TestFabGltfPrepareMapsMaterialsTexturesRolesAndColorSpaces),
+        INTEGRATION_TEST("Fab glTF prepare accepts optional content and names what is lost", SpiralTests::TestFabGltfPrepareAcceptsOptionalContentAndNamesWhatIsLost),
         INTEGRATION_TEST("Fab glTF prepare rejects unsupported and hostile packages without output", SpiralTests::TestFabGltfPrepareRejectsUnsupportedAndHostilePackagesWithoutOutput),
         INTEGRATION_TEST("A Fab model imports with every one of its materials", SpiralTests::TestFabGltfImportsEveryMaterialOfAModel),
         INTEGRATION_TEST("Fab import controller commits every material at once", SpiralTests::TestFabImportControllerCommitsEveryMaterialAtOnce),
