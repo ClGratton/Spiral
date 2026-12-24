@@ -171,7 +171,7 @@ The scene is flat today (V). Decisions (A):
 - `SelectionModel` (ordered set, primary, anchor, stale-ID pruning) becomes part of history state. `HierarchyModel` owns the naming policy ("Entity", "Entity (2)", copy suffixes, collisions) and the protection rules.
 - Before rename or duplicate, the name-based special-entity lookup after restore (V fact 6) is replaced by stable entity identity.
 - Typed delete/duplicate undo and paste need a public `Scene` API to re-insert an entity with its original `EntityId` and to clone with a new id; this is a separate Engine prerequisite slice. Until it lands those operations are recorded as snapshot entries.
-- **Entity parenting** is a separate, later, contract-first item: scene format version 6 with a deterministic migration from 5, cycle rejection, delete-with-children policy, transform composition at world-grid precision, render-snapshot extraction from world matrices, and effects on copy/paste, picking, and the outliner tree. It needs its own architecture contract and a `PLAN.md` entry before any code and is not started by this work.
+- **Entity parenting** is a separate, later, contract-first item: the next free scene format version (6 and 7 are taken) with a deterministic migration, cycle rejection, delete-with-children policy, transform composition at world-grid precision, render-snapshot extraction from world matrices, and effects on copy/paste, picking, and the outliner tree. It needs its own architecture contract and a `PLAN.md` entry before any code and is not started by this work.
 
 ## Transform Gizmo And Snapping
 
