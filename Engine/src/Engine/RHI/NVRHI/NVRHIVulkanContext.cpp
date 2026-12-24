@@ -748,7 +748,8 @@ namespace Engine::RHI
 
             if (!selection.HasSelection())
             {
-                Log::Error("No Vulkan adapter satisfies capability profile '", profile.Name, "'");
+                Log::Error("No Vulkan adapter satisfies capability profile '", profile.Name, "'",
+                    description.RequirePreferredAdapter ? " with the name " + description.PreferredAdapterName : std::string());
                 return false;
             }
 

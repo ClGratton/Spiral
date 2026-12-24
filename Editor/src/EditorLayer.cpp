@@ -11,6 +11,7 @@
 #include "Engine/Assets/ProjectManifest.h"
 #include "Engine/Assets/TextureArtifact.h"
 #include "Engine/Core/AtomicFile.h"
+#include "Engine/Core/FloatText.h"
 #include "Engine/Core/PathText.h"
 #include "Engine/Core/Sha256.h"
 
@@ -268,7 +269,7 @@ namespace
     bool WriteEditorSettings(const std::filesystem::path& path, const EditorSettings& settings)
     {
         std::ostringstream output;
-        output.imbue(std::locale::classic());
+        output.imbue(Engine::TextLocale());
         output << "SpiralEditorSettings " << EditorSettingsFormatVersion << '\n'
             << "ViewportNavigationPreset " << ToEditorSettingsNavigationPreset(settings.ViewportNavigation) << '\n'
             << "FabBrowser " << (settings.FabBrowserEnabled ? "Enabled" : "Disabled") << '\n'
@@ -285,6 +286,7 @@ namespace
         std::ifstream input = Engine::OpenAtomicallyReplacedFile(path);
         if (!input)
             return false;
+        input.imbue(Engine::TextLocale());
 
         std::string magic;
         int version = 0;

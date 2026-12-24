@@ -1,4 +1,5 @@
 #include "AssetReviewFixTests.h"
+#include "TestSupport.h"
 #include "ThreadCpuTime.h"
 
 #include "Engine/Assets/AssetRegistry.h"
@@ -1135,5 +1136,57 @@ namespace SpiralTests
     {
         ScopedFixture fixture;
         return Check(fixture.IsReady(), "fixture root is available") && MaterialRoundTripsExactly(fixture);
+    }
+
+    // Behavior: materials, project manifests and cooked meshes read back the subnormal values they
+    // save, whatever the system's streams do with them, and a material that would not load is refused.
+    // Oracle: bit equality with the saved value.
+    bool TestProjectTextFilesHoldEveryValueOnEverySystem()
+    {
+        constexpr float tiny = 1.0e-39f;
+        const SpiralTests::ForeignStreamLocale foreign;
+        ScopedFixture fixture;
+        bool passed = Check(fixture.IsReady(), "fixture root is available");
+        std::string error;
+
+        MaterialAsset material;
+        material.Name = "ends\x1a" "here";
+        material.BaseColor.X = tiny;
+        material.Metallic = std::numeric_limits<float>::denorm_min();
+        material.SmoothTerminator = -tiny;
+        const std::filesystem::path materialPath = fixture.Path("tiny.spiralmat");
+        MaterialAsset loadedMaterial;
+        passed &= Check(material.SaveToFile(materialPath) && MaterialAsset::LoadFromFile(materialPath, loadedMaterial)
+            && loadedMaterial.Name == material.Name && loadedMaterial.BaseColor.X == material.BaseColor.X
+            && loadedMaterial.Metallic == material.Metallic && loadedMaterial.SmoothTerminator == material.SmoothTerminator,
+            "a material with subnormal values reloads exactly");
+        const std::string lastGood = ReadText(materialPath);
+        material.Name = "two\nlines";
+        passed &= Check(!material.SaveToFile(materialPath) && ReadText(materialPath) == lastGood,
+            "a material name with a line break is refused and the last good file stays");
+
+        ProjectManifest manifest;
+        manifest.ScenePath = "a.scene";
+        manifest.AssetRegistryPath = "a.spiralassets";
+        manifest.ColorPipelineSettings.ManualExposureEV100 = std::numeric_limits<double>::denorm_min();
+        manifest.ColorPipelineSettings.ExposureCompensation = -1.0e-310;
+        std::string bytes;
+        ProjectManifest loadedManifest;
+        passed &= Check(SerializeProjectManifest(manifest, bytes, error) && DeserializeProjectManifest(bytes, loadedManifest, error)
+            && loadedManifest.ColorPipelineSettings.ManualExposureEV100 == manifest.ColorPipelineSettings.ManualExposureEV100
+            && loadedManifest.ColorPipelineSettings.ExposureCompensation == manifest.ColorPipelineSettings.ExposureCompensation,
+            "a manifest with subnormal values reloads exactly: " + error);
+
+        MeshArtifact mesh = MakeMesh("tiny");
+        mesh.Vertices[0].UV[0] = tiny;
+        mesh.Vertices[1].Position[1] = -tiny;
+        const std::filesystem::path meshPath = fixture.Path("tiny.spiralmesh");
+        MeshArtifact loadedMesh;
+        passed &= Check(StoreMeshArtifact(meshPath, mesh, error) && LoadMeshArtifact(meshPath, loadedMesh, error)
+            && loadedMesh.Vertices.size() == mesh.Vertices.size()
+            && loadedMesh.Vertices[0].UV[0] == mesh.Vertices[0].UV[0]
+            && loadedMesh.Vertices[1].Position[1] == mesh.Vertices[1].Position[1],
+            "a cooked mesh with subnormal values reloads exactly: " + error);
+        return passed;
     }
 }

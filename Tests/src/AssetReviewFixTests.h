@@ -14,4 +14,5 @@ namespace SpiralTests
     bool TestMeshAndTextureArtifactsRejectDeclaredCountsTheFileCannotSupply();
     bool TestMeshAndTextureArtifactStoresPublishAtomicallyAcrossProcesses();
     bool TestMaterialAssetSavesNonFiniteAndPreciseValuesRoundTripExactly();
+    bool TestProjectTextFilesHoldEveryValueOnEverySystem();
 }

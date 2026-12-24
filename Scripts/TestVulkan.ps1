@@ -334,3 +334,5 @@ Write-Host "Vulkan render smoke passed: $Configuration ($Action)"
     Restore-VulkanValidation
     Restore-EditorState $Root
 }
+
+& (Join-Path $PSScriptRoot "TestRendererStartFailure.ps1") -Configuration $Configuration -Action $Action -Backend Vulkan -ChildTimeoutSeconds $ChildTimeoutSeconds

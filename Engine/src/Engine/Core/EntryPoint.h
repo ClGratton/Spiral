@@ -7,6 +7,9 @@
 #include "Engine/Jobs/JobSystem.h"
 
 #include <exception>
+#include <stdexcept>
+#include <string>
+#include <typeinfo>
 
 extern Engine::Application* Engine::CreateApplication(ApplicationCommandLineArgs args);
 
@@ -18,6 +21,7 @@ int main(int argc, char** argv)
     Engine::CrashHandler::Install();
 
     int exitCode = 0;
+    std::string failure;
     Engine::Application* application = nullptr;
 
     try
@@ -29,14 +33,23 @@ int main(int argc, char** argv)
     }
     catch (const std::exception& exception)
     {
-        Engine::Log::Error("Unhandled exception: ", exception.what());
-        const auto reportPath = Engine::CrashHandler::WriteReport("Unhandled C++ exception", exception.what());
-        Engine::Log::Error("Crash report: ", reportPath.string());
+        failure = exception.what();
+        // The engine states a start that failed, or a check that failed in an automated run,
+        // as a plain runtime_error. Anything else is a defect and gets a crash report.
+        const bool stated = typeid(exception) == typeid(std::runtime_error)
+            && (!application || application->IsUnattended());
+        if (!stated)
+        {
+            Engine::Log::Error("Unhandled exception: ", failure);
+            const auto reportPath = Engine::CrashHandler::WriteReport("Unhandled C++ exception", failure);
+            Engine::Log::Error("Crash report: ", reportPath.string());
+        }
         exitCode = 1;
     }
     catch (...)
     {
-        Engine::Log::Error("Unhandled unknown exception");
+        failure = "Unhandled unknown exception";
+        Engine::Log::Error(failure);
         const auto reportPath = Engine::CrashHandler::WriteReport("Unhandled unknown exception");
         Engine::Log::Error("Crash report: ", reportPath.string());
         exitCode = 1;
@@ -45,5 +58,8 @@ int main(int argc, char** argv)
     Engine::DestroyApplicationThenShutdownJobs(application);
     Engine::CrashHandler::Shutdown();
     Engine::Log::Shutdown();
+    // After the teardown, so that the reason is the last line anyone sees.
+    if (exitCode != 0)
+        Engine::Log::Error("Stopped: ", failure);
     return exitCode;
 }

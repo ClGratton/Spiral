@@ -48,6 +48,12 @@ namespace Engine
 
         Window& GetWindow() { return *m_Window; }
         const ApplicationSpecification& GetSpecification() const { return m_Specification; }
+        // Nobody is there to answer a question. The specification knows an automated run by its
+        // arguments, also when GE_BACKGROUND_WINDOW=0 shows its window.
+        bool IsUnattended() const
+        {
+            return m_Specification.Window.Headless || m_Specification.Window.Background || m_Window->IsBackground();
+        }
         u64 GetFrameIndex() const { return m_FrameIndex; }
 
         static Application& Get();

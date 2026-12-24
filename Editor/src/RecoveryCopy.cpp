@@ -1,6 +1,7 @@
 #include "RecoveryCopy.h"
 
 #include "Engine/Core/AtomicFile.h"
+#include "Engine/Core/FloatText.h"
 #include "Engine/Core/PathText.h"
 #include "Engine/Core/Sha256.h"
 
@@ -9,7 +10,6 @@
 #include <cstdlib>
 #include <fstream>
 #include <iomanip>
-#include <locale>
 #include <sstream>
 #include <system_error>
 
@@ -103,7 +103,7 @@ namespace EditorRecovery
             return false;
 
         std::ostringstream header;
-        header.imbue(std::locale::classic());
+        header.imbue(Engine::TextLocale());
         header << "Project " << std::quoted(Engine::PathToUtf8(content.ProjectPath)) << '\n'
             << "Time " << content.UnixSeconds << '\n'
             << "Edits " << content.EditCount << ' ' << content.Edits.size() << '\n';
@@ -164,7 +164,7 @@ namespace EditorRecovery
     ReadStatus Deserialize(std::string_view bytes, Copy& outCopy)
     {
         std::istringstream input { std::string(bytes) };
-        input.imbue(std::locale::classic());
+        input.imbue(Engine::TextLocale());
         std::string word;
         int version = 0;
         if (!(input >> word >> version) || word != kMagic || version < 1)

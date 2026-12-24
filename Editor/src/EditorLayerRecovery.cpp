@@ -74,12 +74,9 @@ fs::path EditorLayer::RecoveryProjectPath() const
 void EditorLayer::InitializeRecovery(const Engine::ApplicationCommandLineArgs& args)
 {
     const std::string_view folder = args.GetOptionValue("--editor-recovery-root");
-    const Engine::ApplicationSpecification& specification = Engine::Application::Get().GetSpecification();
     // Nobody can answer the question in a script's run, and its edits are not work to keep:
-    // such a run takes part only when it names a folder of its own. The specification knows an
-    // automated run by its arguments, also when GE_BACKGROUND_WINDOW=0 shows its window.
-    m_AttendedRun = !folder.empty() || (!specification.Window.Headless && !specification.Window.Background
-        && !Engine::Application::Get().GetWindow().IsBackground());
+    // such a run takes part only when it names a folder of its own.
+    m_AttendedRun = !folder.empty() || !Engine::Application::Get().IsUnattended();
     std::error_code error;
     const fs::path root = !folder.empty() ? fs::absolute(fs::path(std::string(folder)), error)
         : UserDataFolder().empty() ? fs::path() : UserDataFolder() / "Recovery";

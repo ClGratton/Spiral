@@ -1,6 +1,7 @@
 #include "Engine/Assets/MaterialAsset.h"
 
 #include "Engine/Core/AtomicFile.h"
+#include "Engine/Core/FloatText.h"
 #include "Engine/Core/Log.h"
 #include "Engine/Core/PathText.h"
 
@@ -338,8 +339,9 @@ namespace Engine
         MaterialAsset material = *this;
         material.ClampValues();
         // Clamping repairs every numeric field; an invalid enumerator or sampler cannot be
-        // repaired and must not be written as a file LoadFromFile would reject.
-        if (!IsValidMaterialAssetValues(material))
+        // repaired and must not be written as a file LoadFromFile would reject. Neither can a line
+        // break in the name, which the line-framed format cannot hold.
+        if (!IsValidMaterialAssetValues(material) || material.Name.find('\n') != std::string::npos)
             return false;
 
         // The classic locale and max_digits10 make the text round trip bit-exactly, so exact-float
@@ -394,7 +396,8 @@ namespace Engine
 
     bool MaterialAsset::LoadFromFile(const std::filesystem::path& path, MaterialAsset& outMaterial)
     {
-        std::ifstream input = OpenAtomicallyReplacedFile(path);
+        // Binary: the text mode of Windows ends the file at a 0x1A byte inside a name.
+        std::ifstream input = OpenAtomicallyReplacedFile(path, std::ios::in | std::ios::binary);
         return input && ReadText(input, outMaterial);
     }
 
@@ -414,11 +417,13 @@ namespace Engine
         std::getline(input, line);
         while (std::getline(input, line))
         {
+            if (line.ends_with('\r'))
+                line.pop_back();
             if (line.empty())
                 continue;
 
             std::istringstream stream(line);
-            stream.imbue(std::locale::classic());
+            stream.imbue(TextLocale());
             std::string key;
             stream >> key;
             if (key == "Name")

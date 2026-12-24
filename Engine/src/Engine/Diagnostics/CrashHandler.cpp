@@ -24,6 +24,10 @@
         #define WIN32_LEAN_AND_MEAN
     #endif
     #include <Windows.h>
+    #if defined(_MSC_VER)
+        #include <DbgHelp.h>
+        #pragma comment(lib, "dbghelp.lib")
+    #endif
 #else
     #include <execinfo.h>
     #include <fcntl.h>
@@ -168,10 +172,21 @@ namespace Engine
             return stream.str();
         }
 
+        // Part of the file name: two processes that end in one second keep both reports.
+        unsigned long CurrentProcessId()
+        {
+#if defined(GE_PLATFORM_WINDOWS)
+            return GetCurrentProcessId();
+#else
+            return static_cast<unsigned long>(getpid());
+#endif
+        }
+
         std::filesystem::path BuildReportPath()
         {
             const auto now = std::chrono::system_clock::now();
-            const std::string fileName = SanitizeFilePart(s_ApplicationName) + "-" + FormatTimestampForFile(now) + "-" + std::to_string(++s_ReportSequence) + ".txt";
+            const std::string fileName = SanitizeFilePart(s_ApplicationName) + "-" + FormatTimestampForFile(now) + "-" +
+                std::to_string(CurrentProcessId()) + "-" + std::to_string(++s_ReportSequence) + ".txt";
             return s_CrashDirectory / fileName;
         }
 
@@ -192,6 +207,35 @@ namespace Engine
         }
 #endif
 
+#if defined(_MSC_VER)
+        void WriteSymbol(std::ostream& stream, const void* frame)
+        {
+            const HANDLE process = GetCurrentProcess();
+            // The search path is the current folder, so a symbol server named in the
+            // environment is never asked. The program itself names its symbol file.
+            static const bool ready = (SymSetOptions(SYMOPT_UNDNAME | SYMOPT_LOAD_LINES | SYMOPT_DEFERRED_LOADS | SYMOPT_FAIL_CRITICAL_ERRORS),
+                SymInitialize(process, ".", TRUE) != FALSE);
+            if (!ready)
+                return;
+
+            constexpr ULONG nameCapacity = 512;
+            alignas(SYMBOL_INFO) char storage[sizeof(SYMBOL_INFO) + nameCapacity] = {};
+            SYMBOL_INFO* symbol = reinterpret_cast<SYMBOL_INFO*>(storage);
+            symbol->SizeOfStruct = sizeof(SYMBOL_INFO);
+            symbol->MaxNameLen = nameCapacity;
+            // One byte back: a frame holds the address after its call.
+            const DWORD64 address = reinterpret_cast<DWORD64>(frame) - 1;
+            DWORD64 symbolOffset = 0;
+            if (SymFromAddr(process, address, &symbolOffset, symbol))
+                stream << " " << symbol->Name;
+            IMAGEHLP_LINE64 line = {};
+            line.SizeOfStruct = sizeof(line);
+            DWORD lineOffset = 0;
+            if (SymGetLineFromAddr64(process, address, &lineOffset, &line))
+                stream << " (" << line.FileName << ":" << line.LineNumber << ")";
+        }
+#endif
+
         std::string CaptureStackTrace()
         {
             std::ostringstream stream;
@@ -208,7 +252,13 @@ namespace Engine
             }
 
             for (USHORT index = 0; index < frameCount; ++index)
-                stream << "  #" << index << " " << frames[index] << '\n';
+            {
+                stream << "  #" << index << " " << frames[index];
+#if defined(_MSC_VER)
+                WriteSymbol(stream, frames[index]);
+#endif
+                stream << '\n';
+            }
 #else
             std::array<void*, 64> frames = {};
             const int frameCount = backtrace(frames.data(), static_cast<int>(frames.size()));
