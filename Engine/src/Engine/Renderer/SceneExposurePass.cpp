@@ -25,6 +25,11 @@ namespace Engine
         constexpr double kSettledFrameStops = 0.02;
         constexpr u32 kMostRenders = 5;
         constexpr u32 kLongestWaitMilliseconds = 5000;
+        // Stores everything from the darkest metered light to a sunlit scene, so a frame can be
+        // corrected afterwards whatever its first light is.
+        constexpr double kFirstLightStorageEV100 = 4.0;
+        constexpr u64 kFirstLightBytes = 256;
+        constexpr u64 kShownOffset = 11 * sizeof(float);
         static_assert(sizeof(SceneExposureHistogram) == kHistogramBytes);
     }
 
@@ -32,6 +37,7 @@ namespace Engine
         const ShaderSourceFile& source, const char* entryPoint, u32 sampleCount)
     {
         constexpr RHI::ShaderStage stage = RHI::ShaderStage::Compute;
+        const bool firstLight = std::string_view(entryPoint) == "FirstLightCS";
         PortableShaderRequest request;
         request.SourceName = source.ResolvedPath.string();
         request.Source = source.Source;
@@ -48,9 +54,18 @@ namespace Engine
         request.CompilerPackageHash = GE_SLANG_PACKAGE_SHA256;
         request.Options = { "-O3" };
         request.Defines = { "GE_SCENE_SAMPLE_COUNT=" + std::to_string(sampleCount) };
+        const auto histogram = decltype(request.ExpectedLayout)::value_type {
+            "Histogram", 'u', 0, 0, stage, "RWStructuredBuffer", "uint32", 1, 0, 1, 1 };
+        if (firstLight)
+        {
+            request.Defines.push_back("GE_EXPOSURE_FIRST_LIGHT=1");
+            request.ExpectedLayout = { histogram,
+                { "FirstLight", 'u', 1, 0, stage, "RWStructuredBuffer", "float32x4", 1, 0, 1, 4 } };
+            return request;
+        }
         request.ExpectedLayout = {
             { "HdrScene", 't', 0, 0, stage, sampleCount > 1 ? "Texture2DMS" : "Texture2D", "float32x4", 1, 0, 1, 4 },
-            { "Histogram", 'u', 0, 0, stage, "RWStructuredBuffer", "uint32", 1, 0, 1, 1 }
+            histogram
         };
         return request;
     }
@@ -98,14 +113,22 @@ namespace Engine
         histogram.Usage = static_cast<RHI::BufferUsage>(static_cast<u32>(RHI::BufferUsage::Storage)
             | static_cast<u32>(RHI::BufferUsage::CopySource));
         m_Histogram = device.CreateBuffer(histogram);
-        return m_Histogram != nullptr;
+        RHI::BufferDescription firstLight;
+        firstLight.DebugName = "Scene Exposure First Light";
+        firstLight.SizeBytes = kFirstLightBytes;
+        firstLight.StrideBytes = 4 * sizeof(float);
+        firstLight.Usage = static_cast<RHI::BufferUsage>(static_cast<u32>(RHI::BufferUsage::Storage)
+            | static_cast<u32>(RHI::BufferUsage::Constant) | static_cast<u32>(RHI::BufferUsage::CopySource)
+            | static_cast<u32>(RHI::BufferUsage::CopyDest));
+        m_FirstLight = device.CreateBuffer(firstLight);
+        return m_Histogram && m_FirstLight;
     }
 
     Scope<RHI::Buffer> SceneExposurePass::CreateReadback(RHI::Device& device)
     {
         RHI::BufferDescription readback;
         readback.DebugName = "Scene Exposure Histogram Readback";
-        readback.SizeBytes = kHistogramBytes;
+        readback.SizeBytes = kHistogramBytes + sizeof(float);
         readback.Usage = RHI::BufferUsage::CopyDest;
         readback.CpuAccess = RHI::BufferCpuAccess::Read;
         return device.CreateBuffer(readback);
@@ -140,9 +163,74 @@ namespace Engine
             && commands.CopyBuffer(readback, 0, *m_Histogram, 0, kHistogramBytes);
     }
 
+    SceneExposurePass::FirstLightConstants SceneExposurePass::MakeFirstLightConstants(
+        const RendererColorPipelineSettings& project, double storedEV100, double blackEV100)
+    {
+        // The first four are what ToneMapPass gives a lit view.
+        return { 0.0f, 1.0f, static_cast<float>(project.PostToneMapSaturation), static_cast<float>(project.PostToneMapContrast),
+            static_cast<float>(storedEV100), static_cast<float>(blackEV100),
+            static_cast<float>(project.AutomaticMinimumEV100), static_cast<float>(project.AutomaticMaximumEV100),
+            static_cast<float>(project.ExposureCompensation), static_cast<float>(kMinimumManualExposureEV100),
+            static_cast<float>(kMaximumManualExposureEV100), 0.0f };
+    }
+
+    Scope<RHI::Buffer> SceneExposurePass::CreateFirstLightUpload(RHI::Device& device)
+    {
+        RHI::BufferDescription upload;
+        upload.DebugName = "Scene Exposure First Light Upload";
+        upload.SizeBytes = sizeof(FirstLightConstants);
+        upload.Usage = RHI::BufferUsage::CopySource;
+        upload.CpuAccess = RHI::BufferCpuAccess::Write;
+        return device.CreateBuffer(upload);
+    }
+
+    bool SceneExposurePass::Write(RHI::Buffer& upload, const FirstLightConstants& constants)
+    {
+        void* mapped = upload.Map();
+        if (!mapped)
+            return false;
+        std::memcpy(mapped, constants.data(), sizeof(constants));
+        upload.Unmap();
+        return true;
+    }
+
+    bool SceneExposurePass::RecordFirstLight(
+        RHI::CommandList& commands, RHI::Buffer& upload, RHI::Buffer& readback) const
+    {
+        RHI::ComputeDispatch dispatch;
+        dispatch.Storage = {{ nullptr, m_Histogram.get() }, { nullptr, m_FirstLight.get() }};
+        dispatch.ComputePipeline = m_Pipelines[2].get();
+        return commands.TransitionBuffer(*m_FirstLight, RHI::ResourceState::CopyDest)
+            && commands.CopyBuffer(*m_FirstLight, 0, upload, 0, sizeof(FirstLightConstants))
+            && commands.TransitionBuffer(*m_FirstLight, RHI::ResourceState::UnorderedAccess)
+            && commands.TransitionBuffer(*m_Histogram, RHI::ResourceState::UnorderedAccess)
+            && commands.Dispatch(dispatch)
+            && commands.TransitionBuffer(*m_FirstLight, RHI::ResourceState::CopySource)
+            && commands.CopyBuffer(readback, kHistogramBytes, *m_FirstLight, kShownOffset, sizeof(float))
+            && commands.TransitionBuffer(*m_FirstLight, RHI::ResourceState::ShaderResource);
+    }
+
+    bool SceneExposurePass::ReadShownEV100(RHI::Buffer& readback, float& outEV100)
+    {
+        const void* mapped = readback.Map();
+        if (!mapped)
+            return false;
+        std::memcpy(&outEV100, static_cast<const u8*>(mapped) + kHistogramBytes, sizeof(float));
+        readback.Unmap();
+        return true;
+    }
+
+    void SceneExposurePass::PublishShown() const
+    {
+        float shown = 0.0f;
+        if (m_Corrected && ReadShownEV100(*m_Corrected->Readback, shown))
+            Renderer::PublishSceneExposureEV100(shown);
+    }
+
     bool SceneExposurePass::Record(RHI::CommandList& commands, RHI::Texture& sceneColor) const
     {
-        return m_Recording && Record(commands, sceneColor, *m_Recording->Readback);
+        return m_Recording && Record(commands, sceneColor, *m_Recording->Readback)
+            && (!m_Correcting || RecordFirstLight(commands, *m_Recording->Upload, *m_Recording->Readback));
     }
 
     void SceneExposurePass::Collect(RHI::Device& device)
@@ -177,6 +265,8 @@ namespace Engine
         const SceneRasterFrame* prepared, u32 sampleCount, bool surfaces)
     {
         m_Recording = nullptr;
+        m_Correcting = false;
+        m_Corrected = nullptr;
         Collect(device);
         const bool again = std::exchange(m_Again, false);
         if (project.ExposureMode != RendererExposureMode::Automatic)
@@ -223,7 +313,7 @@ namespace Engine
                 m_LastAdapted = now;
             }
             m_CutPending = m_CutPending && !scene;
-            m_Settling = cut || (m_FrameLit && m_Exposure.AwaitsFirst());
+            m_Settling = cut;
             m_Renders = 0;
             m_SettleStart = now;
         }
@@ -244,6 +334,18 @@ namespace Engine
                     free->Readback = CreateReadback(device);
                 if (free->Readback)
                 {
+                    if (!m_Settling && m_Exposure.AwaitsFirst())
+                    {
+                        if (!free->Upload)
+                            free->Upload = CreateFirstLightUpload(device);
+                        m_Correcting = free->Upload && Write(*free->Upload,
+                            MakeFirstLightConstants(project, kFirstLightStorageEV100, m_FrameEV100));
+                    }
+                    if (m_Correcting)
+                    {
+                        m_Corrected = &*free;
+                        m_FrameEV100 = kFirstLightStorageEV100;
+                    }
                     free->EV100 = m_FrameEV100;
                     free->Cut = m_Exposure.GetCut();
                     m_Recording = &*free;
@@ -251,7 +353,7 @@ namespace Engine
             }
         }
         m_Settling = m_Settling && m_Recording;
-        Renderer::PublishSceneExposureEV100(m_FrameEV100);
+        Renderer::PublishSceneExposureEV100(m_Exposure.Hold(project));
         return ColorPipelineSettingsAtEV100(project, m_FrameEV100);
     }
 
@@ -278,10 +380,10 @@ namespace Engine
         if (right)
         {
             m_Settling = false;
-            if (m_Renders > 1)
-                Log::Info("SceneExposureCutV1 cut=", m_Exposure.GetCut(), " EV100=", wanted, " renders=", m_Renders,
+            // Once per cut: TestExposure.ps1 counts these to prove that no other frame waits.
+            Log::Info("SceneExposureCutV1 cut=", m_Exposure.GetCut(), " EV100=", wanted, " renders=", m_Renders,
                     " milliseconds=", std::chrono::duration<double, std::milli>(
-                        std::chrono::steady_clock::now() - m_SettleStart).count());
+                    std::chrono::steady_clock::now() - m_SettleStart).count());
         }
         // A diagnostic view was replaced by the lit one for the meter.
         m_Again = !right || !m_FrameLit;
@@ -302,8 +404,11 @@ namespace Engine
     void SceneExposurePass::ReleaseAfterDeviceIdle()
     {
         m_Recording = nullptr;
+        m_Correcting = false;
+        m_Corrected = nullptr;
         m_Slots = {};
         m_Histogram.reset();
+        m_FirstLight.reset();
         m_Pipelines = {};
         m_Shaders = {};
         m_Failed = false;

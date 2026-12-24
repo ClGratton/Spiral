@@ -29,8 +29,13 @@ $Session = $null
 try {
     foreach ($Backend in "d3d12", "vulkan") {
         $Result = Invoke-BoundedProcess -FilePath $Editor -Arguments @("--renderer-$Backend", "--exposure-cut-smoke", "--project=$(Join-Path $Projects "$Backend/New.spiralproject")") -Label "$Backend exposure cuts" -TimeoutSeconds $ChildTimeoutSeconds
-        if ($Result.TimedOut -or $Result.ExitCode -ne 0 -or ($Result.Output -join "`n") -notmatch 'ExposureCutSmokeV1 cases=11 failed=0 .* result=pass') {
+        if ($Result.TimedOut -or $Result.ExitCode -ne 0 -or ($Result.Output -join "`n") -notmatch 'ExposureCutSmokeV1 cases=12 failed=0 .* result=pass') {
             throw "$Backend shows wrongly exposed images after a cut."
+        }
+        # Only a cut waits for the GPU, once. A view that stays black must not wait again.
+        $Waits = @([regex]::Matches(($Result.Output -join "`n"), 'SceneExposureCutV1 cut=(\d+)') | ForEach-Object { $_.Groups[1].Value })
+        if ($Waits.Count -eq 0 -or ($Waits | Select-Object -Unique).Count -ne $Waits.Count) {
+            throw "$Backend waited for the GPU in a frame that was not a cut."
         }
     }
 

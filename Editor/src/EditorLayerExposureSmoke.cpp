@@ -162,6 +162,15 @@ void EditorLayer::RunExposureCutSmoke()
                 m_ActiveScene.SetEntityWorldPosition(m_DirectionalLightEntity, { 0.0, -900.0, 0.0 });
             },
             [&] { interior(800.0); }, {} },
+        // The view before the black one was dark, so nothing hints at daylight.
+        { "daylight-after-black", 6, [&]
+            {
+                sky(false);
+                interior(20.0);
+                overview();
+                m_ActiveScene.SetEntityWorldPosition(m_DirectionalLightEntity, { 0.0, -900.0, 0.0 });
+            },
+            daylight, {} },
         { "cut-in-diagnostic-view", 6, [&] { overview(); m_SceneDebugView = Engine::SceneDebugView::GeometricNormal; },
             [&] { daylight(); overview(); }, [&] { m_SceneDebugView = Engine::SceneDebugView::Lit; } },
         { "back-to-lit", 6, [&] { sky(false); interior(800.0); overview(); m_SceneDebugView = Engine::SceneDebugView::MaterialId; },

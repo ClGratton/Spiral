@@ -15,7 +15,7 @@ namespace Engine
     struct SceneRenderSnapshot;
     struct ShaderSourceFile;
 
-    constexpr std::array<const char*, 2> kSceneExposureEntryPoints { "ResetCS", "MeterCS" };
+    constexpr std::array<const char*, 3> kSceneExposureEntryPoints { "ResetCS", "MeterCS", "FirstLightCS" };
     PortableShaderRequest MakeSceneExposureShaderRequest(
         const ShaderSourceFile& source, const char* entryPoint, u32 sampleCount);
 
@@ -24,6 +24,8 @@ namespace Engine
     // waiting, and sets the exposure of a later frame.
     // After a cut no earlier frame says how bright the view is. That frame is
     // rendered, metered and rendered again before it is shown: see SettleFrame.
+    // A view without any light has no right exposure to wait for. Until its first light the
+    // GPU corrects each frame itself: see GetToneMapConstants.
     class SceneExposurePass final
     {
     public:
@@ -37,10 +39,13 @@ namespace Engine
         // The renderer draws the lit view instead of the chosen diagnostic one.
         bool NeedsLitView() const { return m_Settling; }
         // Call after each successful render of a frame. True: its exposure was not
-        // right, render the same frame again. Waits for the GPU, but only after a
-        // cut and, while the view has shown no light since, until it does.
+        // right, render the same frame again. Waits for the GPU, but only at a cut.
         bool SettleFrame(RHI::Device& device);
         bool IsMetering() const { return m_Recording != nullptr; }
+        // What the tone mapper uses instead of its own constants, or null. Written by Record.
+        RHI::Buffer* GetToneMapConstants() const { return m_Correcting ? m_FirstLight.get() : nullptr; }
+        // Diagnostic, when the GPU is idle: publishes the exposure the GPU chose for the last frame.
+        void PublishShown() const;
         // The scene color must be in ShaderResource.
         bool Record(RHI::CommandList& commands, RHI::Texture& sceneColor) const;
         void Submitted(const RenderGraph::CompileResult& compiled,
@@ -53,11 +58,21 @@ namespace Engine
         static Scope<RHI::Buffer> CreateReadback(RHI::Device& device);
         static bool Read(RHI::Buffer& readback, SceneExposureHistogram& outHistogram);
         bool Record(RHI::CommandList& commands, RHI::Texture& sceneColor, RHI::Buffer& readback) const;
+        // Matches FirstLight in ExposureHistogram.hlsl.
+        using FirstLightConstants = std::array<float, 12>;
+        static FirstLightConstants MakeFirstLightConstants(
+            const RendererColorPipelineSettings& project, double storedEV100, double blackEV100);
+        static Scope<RHI::Buffer> CreateFirstLightUpload(RHI::Device& device);
+        static bool Write(RHI::Buffer& upload, const FirstLightConstants& constants);
+        // After Record on the same list.
+        bool RecordFirstLight(RHI::CommandList& commands, RHI::Buffer& upload, RHI::Buffer& readback) const;
+        static bool ReadShownEV100(RHI::Buffer& readback, float& outEV100);
 
     private:
         struct Slot
         {
             Scope<RHI::Buffer> Readback;
+            Scope<RHI::Buffer> Upload;
             RHI::CompletionToken Token;
             double EV100 = 0.0;
             u64 Cut = 0;
@@ -68,9 +83,10 @@ namespace Engine
         // One more than the frames a renderer keeps in flight.
         std::array<Slot, SubmittedRenderGraphFrameOwner::Capacity + 1> m_Slots;
         Slot* m_Recording = nullptr;
-        std::array<Scope<RHI::Shader>, 2> m_Shaders;
-        std::array<Scope<RHI::Pipeline>, 2> m_Pipelines;
+        std::array<Scope<RHI::Shader>, kSceneExposureEntryPoints.size()> m_Shaders;
+        std::array<Scope<RHI::Pipeline>, kSceneExposureEntryPoints.size()> m_Pipelines;
         Scope<RHI::Buffer> m_Histogram;
+        Scope<RHI::Buffer> m_FirstLight;
         bool m_Failed = false;
 
         AutomaticExposure m_Exposure;
@@ -85,6 +101,9 @@ namespace Engine
         RendererColorPipelineSettings m_Project;
         double m_FrameEV100 = 0.0;
         bool m_FrameLit = false;
+        // The GPU sets the exposure it is shown with.
+        bool m_Correcting = false;
+        const Slot* m_Corrected = nullptr;
         // It is not shown before its exposure is right.
         bool m_Settling = false;
         bool m_Again = false;

@@ -193,7 +193,7 @@ namespace Engine
                     || !commands->TransitionTexture(toneMapOutput,
                         RHI::ResourceState::RenderTarget)
                     || !m_ToneMap.Record(*commands, hdrTexture, toneMapOutput,
-                        width, height, toneMapConstants))
+                        width, height, toneMapConstants, m_Exposure.GetToneMapConstants()))
                     return false;
             }
             if (edgeCleanup)
@@ -925,7 +925,7 @@ namespace Engine
                 RHI::Texture* graphHdr = context.GetTexture(hdrColor);
                 RHI::Texture* graphColor = context.GetTexture(toneMapOutput);
                 return graphHdr && graphColor && m_ToneMap.Record(
-                    context.GetCommandList(), *graphHdr, *graphColor, width, height, *toneMapConstants);
+                    context.GetCommandList(), *graphHdr, *graphColor, width, height, *toneMapConstants, m_Exposure.GetToneMapConstants());
             });
             if (edgeCleanup)
             {
@@ -1693,7 +1693,10 @@ namespace Engine
 
     bool NVRHID3D12ViewportSceneRenderer::ReadbackColor(RHI::Texture& colorTexture, RHI::TextureReadback& outReadback)
     {
-        return m_Impl && m_Impl->ReadbackGraphOutput(colorTexture, outReadback);
+        if (!m_Impl || !m_Impl->ReadbackGraphOutput(colorTexture, outReadback))
+            return false;
+        m_Impl->m_Exposure.PublishShown();
+        return true;
     }
 
     bool NVRHID3D12ViewportSceneRenderer::Render(

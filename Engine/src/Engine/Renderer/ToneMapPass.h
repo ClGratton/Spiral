@@ -37,9 +37,10 @@ namespace Engine
         Ref<ToneMapPassConstants> AcquireConstants(
             const RendererColorPipelineSettings& settings, bool exactColors = false) const;
         ToneMapPassConstantCacheDiagnostics GetConstantCacheDiagnostics() const;
+        // `gpuConstants` holds the same constants, but written by an earlier pass of the frame.
         bool Record(RHI::CommandList& commands, RHI::Texture& hdrScene,
             RHI::Texture& output, u32 width, u32 height,
-            const ToneMapPassConstants& constants) const;
+            const ToneMapPassConstants& constants, RHI::Buffer* gpuConstants = nullptr) const;
         bool IsInitialized() const { return m_Pipeline != nullptr; }
 
     private:

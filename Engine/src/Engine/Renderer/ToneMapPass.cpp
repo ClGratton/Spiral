@@ -230,7 +230,7 @@ namespace Engine
 
     bool ToneMapPass::Record(RHI::CommandList& commands, RHI::Texture& hdrScene,
         RHI::Texture& output, u32 width, u32 height,
-        const ToneMapPassConstants& constants) const
+        const ToneMapPassConstants& constants, RHI::Buffer* gpuConstants) const
     {
         if (!m_Pipeline || !m_VertexBuffer || !m_IndexBuffer || !constants.Buffer
             || !IsValidRendererColorPipelineSettings(constants.Settings)
@@ -243,7 +243,7 @@ namespace Engine
         commands.SetScissorRect({ 0, 0, static_cast<int>(width), static_cast<int>(height) });
         commands.SetVertexBuffer(0, *m_VertexBuffer);
         commands.SetIndexBuffer(*m_IndexBuffer, RHI::IndexFormat::Uint32);
-        commands.SetGraphicsConstantBuffer(0, *constants.Buffer);
+        commands.SetGraphicsConstantBuffer(0, gpuConstants ? *gpuConstants : *constants.Buffer);
         commands.DrawIndexed(3, 1, 0, 0, 0);
         return true;
     }

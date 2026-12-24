@@ -157,7 +157,7 @@ namespace Engine
                     || !commands->TransitionTexture(toneMapOutput,
                         RHI::ResourceState::RenderTarget)
                     || !m_ToneMap.Record(*commands, hdrTexture, toneMapOutput,
-                        width, height, toneMapConstants))
+                        width, height, toneMapConstants, m_Exposure.GetToneMapConstants()))
                     return false;
             }
             if (edgeCleanup)
@@ -772,7 +772,7 @@ namespace Engine
                 RHI::Texture* graphHdr = context.GetTexture(hdrColor);
                 RHI::Texture* graphColor = context.GetTexture(toneMapOutput);
                 return graphHdr && graphColor && m_ToneMap.Record(
-                    context.GetCommandList(), *graphHdr, *graphColor, width, height, *toneMapConstants);
+                    context.GetCommandList(), *graphHdr, *graphColor, width, height, *toneMapConstants, m_Exposure.GetToneMapConstants());
             });
             if (edgeCleanup)
             {
@@ -992,7 +992,13 @@ namespace Engine
             return true;
         }
 
-        bool ReadbackColor(RHI::TextureReadback& readback) const { return m_Device && m_Color && m_Device->ReadbackTexture(*m_Color, readback); }
+        bool ReadbackColor(RHI::TextureReadback& readback) const
+        {
+            if (!m_Device || !m_Color || !m_Device->ReadbackTexture(*m_Color, readback))
+                return false;
+            m_Exposure.PublishShown();
+            return true;
+        }
         bool ReadbackHdr(RHI::TextureReadback& readback)
         {
             if (!m_Device || !m_HdrColor)
