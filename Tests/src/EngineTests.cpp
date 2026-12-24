@@ -5116,6 +5116,7 @@ namespace
             5120, false, true, true, 4, signedByteNormals);
 
         AssetRegistry registry;
+        registry.SetCookedArtifactBasePath("output/tests/gltf-imports");
         const GltfImportResult authored = GltfImporter::Import(authoredFiles.first, registry);
         MeshArtifact authoredArtifact;
         std::string error;
@@ -5197,6 +5198,7 @@ namespace
             && signedByteConverted && signedShortConverted;
 
         std::error_code filesystemError;
+        std::filesystem::remove_all("output/tests/gltf-imports", filesystemError);
         for (const auto& files : { authoredFiles, fallbackFiles, clockwiseFiles, malformedFiles,
                  malformedTypeFiles, nonfiniteFiles, degenerateFiles, quantizedByteFiles,
                  quantizedShortFiles, quantizedMissingExtensionFiles, quantizedOptionalExtensionFiles,
@@ -14029,6 +14031,7 @@ int ReportGltfImports(const std::filesystem::path& folder)
     for (const std::filesystem::path& file : files)
     {
         AssetRegistry registry;
+        registry.SetCookedArtifactBasePath("output/tests/gltf-report");
         const GltfImportResult result = GltfImporter::Import(file, registry);
         std::cout << "GLTF\t" << file.generic_string() << '\t';
         MeshArtifact mesh;
@@ -14108,6 +14111,10 @@ int main(int argc, char** argv)
         INTEGRATION_TEST("Asset watcher resolves against an explicit project root and reports every transition", SpiralTests::TestAssetWatcherUsesExplicitProjectRootAndReportsEveryTransition),
         INTEGRATION_TEST("Asset watcher poll cost scales linearly with the asset count", SpiralTests::TestAssetWatcherScalesLinearlyWithAssetCount),
         INTEGRATION_TEST("glTF import places every node, mirrors into engine space and keeps earlier imports", SpiralTests::TestGltfImportPlacesEveryNodeAndKeepsEarlierImports),
+        INTEGRATION_TEST("Project imports: a copied or moved project keeps its own", SpiralTests::TestCopiedProjectsKeepTheirOwnImports),
+        INTEGRATION_TEST("Project imports: a project from before owns them after opening", SpiralTests::TestProjectsFromBeforeOwnTheirImportsAfterOpening),
+        INTEGRATION_TEST("Project imports: an interrupted one leaves the project as it was", SpiralTests::TestInterruptedImportsLeaveTheProjectAsItWas),
+        INTEGRATION_TEST("Project imports: saving removes only what nobody uses", SpiralTests::TestSavingRemovesOnlyImportsNobodyUses),
         INTEGRATION_TEST("glTF importer rejects unsupported geometry encodings escaping buffers and overflowing accessors", SpiralTests::TestGltfImporterRejectsUnsupportedEncodingsAndEscapingBuffers),
         INTEGRATION_TEST("Mesh and texture artifact loaders reject declared counts the file cannot supply", SpiralTests::TestMeshAndTextureArtifactsRejectDeclaredCountsTheFileCannotSupply),
         INTEGRATION_TEST("Mesh and texture artifact stores publish atomically across processes", SpiralTests::TestMeshAndTextureArtifactStoresPublishAtomicallyAcrossProcesses),

@@ -95,8 +95,8 @@ namespace Engine
 
     std::filesystem::path GetCookedTextureArtifactPath(AssetHandle asset);
     std::filesystem::path GetCookedTextureArtifactPath(AssetHandle asset, TextureTargetProfile target);
-    // A nonempty cooked root selects one immutable generation. Empty retains
-    // the legacy mutable import locations used by existing cookers.
+    // A nonempty cooked root selects one immutable generation of a project. Empty
+    // is the Editor's shared folder, for generated content and earlier versions' imports.
     std::filesystem::path GetCookedTextureArtifactPath(AssetHandle asset,
         std::string_view cookedRoot, const std::filesystem::path& cookedArtifactBase);
     std::filesystem::path GetCookedTextureArtifactPath(AssetHandle asset,

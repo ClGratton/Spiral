@@ -965,7 +965,8 @@ namespace Engine
         MeshArtifact candidate;
         if (!LoadMeshArtifact(artifactPath, candidate, outError))
             return false;
-        if (candidate.Asset != asset || candidate.SourcePath != metadata->SourcePath)
+        if (candidate.Asset != asset
+            || (candidate.SourcePath != metadata->SourcePath && !AssetRegistry::IsProjectOwnedImport(*metadata)))
         {
             outError = "cooked mesh artifact provenance does not match the registry";
             return false;

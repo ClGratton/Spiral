@@ -85,6 +85,58 @@ namespace Engine
             }
             return tips;
         }
+
+        // A manifest written with absolute or working-directory paths names the folder the project was
+        // made in. A copy that followed it would open, and save over, the original.
+        void FindMovedProject(const std::filesystem::path& projectRoot,
+            const std::filesystem::path& manifestRelativePath, FabProjectState& state)
+        {
+            const auto isBelow = [](const std::filesystem::path& path)
+            {
+                return !path.empty() && *path.begin() != "..";
+            };
+            const std::filesystem::path folder = (projectRoot / manifestRelativePath).lexically_normal().parent_path();
+            const std::filesystem::path registry(state.Manifest.AssetRegistryPath);
+            if (isBelow((projectRoot / registry).lexically_normal().lexically_relative(folder)))
+                return;
+            // Every project keeps its registry one folder below its own.
+            const std::filesystem::path from = registry.parent_path().parent_path();
+            const std::filesystem::path scene = std::filesystem::path(state.Manifest.ScenePath).lexically_relative(from);
+            std::error_code error;
+            if (from.empty() || !isBelow(scene) || !std::filesystem::is_regular_file(folder / scene, error)
+                || !std::filesystem::is_regular_file(folder / registry.lexically_relative(from), error))
+                return;
+            state.MovedFrom = PathToUtf8(from);
+            state.MovedTo = PathToUtf8(folder.lexically_relative(projectRoot));
+            for (std::string* path : { &state.Manifest.ScenePath, &state.Manifest.AssetRegistryPath, &state.Manifest.FabReceiptsPath })
+                *path = FollowMovedProject(state, *path);
+        }
+    }
+
+    std::string FollowMovedProject(const FabProjectState& state, std::string_view path)
+    {
+        std::string text(path);
+        std::replace(text.begin(), text.end(), '\\', '/');
+        if (state.MovedFrom.empty() || !text.starts_with(state.MovedFrom + "/"))
+            return std::string(path);
+        text.erase(0, state.MovedFrom.size() + 1);
+        return state.MovedTo == "." ? text : state.MovedTo + "/" + text;
+    }
+
+    void FollowMovedProject(const FabProjectState& state, AssetRegistry& registry)
+    {
+        std::vector<AssetHandle> assets;
+        for (const AssetMetadata& asset : registry.GetAssets())
+            if (asset.SourcePolicy == AssetSourcePolicy::PhysicalFile
+                && (asset.Type == AssetType::Material || AssetRegistry::IsProjectOwnedImport(asset)))
+                assets.push_back(asset.Handle);
+        for (const AssetHandle handle : assets)
+        {
+            AssetMetadata& asset = *registry.GetAsset(handle);
+            const std::string moved = FollowMovedProject(state, asset.SourcePath);
+            if (registry.FindAssetByPath(asset.Type, moved) == kInvalidAssetHandle)
+                asset.SourcePath = moved;
+        }
     }
 
     std::string GetFabProjectGenerationRoot(std::string_view generationId)
@@ -295,6 +347,7 @@ namespace Engine
             outError = "could not load the project manifest: " + manifestError;
             return false;
         }
+        FindMovedProject(projectRoot, manifestRelativePath, state);
 
         const bool hasReceipts = !state.Manifest.FabReceiptsPath.empty();
         if (hasReceipts)
@@ -316,6 +369,7 @@ namespace Engine
             outError = "could not load the asset registry named by the project manifest";
             return false;
         }
+        FollowMovedProject(state, state.Registry);
         if (hasReceipts)
         {
             std::string receiptError;

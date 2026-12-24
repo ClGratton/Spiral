@@ -471,7 +471,6 @@ private:
     std::string m_ScenePath = "output/scenes/sample.spiral";
     std::string m_AssetRegistryPath = "output/assets/sample.assets";
     std::string m_AssetWatchSmokePath = "output/assets/watch-smoke.mesh";
-    std::string m_GltfImportSmokePath = "output/assets/gltf-smoke/triangle.gltf";
     std::string m_MaterialAssetSmokePath = "output/assets/material-smoke.spiralmat";
     std::array<std::string, 3> m_SceneOriginRasterCapturePaths = {
         "output/captures/scene-origin-a.bmp",
@@ -481,6 +480,8 @@ private:
     Engine::AssetRegistry m_AssetRegistry;
     Engine::AssetWatcher m_AssetWatcher;
     Engine::GltfImportResult m_LastGltfImport;
+    // The imported files that this Editor may still go back to; they stay on disk meanwhile.
+    std::vector<Engine::NativeFile> m_HeldImports;
     Engine::MaterialLibrary m_MaterialLibrary;
     Engine::FramePacingPolicy m_ProjectFramePacingPolicy;
     Engine::PresentationPolicy m_ProjectPresentationPolicy = Engine::PresentationPolicy::Synchronized;

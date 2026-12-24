@@ -616,7 +616,8 @@ namespace Engine
 
         bool HasArtifactProvenance(const TextureArtifact& artifact, const AssetMetadata& metadata)
         {
-            return artifact.Asset == metadata.Handle && artifact.SourcePath == metadata.SourcePath;
+            return artifact.Asset == metadata.Handle
+                && (artifact.SourcePath == metadata.SourcePath || AssetRegistry::IsProjectOwnedImport(metadata));
         }
 
         TextureTargetLoadResult LoadTextureTarget(const AssetMetadata& metadata,
