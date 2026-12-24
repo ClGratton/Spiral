@@ -1,6 +1,7 @@
 #pragma once
 
 #include "Engine/Core/Base.h"
+#include "Engine/Math/Math.h"
 
 namespace Engine
 {
@@ -18,12 +19,14 @@ namespace Engine
     {
         float ViewProjection[16] {};
         float NormalTransform[16] {};
+        // w is the alpha cutoff, or the opacity of a Blend material.
         float BaseColorAndAlphaCutoff[4] {};
         float EmissiveAndStrength[4] {};
         float SurfaceFactors[4] {};
         float CallistoFactors[4] {};
         u32 TextureIndices0[4] {};
-        // x,y are texture indices; z holds SceneSurfaceFlags; w is reserved zero.
+        // x,y are texture indices; z holds SceneSurfaceFlags; w holds the
+        // float bits of the transmission.
         u32 TextureIndices1[4] {};
         u32 TextureState[4] {};
         // x is the frame-local material row; y marks row zero as the
@@ -55,6 +58,8 @@ namespace Engine
         SceneSurfaceMirrored = 1u << 1u
     };
 
+    // The transform mirrors, so it swaps front and back faces.
+    bool IsMirroringTransform(const Math::Mat4& transform);
     bool TryBuildSceneSurfaceConstants(
         const SceneRasterInstance& instance,
         const MaterialTextureBindingSet& bindings,

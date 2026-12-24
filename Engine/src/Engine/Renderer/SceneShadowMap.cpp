@@ -164,15 +164,15 @@ namespace Engine
                 mode = SceneShadowCasterMode::ConservativeError;
                 ++candidate.ConservativeErrorCasterCount;
             }
+            else if (IsTransparentMaterial(row.Material))
+            {
+                ++candidate.BlendExcludedCount;
+                continue;
+            }
             else if (row.Material.AlphaMode == MaterialAlphaMode::Mask)
             {
                 mode = SceneShadowCasterMode::AlphaTested;
                 ++candidate.AlphaTestedCasterCount;
-            }
-            else if (row.Material.AlphaMode == MaterialAlphaMode::Blend)
-            {
-                ++candidate.BlendExcludedCount;
-                continue;
             }
             else if (row.Material.AlphaMode == MaterialAlphaMode::Opaque)
             {

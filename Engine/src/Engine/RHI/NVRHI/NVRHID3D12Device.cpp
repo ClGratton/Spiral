@@ -921,7 +921,7 @@ namespace Engine::RHI
                 D3D12_RENDER_TARGET_BLEND_DESC renderTargetBlend {};
                 renderTargetBlend.BlendEnable = m_Description.AlphaBlendEnable ? TRUE : FALSE;
                 renderTargetBlend.LogicOpEnable = FALSE;
-                renderTargetBlend.SrcBlend = m_Description.AlphaBlendEnable ? D3D12_BLEND_SRC_ALPHA : D3D12_BLEND_ONE;
+                renderTargetBlend.SrcBlend = m_Description.AlphaBlendEnable && !m_Description.PremultipliedAlpha ? D3D12_BLEND_SRC_ALPHA : D3D12_BLEND_ONE;
                 renderTargetBlend.DestBlend = m_Description.AlphaBlendEnable ? D3D12_BLEND_INV_SRC_ALPHA : D3D12_BLEND_ZERO;
                 renderTargetBlend.BlendOp = D3D12_BLEND_OP_ADD;
                 renderTargetBlend.SrcBlendAlpha = m_Description.AlphaBlendEnable ? D3D12_BLEND_ZERO : D3D12_BLEND_ONE;

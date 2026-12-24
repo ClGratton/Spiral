@@ -272,6 +272,9 @@ namespace Engine::RHI
         // Destination alpha is preserved. Used by post-tone-map overlays that
         // read depth as a sampled texture rather than binding it as an attachment.
         bool AlphaBlendEnable = false;
+        // With AlphaBlendEnable, source.rgb is already weighted and is added as it is:
+        // color = source.rgb + destination.rgb * (1 - source.a).
+        bool PremultipliedAlpha = false;
     };
 
     inline bool TryGetVertexInputFormatWidth(Format format, u32& widthBytes)

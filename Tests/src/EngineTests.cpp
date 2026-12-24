@@ -78,6 +78,7 @@
 #include "SelectionLayoutTests.h"
 #include "SkyScatteringTests.h"
 #include "MaterialSlotTests.h"
+#include "SceneTransparencyTests.h"
 #include "SurfaceTangentTests.h"
 #include "GizmoInteractionTests.h"
 #include "GizmoSessionTests.h"
@@ -7358,7 +7359,11 @@ namespace
         SceneMaterialRow blendedRow = opaqueRow;
         blendedRow.Id = 3;
         blendedRow.Material.AlphaMode = MaterialAlphaMode::Blend;
-        frame.MaterialRows = { errorRow, opaqueRow, maskedRow, blendedRow };
+        // Glass casts no shadow in any alpha mode.
+        SceneMaterialRow glassRow = maskedRow;
+        glassRow.Id = 4;
+        glassRow.Material.Transmission = 0.5f;
+        frame.MaterialRows = { errorRow, opaqueRow, maskedRow, blendedRow, glassRow };
         const auto instance = [](u32 materialId, bool casts, Math::Vec3 translation)
         {
             SceneRasterInstance result;
@@ -7372,7 +7377,8 @@ namespace
             instance(2, true, { 0.0f, 0.0f, 4.0f }),
             instance(3, true, { 2.0f, 0.0f, 4.0f }),
             instance(1, false, { 0.0f, 2.0f, 4.0f }),
-            instance(0, true, { 0.0f, -2.0f, 4.0f })
+            instance(0, true, { 0.0f, -2.0f, 4.0f }),
+            instance(4, true, { 0.0f, 0.0f, 5.0f })
         };
         ClusteredLightRecord light;
         light.SourceEntity = 91;
@@ -7395,7 +7401,7 @@ namespace
             && prepared.OpaqueCasterCount == 1
             && prepared.AlphaTestedCasterCount == 1
             && prepared.ConservativeErrorCasterCount == 1
-            && prepared.BlendExcludedCount == 1
+            && prepared.BlendExcludedCount == 2
             && prepared.ComponentExcludedCount == 1
             && prepared.Casters.size() == 3
             && prepared.Casters[0].InstanceIndex == 0
@@ -14042,6 +14048,8 @@ int main(int argc, char** argv)
         FAST_TEST("Generated mesh tangents match analytic frames and split mirrored seams", SpiralTests::TestGeneratedTangentsMatchAnalyticFrames),
         INTEGRATION_TEST("Old mesh artifacts gain tangents in memory and stay untouched on disk", SpiralTests::TestOldMeshArtifactsGainTangentsWithoutBeingRewritten),
         INTEGRATION_TEST("Invalid mesh tangents are rejected, not repaired", SpiralTests::TestInvalidMeshTangentsAreRejected),
+        FAST_TEST("See-through parts are sorted back to front", SpiralTests::TestSeeThroughPartsAreSorted),
+        FAST_TEST("Opacity and transmission are stored only when used", SpiralTests::TestSeeThroughMaterialFormat),
         FAST_TEST("Surface flags follow the material and the transform's mirroring", SpiralTests::TestSurfaceFlagsFollowMaterialAndTransform),
         INTEGRATION_TEST("Fab glTF cook stages deterministic generations and stable identities", SpiralTests::TestFabGltfCookStagesDeterministicGenerationsAndStableIdentities),
         INTEGRATION_TEST("Fab glTF candidate construction is failure-atomic and preserves old resolvers", SpiralTests::TestFabGltfCandidateConstructionIsFailureAtomicAndPreservesOldResolvers),

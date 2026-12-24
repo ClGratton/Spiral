@@ -11,6 +11,7 @@
 #include "Engine/Renderer/SceneDebugOverlayPass.h"
 #include "Engine/Renderer/SceneShadowMap.h"
 #include "Engine/Renderer/SceneSurfaceConstants.h"
+#include "Engine/Renderer/SceneTransparency.h"
 #include "Engine/Renderer/SceneLightPayload.h"
 #include "Engine/Renderer/SceneRenderingSettings.h"
 #include "Engine/Renderer/NVRHI/D3D12ViewportShaderReloadCoordinator.h"
@@ -66,12 +67,6 @@ namespace Engine
             std::vector<ConstantBufferAllocation> Allocations;
         };
 
-        struct SceneMeshDraw
-        {
-            Ref<const MeshGpuResourceBundle> Bundle;
-            MeshGpuPrimitiveRange Primitive;
-            size_t ConstantIndex = 0;
-        };
 
         D3D12_RESOURCE_BARRIER TransitionBarrier(ID3D12Resource* resource, D3D12_RESOURCE_STATES before, D3D12_RESOURCE_STATES after)
         {
@@ -102,6 +97,7 @@ namespace Engine
             const std::vector<ConstantBufferAllocation>* constantBuffers,
             const std::vector<SceneMeshDraw>& draws,
             const std::vector<SceneMeshDraw>& shadowDraws,
+            const std::vector<SceneTransparentDraw>& transparentDraws,
             const Ref<SceneLightPayloadSlot>& lightPayload,
             RHI::Texture& shadowDepth,
             const SkyAtmospherePassConstants& skyConstants,
@@ -182,6 +178,16 @@ namespace Engine
                         commands->DrawIndexed(draw.Primitive.IndexCount, 1, draw.Primitive.FirstIndex, draw.Primitive.BaseVertex, 0);
                     }
                 }
+            }
+            if (!transparentDraws.empty())
+            {
+                RHI::ScopedDebugMarker marker(*commands,
+                    "Scene Viewport Bootstrap Reference Transparency");
+                if (!m_TextureRuntime || !lightPayload
+                    || !RecordSceneTransparency(*commands, m_Transparency, { &hdrTexture, &depthTexture,
+                        m_TextureRuntime->GetBindingTable(), &shadowDepth, lightPayload->Gpu.get(),
+                        skyConstants.Buffer.get(), width, height }, transparentDraws))
+                    return false;
             }
             {
                 RHI::ScopedDebugMarker marker(*commands,
@@ -273,6 +279,8 @@ namespace Engine
                     Scope<RHI::Pipeline> pipeline = m_RHIDevice->CreatePipeline(description);
                     if (!pipeline)
                         return false;
+                    if (!m_Transparency.Create(*m_RHIDevice, description))
+                        return false;
                     m_Pipeline = Ref<RHI::Pipeline>(pipeline.release());
                 }
                 m_HdrColor.reset();
@@ -326,6 +334,7 @@ namespace Engine
             m_SkyAtmosphere.Shutdown();
             m_ToneMap.Shutdown();
             m_DebugOverlay.Shutdown();
+            m_Transparency = {};
             m_EdgeCleanup.Shutdown();
             m_HdrColor.reset();
             m_ShadowDepth.reset();
@@ -482,6 +491,8 @@ namespace Engine
             std::vector<ConstantBufferAllocation>* constantBuffers = nullptr;
             std::vector<SceneMeshDraw> draws;
             std::vector<SceneMeshDraw> shadowDraws;
+            std::vector<SceneTransparentDraw> transparentDraws;
+            size_t drawCount = 0;
             std::vector<RHI::TextureBindingHandle> usedTextureHandles;
             Ref<SceneLightPayloadSlot> lightPayload;
             SceneDebugOverlayFrame debugOverlayFrame;
@@ -693,6 +704,10 @@ namespace Engine
                             && casterModes[draw.ConstantIndex]
                                 != SceneShadowCasterMode::Excluded)
                             shadowDraws.push_back(draw);
+                    drawCount = draws.size();
+                    transparentDraws = TakeSceneTransparentDraws(rasterFrame, draws);
+                    for (SceneTransparentDraw& draw : transparentDraws)
+                        draw.Constants = (*constantBuffers)[draw.Mesh.ConstantIndex].Buffer.get();
                 }
             }
             if (!renderSucceeded)
@@ -882,6 +897,25 @@ namespace Engine
                 }
                 return true;
             });
+            RenderGraph::PassHandle lastMaterialPass = rasterPass;
+            if (!transparentDraws.empty())
+            {
+                const RenderGraph::PassHandle transparencyPass = graph->AddPass(
+                    "Scene Viewport Graph Transparency", RHI::QueueType::Graphics);
+                lastMaterialPass = transparencyPass;
+                graph->AddWrite(transparencyPass, hdrColor, RHI::ResourceState::RenderTarget);
+                graph->AddWrite(transparencyPass, depth, RHI::ResourceState::DepthWrite);
+                graph->AddRead(transparencyPass, lightGpu, RHI::ResourceState::ShaderResource, RHI::ShaderStage::Pixel);
+                graph->AddRead(transparencyPass, shadowDepth, RHI::ResourceState::ShaderResource, RHI::ShaderStage::Pixel);
+                graph->SetPassCallback(transparencyPass, [pipelines = m_Transparency, textureTable, hdrColor, depth,
+                    shadowDepth, lightGpu, width, height, &rasterFrame, skyConstants, transparentDraws](RenderGraph::ExecutionContext& context)
+                {
+                    rasterFrame.IssuedDrawCount += static_cast<u32>(transparentDraws.size());
+                    return RecordSceneTransparency(context.GetCommandList(), pipelines, { context.GetTexture(hdrColor),
+                        context.GetTexture(depth), textureTable, context.GetTexture(shadowDepth), context.GetBuffer(lightGpu),
+                        skyConstants->Buffer.get(), width, height }, transparentDraws);
+                });
+            }
             RenderGraph::ResourceHandle toneMapOutput = color;
             if (edgeCleanup)
             {
@@ -967,9 +1001,9 @@ namespace Engine
             if (Application::Get().GetSpecification().CommandLineArgs.HasFlag("--scene-viewport-render-graph-smoke")) Log::Info("RenderGraphRecordingV1 backend=D3D12 mode=", executeOptions.RecordingMode == FrameTaskExecutionMode::Parallel ? "worker" : "inline", " workerPasses=", executed.WorkerRecordedPassCount, " overlap=", executed.WorkerRecordingOverlapObserved ? "yes" : "no", " submitted=", executed.AcceptedPassCount, " result=", executed.Success ? "pass" : "fail");
             std::optional<RHI::CompletionToken> materialTextureToken;
             const auto compiledRaster = std::find_if(compiled.Passes.begin(), compiled.Passes.end(),
-                [rasterPass](const RenderGraph::CompiledPass& pass)
+                [lastMaterialPass](const RenderGraph::CompiledPass& pass)
                 {
-                    return pass.Pass.Index == rasterPass.Index;
+                    return pass.Pass.Index == lastMaterialPass.Index;
                 });
             if (compiledRaster != compiled.Passes.end())
             {
@@ -1009,6 +1043,13 @@ namespace Engine
                     payloads.emplace_back(activeShadowPipeline);
                 for (const SceneMeshDraw& draw : draws)
                     payloads.emplace_back(std::const_pointer_cast<MeshGpuResourceBundle>(draw.Bundle));
+                for (const SceneTransparentDraw& draw : transparentDraws)
+                    payloads.emplace_back(std::const_pointer_cast<MeshGpuResourceBundle>(draw.Mesh.Bundle));
+                if (!transparentDraws.empty())
+                {
+                    payloads.emplace_back(m_Transparency.CullBack);
+                    payloads.emplace_back(m_Transparency.CullFront);
+                }
                 std::string retentionError;
                 if (!m_SubmittedGraphFrames.Retain(Application::Get().GetFrameIndex(), std::move(graph), compiled,
                     executed, std::move(payloads), &retentionError))
@@ -1028,9 +1069,9 @@ namespace Engine
             if (!executed.Success)
                 return false;
             if (Application::Get().GetSpecification().CommandLineArgs.HasFlag("--scene-viewport-render-graph-smoke")
-                && m_Pipeline && rasterFrame.HasValidView && !rasterFrame.Instances.empty() && !draws.empty())
+                && m_Pipeline && rasterFrame.HasValidView && !rasterFrame.Instances.empty() && drawCount != 0)
                 Log::Info("SceneMeshGpuIntegrationV1 backend=D3D12 snapshot=pass resolver=pass cache=pass indexFormat=UInt32 baseVertex=0 instances=", rasterFrame.Instances.size(),
-                    " draws=", draws.size(), " constants=per-instance retained=gpu-retirement result=pass");
+                    " draws=", drawCount, " constants=per-instance retained=gpu-retirement result=pass");
             if (Application::Get().GetSpecification().CommandLineArgs.HasFlag("--scene-viewport-render-graph-smoke")
                 && !usedTextureHandles.empty())
                 Log::Info("SceneMaterialTextureIntegrationV1 backend=D3D12 material=immutable texture=sRGB-base-color sampler=declared table=bound mips=implicit fallbacks=semantic retained=exact-raster-token result=pass");
@@ -1071,9 +1112,11 @@ namespace Engine
                     "Scene Primary Directional Shadow Map",
                     "Scene Viewport Graph Clear",
                     "Scene Sky Atmosphere",
-                    "Scene Viewport Graph Raster",
-                    "Scene Viewport Graph Tone Map"
+                    "Scene Viewport Graph Raster"
                 };
+                if (!transparentDraws.empty())
+                    expectedPassNames.emplace_back("Scene Viewport Graph Transparency");
+                expectedPassNames.emplace_back("Scene Viewport Graph Tone Map");
                 if (edgeCleanup)
                     expectedPassNames.emplace_back("Scene Viewport Graph Spatial Antialiasing");
                 if (debugOverlayConstants)
@@ -1125,7 +1168,7 @@ namespace Engine
                     && RecordBootstrapReference(
                         *referenceHdr, *referenceColor,
                         *referenceDepth, width, height,
-                        clear, rasterFrame, constantBuffers, draws, shadowDraws,
+                        clear, rasterFrame, constantBuffers, draws, shadowDraws, transparentDraws,
                         lightPayload, *referenceShadow, *skyConstants,
                         *toneMapConstants, edgeCleanup, debugOverlayConstants);
                 const bool readBack = referenceRendered && ReadbackGraphOutput(colorTexture, graphReadback)
@@ -1136,7 +1179,8 @@ namespace Engine
                     && graphReadback.Data == referenceReadback.Data;
                 Log::Info("SceneViewportRenderGraphV1 backend=D3D12 passes=",
                     compiled.Passes.size(),
-                    " labels=light-payload-copy,primary-directional-shadow-map,clear,sky-atmosphere,raster,tone-map,",
+                    " labels=light-payload-copy,primary-directional-shadow-map,clear,sky-atmosphere,raster,",
+                    transparentDraws.empty() ? "" : "transparency,", "tone-map,",
                     edgeCleanup ? "spatial-antialiasing," : "",
                     debugOverlayConstants ? "debug-overlay," : "",
                     "output-handoff execution=pass reference=direct comparator=exact-byte-",
@@ -1474,7 +1518,8 @@ namespace Engine
             shadowPipelineDesc.SampleCount = 1;
             Scope<RHI::Pipeline> shadowPipeline = m_RHIDevice->CreatePipeline(
                 shadowPipelineDesc);
-            if (!shadowPipeline)
+            SceneTransparencyPipelines transparency;
+            if (!shadowPipeline || !transparency.Create(*m_RHIDevice, pipelineDesc))
                 return false;
             // Construct every replacement before publication. Ref ownership lets an
             // accepted RenderGraph frame retain the exact generation it recorded.
@@ -1490,6 +1535,7 @@ namespace Engine
             m_ShadowPixelShader = std::move(replacementShadowPixel);
             m_Pipeline = std::move(replacementPipeline);
             m_ShadowPipeline = std::move(replacementShadowPipeline);
+            m_Transparency = std::move(transparency);
             return true;
         }
 
@@ -1607,6 +1653,7 @@ namespace Engine
         u32 m_HdrHeight = 0;
         Ref<RHI::Pipeline> m_Pipeline;
         Ref<RHI::Pipeline> m_ShadowPipeline;
+        SceneTransparencyPipelines m_Transparency;
         Ref<RHI::Shader> m_VertexShader;
         Ref<RHI::Shader> m_PixelShader;
         Ref<RHI::Shader> m_ShadowVertexShader;

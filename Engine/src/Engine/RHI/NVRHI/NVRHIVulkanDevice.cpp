@@ -266,13 +266,16 @@ namespace Engine::RHI
                 if (m_TableBindings) pipeline.addBindingLayout(m_TableBindings);
                 if (m_FixedBindings) pipeline.addBindingLayout(m_FixedBindings);
                 if (m_StructuredBindings) pipeline.addBindingLayout(m_StructuredBindings);
-                pipeline.renderState.rasterState.setCullNone().setFrontCounterClockwise(false);
+                pipeline.renderState.rasterState.setFrontCounterClockwise(false).setCullMode(
+                    m_Description.RasterCullMode == CullMode::Back ? nvrhi::RasterCullMode::Back
+                    : m_Description.RasterCullMode == CullMode::Front ? nvrhi::RasterCullMode::Front
+                    : nvrhi::RasterCullMode::None);
                 pipeline.renderState.depthStencilState.depthTestEnable = m_Description.DepthTestEnable;
                 pipeline.renderState.depthStencilState.depthWriteEnable = m_Description.DepthWriteEnable;
                 if (m_Description.AlphaBlendEnable)
                 {
                     pipeline.renderState.blendState.targets[0].setBlendEnable(true)
-                        .setSrcBlend(nvrhi::BlendFactor::SrcAlpha)
+                        .setSrcBlend(m_Description.PremultipliedAlpha ? nvrhi::BlendFactor::One : nvrhi::BlendFactor::SrcAlpha)
                         .setDestBlend(nvrhi::BlendFactor::InvSrcAlpha)
                         .setBlendOp(nvrhi::BlendOp::Add)
                         .setSrcBlendAlpha(nvrhi::BlendFactor::Zero)

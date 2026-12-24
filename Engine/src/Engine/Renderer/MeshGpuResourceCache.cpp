@@ -81,6 +81,17 @@ namespace Engine
                     outError = "mesh artifact primitive range exceeds portable draw limits";
                     return false;
                 }
+                const size_t endVertex = std::min<size_t>(static_cast<size_t>(range.FirstVertex) + range.VertexCount, artifact.Vertices.size());
+                for (size_t axis = 0; axis < 3; ++axis)
+                {
+                    float lowest = std::numeric_limits<float>::max(), highest = std::numeric_limits<float>::lowest();
+                    for (size_t vertex = range.FirstVertex; vertex < endVertex; ++vertex)
+                    {
+                        lowest = std::min(lowest, artifact.Vertices[vertex].Position[axis]);
+                        highest = std::max(highest, artifact.Vertices[vertex].Position[axis]);
+                    }
+                    range.BoundsCenter[axis] = lowest * 0.5f + highest * 0.5f;
+                }
                 ranges.push_back(range);
             }
             outRanges = std::move(ranges);

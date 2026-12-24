@@ -1,6 +1,7 @@
 #include "Engine/Renderer/NVRHI/ViewportCaptureBmp.h"
 #include "Engine/Renderer/NVRHI/NVRHIRenderBackend.h"
 #include "Engine/Renderer/NVRHI/SceneNormalMapSmoke.h"
+#include "Engine/Renderer/NVRHI/SceneTransparencySmoke.h"
 
 #include "Engine/Renderer/ShaderLibrary.h"
 #include "Engine/Renderer/SlangShaderCompiler.h"
@@ -189,6 +190,8 @@ namespace Engine
                     || !RunRHIMaterialTextureShaderSmoke(*m_VulkanContext->GetRHIDevice(), "Vulkan")
                     || !RunSceneNormalMapSmoke(*m_VulkanContext->GetRHIDevice(), "Vulkan")))
             { Log::Error("Vulkan RHI sampled-table smoke failed"); m_VulkanContext->Shutdown(); m_VulkanContext.reset(); return false; }
+            if (args.HasFlag("--scene-transparency-smoke") && !RunSceneTransparencySmoke(*m_VulkanContext->GetRHIDevice(), "Vulkan"))
+            { Log::Error("Vulkan scene transparency smoke failed"); m_VulkanContext->Shutdown(); m_VulkanContext.reset(); return false; }
             if (args.HasFlag("--rhi-fixed-structured-buffer-smoke")
                 && !RunRHIFixedStructuredBufferSmoke(*m_VulkanContext->GetRHIDevice(), "Vulkan"))
             { Log::Error("Vulkan RHI fixed structured-buffer smoke failed"); m_VulkanContext->Shutdown(); m_VulkanContext.reset(); return false; }
@@ -295,6 +298,8 @@ namespace Engine
                     || !RunRHIMaterialTextureShaderSmoke(*m_Device, "D3D12")
                     || !RunSceneNormalMapSmoke(*m_Device, "D3D12")))
             { Log::Error("D3D12 RHI sampled-table smoke failed"); m_Device.reset(); return false; }
+            if (args.HasFlag("--scene-transparency-smoke") && !RunSceneTransparencySmoke(*m_Device, "D3D12"))
+            { Log::Error("D3D12 scene transparency smoke failed"); m_Device.reset(); return false; }
             if (args.HasFlag("--rhi-fixed-structured-buffer-smoke")
                 && !RunRHIFixedStructuredBufferSmoke(*m_Device, "D3D12"))
             { Log::Error("D3D12 RHI fixed structured-buffer smoke failed"); m_Device.reset(); return false; }

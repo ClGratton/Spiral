@@ -365,6 +365,12 @@ bool TryNormalizeDirection(float3 value, out float3 normalized)
 }
 #endif
 
+// The share of light entering a non-metal that passes through it (KHR_materials_transmission).
+float SceneTransmission()
+{
+    return asfloat(TextureIndices1.w);
+}
+
 float3 EvaluateDirectBrdf(float3 surfaceBaseColor, float metallic,
     float perceptualRoughness, float3 N, float3 V, float3 L,
     float3 incidentIlluminance)
@@ -391,7 +397,7 @@ float3 EvaluateDirectBrdf(float3 surfaceBaseColor, float metallic,
     const float fd90 = 0.5f + 2.0f * alphaRoughness * VoH * VoH;
     const float lightScatter = 1.0f + (fd90 - 1.0f) * pow(1.0f - NoL, 5.0f);
     const float viewScatter = 1.0f + (fd90 - 1.0f) * pow(1.0f - NoV, 5.0f);
-    const float3 diffuseBrdf = surfaceBaseColor * (1.0f - metallic)
+    const float3 diffuseBrdf = surfaceBaseColor * (1.0f - metallic) * (1.0f - SceneTransmission())
         * lightScatter * viewScatter / 3.14159265359f;
     return (diffuseBrdf + specularBrdf) * incidentIlluminance * NoL;
 }
@@ -593,6 +599,25 @@ float3 ApplySceneHaze(float3 radiance, float3 viewPosition)
 #endif
 }
 
+// What one see-through pixel adds, for color = result.rgb + behind * (1 - result.a).
+// glTF separates two kinds. Alpha is coverage: it says how much surface there is, so highlights
+// fade with it and nothing is left at zero. Transmission is clear material: only its body gives
+// way to what is behind, dimmed by the base colour, and its reflections stay whole.
+// `behind` already holds the haze between the viewer and this surface, so that part is taken out
+// of the light passing through.
+// shortcut: one grey factor for all channels, so coloured glass darkens but does not tint;
+// upgrade with the pass that reads a copy of the scene.
+float4 StoreSceneSeeThrough(float3 shaded, float3 passing, float alpha, float3 viewPosition, float preExposure)
+{
+    const float coverage = TextureState.z == 2u ? saturate(alpha * BaseColorAndAlphaCutoff.a) : 1.0f;
+    const float through = saturate(dot(passing, float3(0.2126f, 0.7152f, 0.0722f)));
+    const float3 light = ApplySceneHaze(shaded, viewPosition)
+        - (through > 0.0f ? through * ApplySceneHaze(0.0f.xxx, viewPosition) : 0.0f.xxx);
+    if (!all(isfinite(light)))
+        return StoreSceneLinearHdr(float3(4.0f, 0.0f, 4.0f), 1.0f, preExposure);
+    return StoreSceneLinearHdr(coverage * light, coverage * (1.0f - through), preExposure);
+}
+
 float4 PSMain(VSOutput input, bool frontFacing : SV_IsFrontFace) : SV_Target0
 {
     float preExposure = 1.0f;
@@ -667,9 +692,10 @@ float4 PSMain(VSOutput input, bool frontFacing : SV_IsFrontFace) : SV_Target0
     }
     const float3 emissive = max(EmissiveAndStrength.rgb, 0.0f)
         * max(EmissiveAndStrength.a, 0.0f) * emissiveSample;
+    if (TextureState.w == 1u && TextureState.z == 2u)
+        return StoreSceneSeeThrough(baseColor + emissive, 0.0f.xxx, alpha, input.ViewPosition, preExposure);
     if (TextureState.w == 1u)
-        return StoreSceneLinearHdr(ApplySceneHaze(baseColor + emissive, input.ViewPosition),
-            TextureState.z == 2u ? alpha : 1.0f, preExposure);
+        return StoreSceneLinearHdr(ApplySceneHaze(baseColor + emissive, input.ViewPosition), 1.0f, preExposure);
 
     const float3 surfaceN = NormalizeOrFallback(input.ViewNormal, float3(0.0f, 0.0f, -1.0f));
     const float3 V = NormalizeOrFallback(-input.ViewPosition, surfaceN);
@@ -694,6 +720,7 @@ float4 PSMain(VSOutput input, bool frontFacing : SV_IsFrontFace) : SV_Target0
         if (facing < 0.001f && dot(geometricN, V) > 0.0f)
             N = normalize(N + V * (0.001f - facing));
     }
+    float3 specularAlbedo = 0.0f.xxx;
 #if GE_SCENE_LIGHT_PAYLOAD
     // Shadow texels per tap: three quarters of the pixel's footprint, at least one.
     // Taken here because derivatives are undefined inside the light loops.
@@ -745,11 +772,10 @@ float4 PSMain(VSOutput input, bool frontFacing : SV_IsFrontFace) : SV_Target0
         SkyIrradianceUpper.rgb, skyWeight) * SkyIrradianceUpper.w;
     const float ambientOcclusion = lerp(1.0f, saturate(ormSample.r),
         saturate(SurfaceFactors.w));
-    float3 specularAlbedo = 0.0f.xxx;
     const float3 skySpecular = EvaluateInterimSkyReflection(
         lerp(0.04f.xxx, surfaceBaseColor, metallic), perceptualRoughness, N, V, specularAlbedo)
         * SkyIrradianceUpper.w * ambientOcclusion;
-    const float3 skyDiffuse = surfaceBaseColor * (1.0f - metallic) * (1.0f - specularAlbedo)
+    const float3 skyDiffuse = surfaceBaseColor * (1.0f - metallic) * (1.0f - SceneTransmission()) * (1.0f - specularAlbedo)
         * skyIrradiance * ambientOcclusion / 3.14159265359f;
     const float3 shaded = direct + skyDiffuse + skySpecular + emissive;
 #else
@@ -759,10 +785,13 @@ float4 PSMain(VSOutput input, bool frontFacing : SV_IsFrontFace) : SV_Target0
     const float3 shaded = EvaluateDirectBrdf(surfaceBaseColor, metallic,
         perceptualRoughness, N, V, previewL, 4.0f.xxx) + emissive;
 #endif
+    if (TextureState.z == 2u || SceneTransmission() > 0.0f)
+        return StoreSceneSeeThrough(all(isfinite(shaded)) ? max(shaded, 0.0f) : shaded,
+            SceneTransmission() * (1.0f - metallic) * surfaceBaseColor * (1.0f - specularAlbedo),
+            alpha, input.ViewPosition, preExposure);
     const float3 finiteShaded = all(isfinite(shaded))
         ? ApplySceneHaze(max(shaded, 0.0f), input.ViewPosition) : float3(4.0f, 0.0f, 4.0f);
-    return StoreSceneLinearHdr(finiteShaded,
-        TextureState.z == 2u ? alpha : 1.0f, preExposure);
+    return StoreSceneLinearHdr(finiteShaded, 1.0f, preExposure);
 }
 
 // Native cross-backend acceptance entry point. Each eight-pixel cell exposes
