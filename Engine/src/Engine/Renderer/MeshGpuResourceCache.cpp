@@ -41,6 +41,8 @@ namespace Engine
                         || std::bit_cast<u32>(l.Color[component]) != std::bit_cast<u32>(r.Color[component])) return false;
                 for (size_t component = 0; component < 2; ++component)
                     if (std::bit_cast<u32>(l.UV[component]) != std::bit_cast<u32>(r.UV[component])) return false;
+                for (size_t component = 0; component < 4; ++component)
+                    if (std::bit_cast<u32>(l.Tangent[component]) != std::bit_cast<u32>(r.Tangent[component])) return false;
             }
             return true;
         }

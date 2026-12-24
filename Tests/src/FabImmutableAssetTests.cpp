@@ -145,6 +145,9 @@ namespace
             for (size_t component = 0; component < 2; ++component)
                 if (a.UV[component] != b.UV[component])
                     return false;
+            for (size_t component = 0; component < 4; ++component)
+                if (a.Tangent[component] != b.Tangent[component])
+                    return false;
         }
         return true;
     }

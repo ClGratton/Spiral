@@ -5924,6 +5924,26 @@ bool EditorLayer::ImportGltfAsset(const std::filesystem::path& sourcePath)
         return false;
     }
 
+    if (m_LastGltfImport.Material)
+    {
+        // The mesh handle keeps two models with the same file name apart. A material that is
+        // already there may hold the user's edits, so a re-import leaves it alone.
+        const std::filesystem::path materialPath = std::filesystem::path(m_AssetRegistryPath).parent_path()
+            / (sourcePath.stem().string() + "-" + std::to_string(m_LastGltfImport.MeshAsset) + ".spiralmat");
+        const Engine::AssetHandle materialAsset = m_AssetRegistry.RegisterAsset(
+            Engine::AssetType::Material, materialPath.generic_string(), m_LastGltfImport.Material->Name);
+        if (m_MaterialLibrary.Get(materialAsset)
+            || m_MaterialLibrary.Load(materialAsset, ResolveProjectPath(materialPath.string(), true)))
+            m_ConsoleLines.emplace_back("Kept the existing material: " + materialPath.generic_string());
+        else if (!m_MaterialLibrary.Set(materialAsset, *m_LastGltfImport.Material) || !SaveMaterialAsset(materialAsset))
+            m_LastGltfImport.MaterialNote = "the material could not be saved to " + materialPath.generic_string();
+    }
+    if (!m_LastGltfImport.MaterialNote.empty())
+    {
+        m_ConsoleLines.emplace_back("glTF material: " + m_LastGltfImport.MaterialNote);
+        Engine::Log::Warn("glTF material: ", m_LastGltfImport.MaterialNote);
+    }
+
     m_AssetWatcher.SyncRegistry(m_AssetRegistry);
     Engine::Renderer::PublishArtifactResolvers(m_AssetRegistry, m_MaterialLibrary);
     // The import registered assets and wrote cooked files; an undo snapshot taken before it

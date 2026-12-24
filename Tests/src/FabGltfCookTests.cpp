@@ -2,7 +2,10 @@
 #include "TestSupport.h"
 #include "ThreadCpuTime.h"
 
+#include "Engine/Assets/AssetRegistry.h"
 #include "Engine/Assets/FabGltfCook.h"
+#include "Engine/Assets/GltfImporter.h"
+#include "Engine/Assets/TextureArtifact.h"
 #include "Engine/Core/Sha256.h"
 
 #ifndef MINIZ_NO_ZLIB_COMPATIBLE_NAMES
@@ -2474,6 +2477,121 @@ namespace SpiralTests
         passed &= RejectDeclarationFixtures(fixture);
         passed &= RejectDependencyUris(fixture);
         passed &= PrepareCancelSweep(fixture);
+        return passed;
+    }
+
+    bool TestGltfImportersBringSurfaceDetailThrough()
+    {
+#if !defined(GE_PLATFORM_LINUX) && !defined(GE_PLATFORM_WINDOWS)
+        SpiralTests::ReportSkipped("local package snapshots are implemented only on Windows and Linux");
+        return true;
+#endif
+        ScopedFixtureRoot fixture;
+        if (!Check(fixture.IsReady(), "fixture root is available"))
+            return false;
+        bool passed = true;
+        const auto allTangents = [](const MeshArtifact& mesh, const std::array<double, 4>& expected)
+        {
+            for (const MeshArtifactVertex& vertex : mesh.Vertices)
+                for (size_t component = 0; component < 4; ++component)
+                    if (!Near(vertex.Tangent[component], expected[component]))
+                        return false;
+            return mesh.Vertices.size() == 4;
+        };
+        // The quad's U runs along +X and V along +Y, so by hand: tangent +X, and the bitangent
+        // -dP/dV = -Y = -cross(+Z, +X), handedness -1. The authored value is deliberately another one.
+        const std::array<double, 4> generated { 1, 0, 0, -1 };
+        const std::vector<float> good { 0.6f, 0.8f, 0, 1, 0.6f, 0.8f, 0, 1, 0.6f, 0.8f, 0, 1, 0.6f, 0.8f, 0, 1 };
+        std::vector<float> badHandedness = good, parallel = good, zero = good;
+        badHandedness[7] = 0.0f;
+        parallel[8] = parallel[9] = 0.0f;
+        parallel[10] = 1.0f;
+        zero[12] = zero[13] = 0.0f;
+        struct Case { const char* Name; const std::vector<float>* Tangents; std::string Node; std::array<double, 4> Fab, Older; };
+        // Node scale (-2,1,1) takes (0.6,0.8,0) to (-1.2,0.8,0)/sqrt(2.08) and reverses handedness.
+        // The older importer keeps meshes in their own space, so nodes do not matter to it.
+        const double length = std::sqrt(2.08);
+        const Case cases[] {
+            { "generated", nullptr, "", generated, generated },
+            { "generated mirrored", nullptr, ",\"scale\":[-1,1,1]", { -1, 0, 0, 1 }, generated },
+            { "authored", &good, "", { 0.6, 0.8, 0, 1 }, { 0.6, 0.8, 0, 1 } },
+            { "authored mirrored nonuniform", &good, ",\"scale\":[-2,1,1]", { -1.2 / length, 0.8 / length, 0, -1 }, { 0.6, 0.8, 0, 1 } },
+            { "zero handedness", &badHandedness, "", generated, generated },
+            { "along the normal", &parallel, "", generated, generated },
+            { "zero length", &zero, "", generated, generated }
+        };
+        std::vector<std::filesystem::path> cooked;
+        for (const Case& test : cases)
+        {
+            Package package = MakeQuadPackage();
+            if (test.Tangents)
+                package.Doc.Meshes[0] = WithAttribute(package.Doc.Meshes[0], "TANGENT", package.Doc.AddFloats(*test.Tangents, "VEC4", 4));
+            package.Doc.Nodes[0] = "{\"mesh\":0" + test.Node + "}";
+            Prepared prepared;
+            PrepareFixture(fixture, package, prepared);
+            passed &= Expect(prepared, test.Name);
+            passed &= Check(allTangents(prepared.Package.Mesh, test.Fab), std::string("Fab import tangents: ") + test.Name);
+
+            const std::filesystem::path path = fixture.Path("tangent.glb");
+            AssetRegistry registry;
+            MeshArtifact mesh;
+            std::string error;
+            const GltfImportResult imported = WriteBytes(path, package.Doc.RootBytes()) ? GltfImporter::Import(path, registry) : GltfImportResult {};
+            passed &= Check(imported.Succeeded && ResolveMeshArtifact(registry, imported.MeshAsset, mesh, error)
+                && allTangents(mesh, test.Older), std::string("glTF import tangents: ") + test.Name + " " + imported.Error);
+            passed &= Check(!imported.Material, "a file without a material imports none");
+            cooked.push_back(GetCookedMeshArtifactPath(imported.MeshAsset));
+        }
+
+        // Surface detail of the older importer. 1x1 images hold values that survive unfiltered.
+        Package package = MakeQuadPackage(0);
+        Gltf& doc = package.Doc;
+        doc.AddImage(MakePng(1, 1, { 190, 96, 224, 255 }), "image/png");
+        doc.AddImage(MakePng(1, 1, { 10, 120, 40, 255 }), "image/png");
+        doc.Textures = { "{\"source\":0}", "{\"source\":1}" };
+        doc.Materials.push_back("{\"name\":\"Leaf\",\"doubleSided\":true,\"alphaMode\":\"MASK\",\"alphaCutoff\":0.25,"
+            "\"normalTexture\":{\"index\":0,\"scale\":0.75},\"pbrMetallicRoughness\":{\"baseColorFactor\":[0.2,0.4,0.6,1],"
+            "\"roughnessFactor\":0.5,\"metallicRoughnessTexture\":{\"index\":1}}}");
+        const std::filesystem::path path = fixture.Path("leaf.glb");
+        passed &= Check(WriteBytes(path, doc.RootBytes()), "leaf fixture is written");
+        AssetRegistry registry;
+        const GltfImportResult imported = GltfImporter::Import(path, registry);
+        passed &= CheckWith(imported.Succeeded && imported.Material && imported.MaterialNote.empty(), "leaf imports",
+            imported.Error + imported.MaterialNote);
+        if (imported.Material)
+        {
+            const MaterialAsset& material = *imported.Material;
+            passed &= Check(material.Name == "Leaf" && material.TwoSided && Near(material.NormalScale, 0.75)
+                && material.AlphaMode == MaterialAlphaMode::Mask && Near(material.AlphaCutoff, 0.25)
+                && Near(material.BaseColor.Y, 0.4) && Near(material.Roughness, 0.5), "leaf factors, scale and two-sidedness");
+            const auto texel = [&](AssetHandle asset, TextureRole role, const std::array<u8, 4>& expected)
+            {
+                TextureArtifact texture;
+                std::string error;
+                const bool resolved = asset != kInvalidAssetHandle
+                    && ResolveTextureArtifact(registry, asset, TextureTargetProfile::RGBAFallback, texture, error);
+                cooked.push_back(GetCookedTextureArtifactPath(asset, TextureTargetProfile::RGBAFallback));
+                return resolved && texture.Role == role && texture.ColorSpace == TextureColorSpace::Linear
+                    && std::search(texture.Payload.begin(), texture.Payload.end(), expected.begin(), expected.end()) != texture.Payload.end();
+            };
+            passed &= Check(texel(material.Textures.Normal, TextureRole::Normal, { 190, 96, 224, 255 }), "leaf normal map keeps its texel");
+            passed &= Check(texel(material.Textures.Orm, TextureRole::Orm, { 255, 120, 40, 255 }), "unsupplied occlusion becomes white");
+        }
+        cooked.push_back(GetCookedMeshArtifactPath(imported.MeshAsset));
+
+        // Two materials cannot be told apart on one mesh, so neither is guessed.
+        doc.Materials.push_back("{\"name\":\"Other\"}");
+        doc.Meshes.push_back("{\"primitives\":[" + AddPrimitive(doc, kQuadPositions, &kQuadNormals, &kQuadUv, kQuadIndices, 1) + "]}");
+        AssetRegistry severalRegistry;
+        const std::filesystem::path several = fixture.Path("several.glb");
+        passed &= Check(WriteBytes(several, doc.RootBytes()), "several-material fixture is written");
+        const GltfImportResult severalImport = GltfImporter::Import(several, severalRegistry);
+        passed &= Check(severalImport.Succeeded && !severalImport.Material && !severalImport.MaterialNote.empty(),
+            "a file with two materials imports its mesh and says why no material came");
+        cooked.push_back(GetCookedMeshArtifactPath(severalImport.MeshAsset));
+        std::error_code ignored;
+        for (const std::filesystem::path& file : cooked)
+            std::filesystem::remove(file, ignored);
         return passed;
     }
 
