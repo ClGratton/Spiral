@@ -6105,12 +6105,13 @@ void EditorLayer::RunGltfImportSmoke()
 
     expect(CreateNewProject("Import Smoke", fixture), "could not create the fixture project");
     const fs::path root = m_ProjectRoot;
-    const fs::path model = root / "Models" / "triangle.gltf";
+    // The name is unique because the last check puts a file named by it into the Editor's shared folder.
+    const fs::path model = root / "Models" / (fixture.filename().string() + ".gltf");
     const auto writeModel = [&](float width)
     {
         const std::array<float, 9> positions { 0.0f, 0.0f, 0.0f, width, 0.0f, 0.0f, 0.0f, 1.0f, 0.0f };
         return WriteTextFile(model, source)
-            && WriteBinaryFile(fs::path(model).replace_extension(".bin"), positions.data(), sizeof(positions));
+            && WriteBinaryFile(model.parent_path() / "triangle.bin", positions.data(), sizeof(positions));
     };
     expect(writeModel(1.0f), "could not write the model");
     const auto beforeImport = readFolder(root);
@@ -6141,6 +6142,7 @@ void EditorLayer::RunGltfImportSmoke()
     expect(onlyImports() == beforeImport, "an import that is not saved changed the project's files");
     std::error_code error;
     fs::create_directories(materialFile / "in the way", error);
+    expect(!SaveAssetRegistry() && onlyImports() == beforeImport, "the registry was saved without its material");
     expect(!SaveProject() && onlyImports() == beforeImport && HasUnsavedChanges() && twoSided(),
         "a material that cannot be written left half a project");
     fs::remove_all(materialFile, error);
@@ -6169,6 +6171,20 @@ void EditorLayer::RunGltfImportSmoke()
     m_ProjectPath = projectPath;
     RefreshProjectLocation();
     expect(LoadProject() && modelWidth() == 6.0f, "the original does not show its own model");
+
+    // A project of an earlier version has its model in the Editor's folder. Opening it takes a copy.
+    const fs::path shared = Engine::GetCookedMeshArtifactPath(mesh);
+    fs::create_directories(shared.parent_path(), error);
+    fs::copy_file(m_LastGltfImport.CookedPath, shared, error);
+    Engine::AssetRegistry earlier = m_AssetRegistry;
+    earlier.GetAsset(mesh)->CookedRoot.clear();
+    m_HeldImports.clear();
+    fs::remove_all(root / "Assets" / "imports", error);
+    const bool opened = !fs::exists(root / "Assets" / "imports")
+        && earlier.SaveToFile(ResolveProjectPath(m_AssetRegistryPath, false)) && LoadProject();
+    fs::remove(shared, error);
+    expect(opened && modelWidth() == 6.0f && LoadProject() && modelWidth() == 6.0f && !HasUnsavedChanges(),
+        "a project of an earlier version does not own its model after opening");
     cleanUp();
     m_GltfImportSmokeCompleted = true;
     Engine::Log::Info("glTF import smoke passed: ", m_LastGltfImport.CookedPath.string());
@@ -7781,7 +7797,7 @@ bool EditorLayer::RefuseSaveOverUnreadableProject()
 bool EditorLayer::SaveActiveScene()
 {
     CommitPendingEdits();
-    if (RefuseSaveOverUnreadableProject() || !SaveMaterialAssets())
+    if (RefuseSaveOverUnreadableProject())
         return false;
 
     if (!SaveAssetRegistry())
@@ -7810,7 +7826,8 @@ bool EditorLayer::SaveActiveScene()
 
 bool EditorLayer::SaveAssetRegistry()
 {
-    if (RefuseSaveOverUnreadableProject())
+    // A project does not open while its registry names a material that has no file.
+    if (RefuseSaveOverUnreadableProject() || !SaveMaterialAssets())
         return false;
     const std::filesystem::path registryPath = ResolveProjectPath(m_AssetRegistryPath, false);
     const bool saved = m_AssetRegistry.SaveToFile(registryPath);

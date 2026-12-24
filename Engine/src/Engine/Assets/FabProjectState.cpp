@@ -97,12 +97,13 @@ namespace Engine
             };
             const std::filesystem::path folder = (projectRoot / manifestRelativePath).lexically_normal().parent_path();
             const std::filesystem::path registry(state.Manifest.AssetRegistryPath);
-            if (isBelow((projectRoot / registry).lexically_normal().lexically_relative(folder)))
+            std::error_code error;
+            if (isBelow((projectRoot / registry).lexically_normal().lexically_relative(folder))
+                && std::filesystem::exists(projectRoot / registry, error))
                 return;
             // Every project keeps its registry one folder below its own.
             const std::filesystem::path from = registry.parent_path().parent_path();
             const std::filesystem::path scene = std::filesystem::path(state.Manifest.ScenePath).lexically_relative(from);
-            std::error_code error;
             if (from.empty() || !isBelow(scene) || !std::filesystem::is_regular_file(folder / scene, error)
                 || !std::filesystem::is_regular_file(folder / registry.lexically_relative(from), error))
                 return;

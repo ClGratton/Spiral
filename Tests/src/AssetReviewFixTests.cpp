@@ -800,12 +800,13 @@ namespace SpiralTests
         WriteText(file.parent_path() / "tri.bin", TriangleBuffer());
     }
 
-    // What New Project writes: the paths name the folder absolutely.
-    static bool SaveProject(const std::filesystem::path& root, const AssetRegistry& registry, bool absolute)
+    // `named` is the folder as the manifest writes it. Earlier versions named it absolutely, or from the
+    // Editor's working folder; empty is relative to the manifest.
+    static bool SaveProject(const std::filesystem::path& root, const AssetRegistry& registry, const std::filesystem::path& named)
     {
         ProjectManifest manifest;
-        manifest.ScenePath = absolute ? PathToUtf8(root / "Scenes/Main.spiral") : "Scenes/Main.spiral";
-        manifest.AssetRegistryPath = absolute ? PathToUtf8(root / "Assets/assets.spiralassets") : "Assets/assets.spiralassets";
+        manifest.ScenePath = PathToUtf8(named / "Scenes/Main.spiral");
+        manifest.AssetRegistryPath = PathToUtf8(named / "Assets/assets.spiralassets");
         std::string error;
         return registry.SaveToFile(root / "Assets/assets.spiralassets") && WriteText(root / "Scenes/Main.spiral", "scene")
             && StoreProjectManifest(root / "game.spiralproject", manifest, error);
@@ -846,7 +847,7 @@ namespace SpiralTests
         const GltfImportResult first = GltfImporter::Import(source, registry);
         const AssetHandle material = registry.RegisterAsset(AssetType::Material, PathToUtf8(original / "Assets/skin.spiralmat"));
         bool passed = Check(first.Succeeded && MaterialAsset {}.SaveToFile(original / "Assets/skin.spiralmat")
-            && SaveProject(original, registry, true), "the first project is made: " + first.Error);
+            && SaveProject(original, registry, original), "the first project is made: " + first.Error);
 
         // One copied, one made the same way that is then moved; both manifests name `original`.
         const std::filesystem::path copy = fixture.Path("elsewhere/copy");
@@ -880,6 +881,17 @@ namespace SpiralTests
             && ModelSize(movedState.Registry, first.MeshAsset) == 1.0f && ResolvedTextures(movedState.Registry) == 1,
             "the moved project shows its model: " + problem);
         passed &= Check(ReadFolder(moved) == originalBefore, "opening the moved project changes nothing");
+
+        // The same for a project that New Project named from the working folder.
+        AssetRegistry fromWorkingFolder = registry;
+        fromWorkingFolder.RegisterAsset(AssetType::Material, "output/projects/original/Assets/other.spiralmat");
+        MaterialAsset {}.SaveToFile(moved / "Assets/other.spiralmat");
+        FabProjectState relative;
+        passed &= Check(SaveProject(moved, fromWorkingFolder, "output/projects/original")
+            && LoadFabProjectState(moved, "game.spiralproject", {}, relative, problem)
+            && ModelSize(relative.Registry, first.MeshAsset) == 1.0f
+            && relative.Registry.FindAssetByPath(AssetType::Material, "Assets/other.spiralmat") != kInvalidAssetHandle,
+            "a project named from the working folder opens where it was moved to: " + problem);
         return passed;
     }
 
@@ -913,7 +925,7 @@ namespace SpiralTests
             old.RegisterAsset(asset);
         }
         const std::filesystem::path one = fixture.Path("one"), two = fixture.Path("two"), three = fixture.Path("three");
-        bool passed = Check(SaveProject(one, old, false) && SaveProject(two, old, false) && SaveProject(three, old, false),
+        bool passed = Check(SaveProject(one, old, {}) && SaveProject(two, old, {}) && SaveProject(three, old, {}),
             "three projects of the earlier version use the same files");
         const FolderBytes sharedBefore = ReadFolder(shared);
         const FolderBytes twoBefore = ReadFolder(two);
@@ -987,7 +999,7 @@ namespace SpiralTests
         AssetRegistry registry;
         registry.SetCookedArtifactBasePath(clean / "Assets");
         const GltfImportResult first = GltfImporter::Import(source, registry);
-        bool passed = Check(first.Succeeded && SaveProject(clean, registry, false), "the project is made: " + first.Error);
+        bool passed = Check(first.Succeeded && SaveProject(clean, registry, {}), "the project is made: " + first.Error);
         const FolderBytes before = ReadFolder(clean);
         WriteModel(source, "3");
 
