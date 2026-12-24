@@ -1120,7 +1120,11 @@ namespace Engine
                 return false;
             }
 
-            m_Device->CreateDepthStencilView(m_ViewportDepthTextureResource, nullptr, GetDsvCpuHandle());
+            // The resource is typeless because it is also sampled, so the view must name the format.
+            D3D12_DEPTH_STENCIL_VIEW_DESC dsvDesc {};
+            dsvDesc.Format = DXGI_FORMAT_D32_FLOAT;
+            dsvDesc.ViewDimension = D3D12_DSV_DIMENSION_TEXTURE2D;
+            m_Device->CreateDepthStencilView(m_ViewportDepthTextureResource, &dsvDesc, GetDsvCpuHandle());
             return true;
         }
 

@@ -166,8 +166,10 @@ namespace Engine
         if (m_Specification.Background)
         {
             const HWND handle = glfwGetWin32Window(m_Window);
-            SetWindowLongPtrW(handle, GWL_EXSTYLE, GetWindowLongPtrW(handle, GWL_EXSTYLE) | WS_EX_NOACTIVATE | WS_EX_APPWINDOW);
-            SetWindowPos(handle, HWND_BOTTOM, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW);
+            SetWindowLongPtrW(handle, GWL_EXSTYLE, (GetWindowLongPtrW(handle, GWL_EXSTYLE) | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW) & ~WS_EX_APPWINDOW);
+            // Right of every monitor: the person keeps the whole desktop, and rendering and present still run.
+            const int offscreenX = GetSystemMetrics(SM_XVIRTUALSCREEN) + GetSystemMetrics(SM_CXVIRTUALSCREEN) + 100;
+            SetWindowPos(handle, HWND_BOTTOM, offscreenX, GetSystemMetrics(SM_YVIRTUALSCREEN), 0, 0, SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW);
         }
         glfwWindowHint(GLFW_VISIBLE, GLFW_TRUE);
 #endif
@@ -343,7 +345,8 @@ namespace Engine
 
     void GLFWWindow::SetCursorMode(CursorMode mode)
     {
-        if (m_Window)
+        // An automated window never grabs or moves the person's cursor.
+        if (m_Window && !m_Specification.Background)
             glfwSetInputMode(m_Window, GLFW_CURSOR, mode == CursorMode::Disabled ? GLFW_CURSOR_DISABLED : GLFW_CURSOR_NORMAL);
     }
 
@@ -357,7 +360,7 @@ namespace Engine
 
     void GLFWWindow::SetCursorPosition(double x, double y)
     {
-        if (m_Window)
+        if (m_Window && !m_Specification.Background)
             glfwSetCursorPos(m_Window, x, y);
     }
 }
