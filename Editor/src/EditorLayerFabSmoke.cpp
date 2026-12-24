@@ -4,6 +4,7 @@
 #include "EditorLayer.h"
 
 #include "Engine/Assets/FabProjectState.h"
+#include "Engine/Assets/NativeFile.h"
 #include "Engine/Assets/ProjectManifest.h"
 
 #include <imgui.h>
@@ -347,9 +348,13 @@ bool EditorLayer::RunFabPanelUiSmokeFrame()
             const std::string storedText((std::istreambuf_iterator<char>(stored)), std::istreambuf_iterator<char>());
             expectText(!m_FabBrowser.NoticeVisible() && storedText == Fab::EncodeFabNoticeDismissal(Fab::FabDisclosureLimits::kNoticeVersion),
                 "Dismiss hides the notice and writes the exact record");
+#if defined(_WIN32)
+            expectText(Engine::OpenFilePath(noticeFile).IsOwnerOnly(), "the dismissal file is owner-only");
+#else
             std::error_code permissionError;
             expectText((fs::status(noticeFile, permissionError).permissions() & fs::perms::all) == (fs::perms::owner_read | fs::perms::owner_write),
                 "the dismissal file is owner-only");
+#endif
             m_FabPanelUiSmokePhaseFrame = m_FabPanelUiSmokeFrames;
             m_FabPanelUiSmokePanelPhase = 1;
         }

@@ -2036,6 +2036,21 @@ namespace
         check.Expect(plan.Rejected.size() == 1 && plan.Rejected[0].Reason == FabIntakeReason::Missing
                 && plan.Rejected[0].DisplayName == "readme-missing.txt",
             "a rejection carries a reason and the bare file name");
+        const std::u8string foreignLeaf = u8"\u6a21\u578b \u0416.glb";
+        WriteFile(root / foreignLeaf, MakeGlb(kMinimalJson));
+        const std::u8string foreignText = (root / foreignLeaf).u8string();
+        const std::string foreign(foreignText.begin(), foreignText.end());
+        const FabIntakePlan foreignPlan = PlanFabIntake(FabIntakeOrigin::Typed, std::vector<std::string> { foreign, foreign + ".zip" });
+        check.Expect(foreignPlan.Accepted.size() == 1 && foreignPlan.Accepted[0].Kind == FabIntakeKind::Glb
+                && foreignPlan.Rejected.size() == 1
+                && foreignPlan.Rejected[0].DisplayName == std::string(foreignLeaf.begin(), foreignLeaf.end()) + ".zip",
+            "names outside the system code page are classified and displayed as UTF-8");
+#if defined(_WIN32)
+        const FabIntakePlan quoted = PlanFabIntake(FabIntakeOrigin::Typed,
+            std::vector<std::string> { '"' + (root / "pkg.zip").string() + '"', "\"" });
+        check.Expect(quoted.Accepted.size() == 1 && quoted.Accepted[0].Path == root / "pkg.zip" && quoted.Rejected.size() == 1,
+            "a path pasted from Explorer's Copy as path is accepted");
+#endif
 #if !defined(_WIN32)
         WriteFile(root / "bad\x1b[31mname\n.zip", ToBytes("junk junk junk junk junk junk"));
         const FabIntakePlan hostileName = PlanFabIntake(FabIntakeOrigin::Drop, std::vector<std::string> { (root / "bad\x1b[31mname\n.zip").string() });

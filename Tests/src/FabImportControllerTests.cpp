@@ -734,6 +734,26 @@ namespace SpiralTests
             "cleanup leaves the linked file's bytes, access list and attributes alone");
         ::SetFileAttributesW((outside / "keep.txt").c_str(), FILE_ATTRIBUTE_NORMAL);
 
+        // The private-file primitives behind the Editor mailbox and its small state files.
+        const fs::path secret = workspace.Base() / "secret.txt";
+        {
+            const NativeFile created = CreateFilePath(secret);
+            check(created.IsOpen() && created.IsOwnerOnly() && IsOwnerOnlyAccess(AccessOf(secret)),
+                "a private file is created with access for its owner only");
+            check(CreateFilePath(secret).Error() == NativeFileError::Exists, "a private file never replaces an existing one");
+        }
+        check(WriteText(secret, "rewritten") && OpenFilePath(secret).IsOwnerOnly(), "rewriting the content keeps the access list");
+        check(GrantEveryoneRead(secret) && OpenFilePath(secret).IsOpen() && !OpenFilePath(secret).IsOwnerOnly(),
+            "a file that other accounts can read is not owner-only");
+        const fs::path vault = workspace.Base() / "vault";
+        check(CreateOwnerOnlyDirectoryPath(vault).IsOwnerOnly() && IsOwnerOnlyAccess(AccessOf(vault)), "a private directory is created");
+        check(CreateOwnerOnlyDirectoryPath(vault).Error() == NativeFileError::Exists, "an existing directory is not adopted");
+        check(WriteText(vault / "inherited.txt", "x") && OpenFilePath(vault / "inherited.txt").IsOwnerOnly(),
+            "a file another program creates in the private directory is owner-only too");
+        check(GrantEveryoneRead(vault) && !OpenDirectoryPath(vault, false, NativeShare::AllowRename).IsOwnerOnly()
+                && !OpenFilePath(workspace.Base() / "missing.txt").IsOwnerOnly(),
+            "a directory that other accounts can read, or a missing file, is not owner-only");
+
         // Copying a download: a writer blocks it, its zone stream is dropped, and devices are refused.
         FabStagingDirectory copies;
         check(FabStagingDirectory::Create(root, "copies", copies, error), "copy staging directory is created: " + error);
@@ -966,9 +986,14 @@ namespace SpiralTests
             const char* Label;
             FabIntakeKind Kind;
             bool ArchiveHash;
+            bool ZoneMarked = false;
         };
         for (const Case& item : { Case { "folder", FabIntakeKind::Folder, false }, Case { "zip", FabIntakeKind::Zip, true },
-                 Case { "glb", FabIntakeKind::Glb, false } })
+                 Case { "glb", FabIntakeKind::Glb, false },
+#if defined(_WIN32)
+                 Case { "folder extracted by Explorer", FabIntakeKind::Folder, false, true },
+#endif
+             })
         {
             Workspace workspace;
             BaseHandles base;
@@ -982,6 +1007,13 @@ namespace SpiralTests
             {
                 source = workspace.Input("package");
                 check(WriteFolder(source, MakeSplitFiles(options)), "folder fixture is written");
+#if defined(_WIN32)
+                for (const fs::directory_entry& entry : fs::directory_iterator(source))
+                    if (item.ZoneMarked)
+                        check(WriteText(fs::path(entry.path().native() + L":Zone.Identifier"),
+                                  "[ZoneTransfer]\r\nZoneId=3\r\nHostUrl=https://zone-marker.invalid/\r\n"),
+                            "the download mark is written");
+#endif
             }
             else if (item.Kind == FabIntakeKind::Zip)
             {
@@ -1048,6 +1080,20 @@ namespace SpiralTests
 
             check(CommitFresh(controller, workspace), std::string(item.Label) + ": the commit succeeds: " + controller.GetStatus().Message);
             VerifyCommittedProject(check, workspace, controller, 1, item.Label);
+#if defined(_WIN32)
+            for (const fs::directory_entry& entry : fs::recursive_directory_iterator(workspace.Project()))
+            {
+                WIN32_FIND_STREAM_DATA stream {};
+                const HANDLE streams = ::FindFirstStreamW(entry.path().c_str(), FindStreamInfoStandard, &stream, 0);
+                const bool single = entry.is_directory() ? streams == INVALID_HANDLE_VALUE
+                    : streams != INVALID_HANDLE_VALUE && std::wstring_view(stream.cStreamName) == L"::$DATA"
+                        && !::FindNextStreamW(streams, &stream);
+                if (streams != INVALID_HANDLE_VALUE)
+                    ::FindClose(streams);
+                check(single && (entry.is_directory() || ReadAll(entry.path()).find("zone-marker") == std::string::npos),
+                    std::string(item.Label) + ": no alternate stream or download mark reaches the project");
+            }
+#endif
             check(controller.GetStatus().ProjectChanged && controller.GetStatus().ProjectRevision == 1,
                 std::string(item.Label) + ": the status reports the committed revision");
             check(controller.Dismiss() && controller.GetStatus().State == FabImportState::Idle && controller.GetCommitResult() == nullptr,
@@ -1367,6 +1413,19 @@ namespace SpiralTests
         folderCase("folder with an alternate data stream", [&](const fs::path& p)
             {
                 return WriteFolder(p, MakeSplitFiles(plain)) && WriteText(fs::path((p / "base.png").native() + L":hidden"), "x");
+            },
+            { FabImportError::SnapshotRejected });
+        folderCase("folder with a download mark and another stream", [&](const fs::path& p)
+            {
+                return WriteFolder(p, MakeSplitFiles(plain))
+                    && WriteText(fs::path((p / "base.png").native() + L":Zone.Identifier"), "[ZoneTransfer]\r\nZoneId=3\r\n")
+                    && WriteText(fs::path((p / "base.png").native() + L":hidden"), "x");
+            },
+            { FabImportError::SnapshotRejected });
+        folderCase("folder with a stream named almost like the download mark", [&](const fs::path& p)
+            {
+                return WriteFolder(p, MakeSplitFiles(plain))
+                    && WriteText(fs::path((p / "base.png").native() + L":Zone.Identifier2"), "x");
             },
             { FabImportError::SnapshotRejected });
 #endif

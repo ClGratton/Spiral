@@ -153,6 +153,13 @@ namespace Engine
             && status.st_uid == ::geteuid() && (status.st_mode & 0077) == 0;
     }
 
+    bool NativeFile::IsOwnerOnly() const
+    {
+        struct stat status {};
+        return IsOpen() && ::fstat(static_cast<int>(m_Value), &status) == 0
+            && status.st_uid == ::geteuid() && (status.st_mode & 0077) == 0;
+    }
+
     i64 NativeFile::Read(std::span<u8> bytes) const
     {
         for (;;)
@@ -456,6 +463,11 @@ namespace Engine
         return GetStatus(status) && status.IsDirectory && IsPrivateWindowsDirectory(reinterpret_cast<HANDLE>(m_Value));
     }
 
+    bool NativeFile::IsOwnerOnly() const
+    {
+        return IsOpen() && IsOwnerOnlyWindowsObject(reinterpret_cast<HANDLE>(m_Value));
+    }
+
     i64 NativeFile::Read(std::span<u8> bytes) const
     {
         DWORD count = 0;
@@ -664,6 +676,7 @@ namespace Engine
     NativeFile NativeFile::Duplicate() const { return NativeFile(NativeFileError::Other); }
     bool NativeFile::GetStatus(NativeFileStatus&) const { return false; }
     bool NativeFile::IsOwnerOnlyDirectory() const { return false; }
+    bool NativeFile::IsOwnerOnly() const { return false; }
     i64 NativeFile::Read(std::span<u8>) const { return -1; }
     bool NativeFile::WriteAll(std::span<const u8>) const { return false; }
     bool NativeFile::Flush() const { return false; }
@@ -686,4 +699,38 @@ namespace Engine
     bool TryLockDirectory(const NativeFile&, NativeFile&) { return false; }
     bool FlushTree(const std::filesystem::path&, std::string&) { return false; }
 #endif
+
+    namespace
+    {
+        NativeFile OpenParent(const std::filesystem::path& path)
+        {
+            return OpenDirectoryPath(path.has_parent_path() ? path.parent_path() : ".", true, NativeShare::AllowRename);
+        }
+
+        std::string LeafName(const std::filesystem::path& path)
+        {
+            const std::u8string leaf = path.filename().u8string();
+            return { leaf.begin(), leaf.end() };
+        }
+    }
+
+    NativeFile OpenFilePath(const std::filesystem::path& path)
+    {
+        const NativeFile parent = OpenParent(path);
+        return parent.IsOpen() ? OpenFileAt(parent, LeafName(path)) : NativeFile(parent.Error());
+    }
+
+    NativeFile CreateFilePath(const std::filesystem::path& path)
+    {
+        const NativeFile parent = OpenParent(path);
+        return parent.IsOpen() ? CreateFileAt(parent, LeafName(path)) : NativeFile(parent.Error());
+    }
+
+    NativeFile CreateOwnerOnlyDirectoryPath(const std::filesystem::path& path)
+    {
+        const NativeFile parent = OpenParent(path);
+        return parent.IsOpen()
+            ? CreateDirectoryAt(parent, LeafName(path), NativeAccess::OwnerOnly, NativeShare::AllowRename)
+            : NativeFile(parent.Error());
+    }
 }

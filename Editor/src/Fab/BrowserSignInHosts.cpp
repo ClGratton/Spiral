@@ -1,5 +1,7 @@
 #include "BrowserSignInHosts.h"
 
+#include "Engine/Assets/NativeFile.h"
+
 #include <algorithm>
 #include <fstream>
 #include <iterator>
@@ -350,6 +352,14 @@ namespace Fab
         std::filesystem::path temporary = path;
         temporary += ".tmp";
         std::filesystem::remove(temporary, code);
+#if defined(_WIN32)
+        // std::filesystem::permissions only sets the read-only flag here; the access list is set at creation.
+        if (!Engine::CreateFilePath(temporary).IsOpen())
+        {
+            error = "the sign-in host list could not be created";
+            return false;
+        }
+#else
         {
             std::ofstream create(temporary, std::ios::binary | std::ios::trunc);
             if (!create)
@@ -366,6 +376,7 @@ namespace Fab
             error = "the sign-in host list could not be made owner-only";
             return false;
         }
+#endif
         const std::string text = book.EncodePersistent();
         {
             std::ofstream output(temporary, std::ios::binary | std::ios::trunc);

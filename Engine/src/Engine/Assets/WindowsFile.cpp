@@ -149,7 +149,7 @@ namespace Engine
             | FILE_ATTRIBUTE_DEVICE | FILE_ATTRIBUTE_OFFLINE)) == 0;
     }
 
-    bool HasOnlyDefaultWindowsDataStream(HANDLE handle)
+    bool HasOnlyDefaultWindowsDataStream(HANDLE handle, bool allowZoneIdentifier)
     {
         // FileStreamInformation is handle-native.  Filesystems which do
         // not implement it are rejected: treating an unsupported query as
@@ -160,19 +160,20 @@ namespace Engine
             return false;
         const auto* stream = reinterpret_cast<const FILE_STREAM_INFO*>(bytes.data());
         size_t offset = 0;
-        u32 count = 0;
+        bool defaultSeen = false;
         while (true)
         {
             if (offset > bytes.size() - sizeof(FILE_STREAM_INFO)
                 || stream->StreamNameLength > bytes.size() - offset - offsetof(FILE_STREAM_INFO, StreamName)
                 || stream->StreamSize.QuadPart < 0)
                 return false;
-            if (++count != 1 || stream->StreamNameLength != 7 * sizeof(wchar_t)
-                || std::wstring_view(stream->StreamName,
-                    stream->StreamNameLength / sizeof(wchar_t)) != L"::$DATA")
+            const std::wstring_view name(stream->StreamName, stream->StreamNameLength / sizeof(wchar_t));
+            if (name == L"::$DATA")
+                defaultSeen = true;
+            else if (!allowZoneIdentifier || name != L":Zone.Identifier:$DATA")
                 return false;
             if (stream->NextEntryOffset == 0)
-                return true;
+                return defaultSeen;
             if (stream->NextEntryOffset < sizeof(FILE_STREAM_INFO)
                 || stream->NextEntryOffset > bytes.size() - offset)
                 return false;
@@ -223,7 +224,7 @@ namespace Engine
         return ::CopySid(sidLength, sidBytes.data(), owner->Owner) != FALSE;
     }
 
-    bool IsPrivateWindowsDirectory(HANDLE handle)
+    static bool HasPrivateWindowsAccess(HANDLE handle, bool allowAdministrators)
     {
         std::vector<u8> currentUser;
         std::vector<u8> tokenOwner;
@@ -291,12 +292,22 @@ namespace Engine
             PSID sid = const_cast<DWORD*>(&ace->SidStart);
             if (!::EqualSid(sid, currentUser.data())
                 && !::EqualSid(sid, systemSid.data())
-                && !::EqualSid(sid, administratorsSid.data())
-                && !::EqualSid(sid, creatorOwnerSid.data()))
+                && !(allowAdministrators && (::EqualSid(sid, administratorsSid.data())
+                    || ::EqualSid(sid, creatorOwnerSid.data()))))
                 privateDirectory = false;
         }
         releaseDescriptor();
         return privateDirectory;
+    }
+
+    bool IsPrivateWindowsDirectory(HANDLE handle)
+    {
+        return HasPrivateWindowsAccess(handle, true);
+    }
+
+    bool IsOwnerOnlyWindowsObject(HANDLE handle)
+    {
+        return HasPrivateWindowsAccess(handle, false);
     }
 
     bool SetWindowsOwnerAccess(HANDLE handle, DWORD permissions)

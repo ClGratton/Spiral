@@ -1,5 +1,6 @@
 #include "FabDisclosure.h"
 
+#include "Engine/Assets/NativeFile.h"
 #include "Engine/Platform/ExternalUrl.h"
 
 #include <fstream>
@@ -243,6 +244,14 @@ namespace Fab
         std::filesystem::path temporary = path;
         temporary += ".tmp";
         std::filesystem::remove(temporary, code);
+#if defined(_WIN32)
+        // std::filesystem::permissions only sets the read-only flag here; the access list is set at creation.
+        if (!Engine::CreateFilePath(temporary).IsOpen())
+        {
+            error = "the Fab notice dismissal record could not be created";
+            return false;
+        }
+#else
         {
             std::ofstream create(temporary, std::ios::binary | std::ios::trunc);
             if (!create)
@@ -259,6 +268,7 @@ namespace Fab
             error = "the Fab notice dismissal record could not be made owner-only";
             return false;
         }
+#endif
         const std::string text = EncodeFabNoticeDismissal(noticeVersion);
         {
             std::ofstream output(temporary, std::ios::binary | std::ios::trunc);

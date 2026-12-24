@@ -1,6 +1,7 @@
 #include "FabSafeguardTests.h"
 
 #include "BrowserNavigationPolicy.h"
+#include "Engine/Assets/NativeFile.h"
 #include "Engine/Platform/ExternalUrl.h"
 #include "FabDisclosure.h"
 #include "FabLicenseGate.h"
@@ -312,6 +313,8 @@ namespace SpiralTests
 #ifndef _WIN32
         check.Expect((fs::status(path, code).permissions() & fs::perms::all) == (fs::perms::owner_read | fs::perms::owner_write),
             "the file is exactly 0600");
+#else
+        check.Expect(Engine::OpenFilePath(path).IsOwnerOnly(), "only the current user and SYSTEM may open the file");
 #endif
         check.Expect(LoadFabNoticeDismissalFile(path, 1, error) == FabNoticeDismissalStatus::Dismissed, "dismissed for the current version");
         check.Expect(LoadFabNoticeDismissalFile(path, 2, error) == FabNoticeDismissalStatus::Outdated && error.empty(),
@@ -329,11 +332,15 @@ namespace SpiralTests
 #ifndef _WIN32
         fs::permissions(wide, fs::perms::owner_read | fs::perms::owner_write | fs::perms::group_read | fs::perms::others_read,
             fs::perm_options::replace, code);
+#else
+        check.Expect(!Engine::OpenFilePath(wide).IsOwnerOnly(), "an ordinary file is not owner-only");
 #endif
         check.Expect(SaveFabNoticeDismissalFile(wide, 2, error) && ReadAll(wide) == "{\"schema\":1,\"notice\":2}\n", "replace an existing file");
 #ifndef _WIN32
         check.Expect((fs::status(wide, code).permissions() & fs::perms::all) == (fs::perms::owner_read | fs::perms::owner_write),
             "a replaced file is owner-only");
+#else
+        check.Expect(Engine::OpenFilePath(wide).IsOwnerOnly(), "a replaced file is owner-only");
 #endif
         check.Expect(LoadFabNoticeDismissalFile(wide, 2, error) == FabNoticeDismissalStatus::Dismissed, "the new version is read back");
 

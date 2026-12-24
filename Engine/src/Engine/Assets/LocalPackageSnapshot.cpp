@@ -2283,7 +2283,8 @@ namespace Engine
                     return false;
                 }
                 WindowsFileIdentity streamCheckedIdentity;
-                if (!HasOnlyDefaultWindowsDataStream(entry.Get())
+                // Explorer marks every file it extracts from a download; only the default stream is ever copied.
+                if (!HasOnlyDefaultWindowsDataStream(entry.Get(), true)
                     || !GetWindowsIdentity(entry.Get(), streamCheckedIdentity)
                     || !SameWindowsIdentity(entryIdentity, streamCheckedIdentity))
                 {

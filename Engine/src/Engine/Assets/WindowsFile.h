@@ -116,9 +116,13 @@ namespace Engine
     bool SameWindowsObject(const WindowsFileIdentity& left, const WindowsFileIdentity& right);
     bool IsWindowsDirectory(const WindowsFileIdentity& identity);
     bool IsWindowsRegularFile(const WindowsFileIdentity& identity);
-    bool HasOnlyDefaultWindowsDataStream(HANDLE handle);
+    // `allowZoneIdentifier` also accepts the mark Explorer and browsers put on downloaded files. Only for
+    // sources that are read through their default stream, never for files the engine wrote.
+    bool HasOnlyDefaultWindowsDataStream(HANDLE handle, bool allowZoneIdentifier = false);
     // Owned by this user, and no allow entry for anyone but this user, SYSTEM and Administrators.
     bool IsPrivateWindowsDirectory(HANDLE handle);
+    // The 0600/0700 equivalent for a file or directory: the same, with only this user and SYSTEM allowed.
+    bool IsOwnerOnlyWindowsObject(HANDLE handle);
     bool SetWindowsOwnerAccess(HANDLE handle, DWORD permissions);
     bool ClearWindowsReadOnlyAndGrantDelete(HANDLE handle);
     bool MarkWindowsHandleForDeletion(HANDLE handle);

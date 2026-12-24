@@ -1,5 +1,6 @@
 #include "EditorMaterialControl.h"
 
+#include <Engine/Assets/NativeFile.h>
 #include <Engine/Core/Log.h>
 
 #include <algorithm>
@@ -13,6 +14,7 @@
 #include <limits>
 #include <new>
 #include <random>
+#include <span>
 #include <sstream>
 #include <system_error>
 
@@ -330,6 +332,22 @@ namespace
             return false;
         }
         return true;
+#elif defined(_WIN32)
+        const Engine::NativeFile directory = Engine::CreateOwnerOnlyDirectoryPath(path);
+        if (!directory.IsOpen())
+        {
+            error = directory.Error() == Engine::NativeFileError::Exists
+                ? "directory_already_exists" : "could_not_create_private_directory";
+            return false;
+        }
+        if (!directory.IsOwnerOnly())
+        {
+            std::error_code ignored;
+            std::filesystem::remove(path, ignored);
+            error = "private_directory_revalidation_failed";
+            return false;
+        }
+        return true;
 #else
         std::error_code filesystemError;
         if (!std::filesystem::create_directory(path, filesystemError)
@@ -374,30 +392,15 @@ namespace
         std::string_view contents, std::string& error)
     {
 #if defined(_WIN32)
-        const HANDLE file = CreateFileW(path.c_str(), GENERIC_WRITE, 0, nullptr,
-            CREATE_NEW, FILE_ATTRIBUTE_TEMPORARY, nullptr);
-        if (file == INVALID_HANDLE_VALUE)
+        Engine::NativeFile file = Engine::CreateFilePath(path);
+        if (!file.IsOpen())
         {
             error = "could_not_create_temporary";
             return false;
         }
-        std::size_t offset = 0;
-        bool written = true;
-        while (offset < contents.size())
-        {
-            const DWORD requested = static_cast<DWORD>(std::min<std::size_t>(
-                contents.size() - offset, std::numeric_limits<DWORD>::max()));
-            DWORD completed = 0;
-            if (!WriteFile(file, contents.data() + offset, requested, &completed, nullptr)
-                || completed == 0)
-            {
-                written = false;
-                break;
-            }
-            offset += completed;
-        }
-        written = written && FlushFileBuffers(file) != 0;
-        CloseHandle(file);
+        const bool written = file.WriteAll(std::span<const Engine::u8>(
+            reinterpret_cast<const Engine::u8*>(contents.data()), contents.size())) && file.Flush();
+        file.Close();
         if (!written)
         {
             std::error_code ignored;
@@ -585,6 +588,35 @@ namespace
             return false;
         }
         return true;
+#elif defined(_WIN32)
+        const Engine::NativeFile file = Engine::OpenFilePath(path);
+        Engine::NativeFileStatus status;
+        if (!file.IsOpen() || !file.GetStatus(status))
+            rejection = file.Error() == Engine::NativeFileError::NotReal
+                ? "symlink_request_rejected" : "request_read_failed";
+        else if (!status.IsRegularFile)
+            rejection = "non_regular_request_rejected";
+        else if (!file.IsOwnerOnly())
+            rejection = "request_permissions_not_owner_only";
+        else if (status.Size > maximumBytes)
+            rejection = "oversized_request_rejected";
+        else
+        {
+            // One byte more than the file held, so growth during the read is noticed.
+            contents.resize(static_cast<std::size_t>(status.Size) + 1);
+            std::size_t count = 0;
+            Engine::i64 read = 0;
+            while (count < contents.size()
+                && (read = file.Read(std::span<Engine::u8>(
+                    reinterpret_cast<Engine::u8*>(contents.data()) + count, contents.size() - count))) > 0)
+                count += static_cast<std::size_t>(read);
+            contents.resize(count);
+            if (read < 0)
+                rejection = "request_read_failed";
+            else if (count != status.Size)
+                rejection = "request_changed_during_read";
+        }
+        return rejection.empty();
 #else
         std::error_code statusError;
         const std::filesystem::file_status status =

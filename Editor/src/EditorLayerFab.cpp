@@ -42,8 +42,13 @@ namespace
     }
 
     // ${environment variable} when it is an absolute path, else $HOME/<fallback>.
-    fs::path XdgBase(const char* variable, const char* homeFallback)
+    // Windows has neither: both bases are the per-user local application data directory.
+    fs::path XdgBase([[maybe_unused]] const char* variable, [[maybe_unused]] const char* homeFallback)
     {
+#if defined(_WIN32)
+        const wchar_t* local = _wgetenv(L"LOCALAPPDATA");
+        return local && *local && fs::path(local).is_absolute() ? fs::path(local) : fs::path();
+#else
         const char* value = std::getenv(variable);
         if (value && *value && fs::path(value).is_absolute())
             return fs::path(value);
@@ -51,6 +56,7 @@ namespace
         if (home && *home && fs::path(home).is_absolute())
             return fs::path(home) / homeFallback;
         return {};
+#endif
     }
 
     // Creates (0700) and canonicalizes an app-owned directory.

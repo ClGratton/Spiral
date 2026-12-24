@@ -94,6 +94,9 @@ namespace Engine
         bool GetStatus(NativeFileStatus& status) const;
         // A real directory owned by this user that no other ordinary user can access.
         bool IsOwnerOnlyDirectory() const;
+        // Mode 0600/0700 or narrower and owned by this user; on Windows an access list that lets in only
+        // this user and SYSTEM. False for a closed object.
+        bool IsOwnerOnly() const;
         // Bytes read, 0 at the end, or -1.
         i64 Read(std::span<u8> bytes) const;
         bool WriteAll(std::span<const u8> bytes) const;
@@ -121,6 +124,11 @@ namespace Engine
     // Exclusive, owner-only, write access.
     NativeFile CreateFileAt(const NativeFile& parent, const std::string& name);
     NativeFileError GetStatusAt(const NativeFile& parent, const std::string& name, NativeFileStatus& status);
+
+    // The same operations for a full path, whose parent directory the caller trusts.
+    NativeFile OpenFilePath(const std::filesystem::path& path);
+    NativeFile CreateFilePath(const std::filesystem::path& path);
+    NativeFile CreateOwnerOnlyDirectoryPath(const std::filesystem::path& path);
 
     // Removes the file or empty directory only while the name still resolves to `identity`.
     NativeFileError RemoveAt(const NativeFile& parent, const std::string& name, const NativeFileIdentity& identity);

@@ -130,7 +130,9 @@ namespace Fab
 
         std::string LowerExtension(const std::filesystem::path& path)
         {
-            std::string extension = path.extension().string();
+            // path::string() throws on Windows for names outside the ANSI code page.
+            const std::u8string text = path.extension().u8string();
+            std::string extension(text.begin(), text.end());
             for (char& character : extension)
             {
                 if (character >= 'A' && character <= 'Z')
@@ -325,7 +327,8 @@ namespace Fab
 
         std::string DisplayNameOf(const std::filesystem::path& path)
         {
-            std::string name = path.filename().string();
+            const std::u8string text = path.filename().u8string();
+            std::string name(text.begin(), text.end());
             if (name.size() > kMaximumDisplayNameBytes)
                 name.resize(kMaximumDisplayNameBytes);
             for (char& character : name)
@@ -355,8 +358,13 @@ namespace Fab
     {
         FabIntakePlan plan;
         std::vector<std::filesystem::path> seen;
-        for (const std::string& text : utf8Paths)
+        for (std::string_view text : utf8Paths)
         {
+#if defined(_WIN32)
+            // Explorer's "Copy as path" adds quotes, which no Windows path can contain.
+            if (text.size() >= 2 && text.front() == '"' && text.back() == '"')
+                text = text.substr(1, text.size() - 2);
+#endif
             const std::filesystem::path path(std::u8string(text.begin(), text.end()));
             if (seen.size() >= limits.MaximumPathsPerSubmission)
             {
