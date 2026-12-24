@@ -122,6 +122,7 @@ private:
         const EditorMaterialControlRequest& request, EditorMaterialControlTransaction transaction);
     void RunEditorViewportPickingHelperSmokeAfterDrain();
     void RunViewportClickSmoke();
+    void RunExposureCutSmoke();
     // Draws the dockspace and every EditorLayer panel through frames of a private,
     // headless ImGui context so ImGui's own stack, ID, and window assertions cover the
     // close-button, hidden-panel, and selection code. Returns true while it owns the UI phase.
