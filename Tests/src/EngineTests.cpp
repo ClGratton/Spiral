@@ -1205,6 +1205,10 @@ namespace
 
     bool TestLocalPackageSnapshotCopiesDeterministically()
     {
+#if !defined(GE_PLATFORM_LINUX) && !defined(GE_PLATFORM_WINDOWS)
+        SpiralTests::ReportSkipped("local package snapshots are implemented only on Windows and Linux");
+        return true;
+#endif
         using namespace Engine;
         ScopedPackageTestRoot fixture;
         const std::filesystem::path source = fixture.Root / "source";
@@ -1330,6 +1334,10 @@ namespace
 
     bool TestLocalPackageSnapshotRejectsHostileInputs()
     {
+#if !defined(GE_PLATFORM_LINUX) && !defined(GE_PLATFORM_WINDOWS)
+        SpiralTests::ReportSkipped("local package snapshots are implemented only on Windows and Linux");
+        return true;
+#endif
         using namespace Engine;
         ScopedPackageTestRoot fixture;
         const std::filesystem::path staging = fixture.Root / "private-staging";
@@ -1630,6 +1638,10 @@ namespace
 
     bool TestLocalPackageSnapshotLimitsRacesAndCancellation()
     {
+#if !defined(GE_PLATFORM_LINUX) && !defined(GE_PLATFORM_WINDOWS)
+        SpiralTests::ReportSkipped("local package snapshots are implemented only on Windows and Linux");
+        return true;
+#endif
         using namespace Engine;
         ScopedPackageTestRoot fixture;
         const std::filesystem::path source = fixture.Root / "source";

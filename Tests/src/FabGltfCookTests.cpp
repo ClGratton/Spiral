@@ -2422,6 +2422,10 @@ namespace SpiralTests
 {
     bool TestFabGltfPrepareBakesGeometryAgainstIndependentOracles()
     {
+#if !defined(GE_PLATFORM_LINUX) && !defined(GE_PLATFORM_WINDOWS)
+        SpiralTests::ReportSkipped("local package snapshots are implemented only on Windows and Linux");
+        return true;
+#endif
         ScopedFixtureRoot fixture;
         if (!Check(fixture.IsReady(), "fixture root is available"))
             return false;
@@ -2439,6 +2443,10 @@ namespace SpiralTests
 
     bool TestFabGltfPrepareMapsMaterialsTexturesRolesAndColorSpaces()
     {
+#if !defined(GE_PLATFORM_LINUX) && !defined(GE_PLATFORM_WINDOWS)
+        SpiralTests::ReportSkipped("local package snapshots are implemented only on Windows and Linux");
+        return true;
+#endif
         ScopedFixtureRoot fixture;
         if (!Check(fixture.IsReady(), "fixture root is available"))
             return false;
@@ -2451,6 +2459,10 @@ namespace SpiralTests
 
     bool TestFabGltfPrepareRejectsUnsupportedAndHostilePackagesWithoutOutput()
     {
+#if !defined(GE_PLATFORM_LINUX) && !defined(GE_PLATFORM_WINDOWS)
+        SpiralTests::ReportSkipped("local package snapshots are implemented only on Windows and Linux");
+        return true;
+#endif
         ScopedFixtureRoot fixture;
         if (!Check(fixture.IsReady(), "fixture root is available"))
             return false;
@@ -2467,6 +2479,10 @@ namespace SpiralTests
 
     bool TestFabGltfCookStagesDeterministicGenerationsAndStableIdentities()
     {
+#if !defined(GE_PLATFORM_LINUX) && !defined(GE_PLATFORM_WINDOWS)
+        SpiralTests::ReportSkipped("local package snapshots are implemented only on Windows and Linux");
+        return true;
+#endif
         ScopedFixtureRoot fixture;
         if (!Check(fixture.IsReady(), "fixture root is available"))
             return false;
@@ -2475,6 +2491,10 @@ namespace SpiralTests
 
     bool TestFabGltfCandidateConstructionIsFailureAtomicAndPreservesOldResolvers()
     {
+#if !defined(GE_PLATFORM_LINUX) && !defined(GE_PLATFORM_WINDOWS)
+        SpiralTests::ReportSkipped("local package snapshots are implemented only on Windows and Linux");
+        return true;
+#endif
         ScopedFixtureRoot fixture;
         if (!Check(fixture.IsReady(), "fixture root is available"))
             return false;
