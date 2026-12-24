@@ -63,6 +63,17 @@ namespace Engine
             Presentation& m_Presentation;
             const bool& m_FrameOpen;
         };
+
+        // --renderer-fail-at=device|check|presentation breaks that step of the start on
+        // purpose, after it did its real work, and crash makes a real one, so
+        // Scripts/TestRendererStartFailure.ps1 can prove how the engine stops.
+        bool FailsOnPurpose(std::string_view step)
+        {
+            if (Application::Get().GetSpecification().CommandLineArgs.GetOptionValue("--renderer-fail-at") != step)
+                return false;
+            Log::Error("Renderer start failed on purpose at: ", step);
+            return true;
+        }
     }
 
     const char* NVRHIRenderBackend::GetName() const
@@ -81,6 +92,9 @@ namespace Engine
         m_AdapterInfo = RHI::QueryNVRHIAdapter();
         if (!m_AdapterInfo.Available)
             return false;
+
+        if (FailsOnPurpose("crash"))
+            *static_cast<volatile int*>(nullptr) = 0;
 
         RHI::DeviceDescription description {};
         description.RequestedBackend = RHI::Backend::NVRHID3D12;
@@ -105,7 +119,8 @@ namespace Engine
             if (!m_VulkanContext->Initialize(
                     Application::Get().GetWindow().GetNativeWindow(),
                     description,
-                    m_AdapterInfo))
+                    m_AdapterInfo)
+                || FailsOnPurpose("device"))
             {
                 m_VulkanContext.reset();
                 return false;
@@ -213,11 +228,15 @@ namespace Engine
                 m_VulkanContext.reset();
                 return false;
             }
+            if (FailsOnPurpose("check"))
+            { m_VulkanContext->Shutdown(); m_VulkanContext.reset(); return false; }
             return true;
         }
 
         const bool requirePreferredAdapter = description.RequirePreferredAdapter;
         m_Device = RHI::CreateNVRHID3D12Device(std::move(description), m_AdapterInfo, &m_D3D12NativeHandles);
+        if (FailsOnPurpose("device"))
+            m_Device.reset();
         if (m_Device)
         {
             RHI::BufferDescription copyQueueProbeDescription;
@@ -305,6 +324,8 @@ namespace Engine
             {
                 Log::Error("D3D12 render-graph execution smoke failed"); return false;
             }
+            if (FailsOnPurpose("check"))
+            { m_Device.reset(); return false; }
             return true;
         }
 
@@ -392,7 +413,8 @@ namespace Engine
             if (!m_VulkanPresentation)
                 m_VulkanPresentation = CreateScope<NVRHIVulkanPresentation>();
             m_VulkanPresentation->SetPresentationPolicy(Renderer::GetPresentationPolicy());
-            if (!m_VulkanPresentation->Initialize(m_VulkanContext.get(), nativeWindow, width, height))
+            if (!m_VulkanPresentation->Initialize(m_VulkanContext.get(), nativeWindow, width, height)
+                || FailsOnPurpose("presentation"))
                 return false;
             InitializeUiTextureService(*m_VulkanContext->GetRHIDevice(),
                 CreateScope<PresentationUiTextureBridge<NVRHIVulkanPresentation>>(*m_VulkanPresentation, m_ImGuiFrameOpen), "Vulkan");
@@ -406,7 +428,8 @@ namespace Engine
             m_D3D12Presentation = CreateScope<NVRHID3D12Presentation>();
         m_D3D12Presentation->SetPresentationPolicy(Renderer::GetPresentationPolicy());
 
-        if (!m_D3D12Presentation->Initialize(nativeWindow, m_Device.get(), m_D3D12NativeHandles, width, height))
+        if (!m_D3D12Presentation->Initialize(nativeWindow, m_Device.get(), m_D3D12NativeHandles, width, height)
+            || FailsOnPurpose("presentation"))
             return false;
         InitializeUiTextureService(*m_Device,
             CreateScope<PresentationUiTextureBridge<NVRHID3D12Presentation>>(*m_D3D12Presentation, m_ImGuiFrameOpen), "D3D12");
