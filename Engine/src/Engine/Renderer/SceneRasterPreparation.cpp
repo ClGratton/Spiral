@@ -80,9 +80,16 @@ namespace Engine
 
         std::vector<AssetHandle> uniqueMaterialAssets;
         uniqueMaterialAssets.reserve(snapshot.Meshes.size());
+        size_t instanceCount = 0;
         for (const SceneRenderMesh& mesh : snapshot.Meshes)
+        {
+            instanceCount += 1 + mesh.ExtraMaterialAssets.size();
             if (mesh.MaterialAsset != kInvalidAssetHandle)
                 uniqueMaterialAssets.push_back(mesh.MaterialAsset);
+            for (const AssetHandle material : mesh.ExtraMaterialAssets)
+                if (material != kInvalidAssetHandle)
+                    uniqueMaterialAssets.push_back(material);
+        }
         std::sort(uniqueMaterialAssets.begin(), uniqueMaterialAssets.end());
         uniqueMaterialAssets.erase(std::unique(uniqueMaterialAssets.begin(), uniqueMaterialAssets.end()), uniqueMaterialAssets.end());
         if (uniqueMaterialAssets.size() >= std::numeric_limits<u32>::max())
@@ -121,19 +128,15 @@ namespace Engine
             ? catalogGeneration
             : Renderer::GetArtifactResolverSnapshotGeneration(*artifactResolvers);
         frame.MaterialRows[0].CatalogGeneration = frame.MaterialCatalogGeneration;
-        frame.Instances.reserve(snapshot.Meshes.size());
+        frame.Instances.reserve(instanceCount);
 
         for (const SceneRenderMesh& mesh : snapshot.Meshes)
         {
             SceneRasterInstance instance;
             instance.SourceEntity = mesh.SourceEntity;
             instance.MeshAsset = mesh.MeshAsset;
-            instance.MaterialAsset = mesh.MaterialAsset;
             instance.CastsShadows = mesh.CastsShadows;
-            const auto material = std::lower_bound(materialIds.begin(), materialIds.end(), mesh.MaterialAsset,
-                [](const std::pair<AssetHandle, u32>& entry, AssetHandle value) { return entry.first < value; });
-            instance.MaterialId = material != materialIds.end() && material->first == mesh.MaterialAsset
-                ? material->second : 0;
+            instance.MaterialSlotCount = static_cast<u32>(1 + mesh.ExtraMaterialAssets.size());
             instance.Position = mesh.Transform.Position;
             instance.TranslationOrigin = view.TranslationOrigin;
             instance.TranslationOriginPosition = translationOriginPosition;
@@ -165,7 +168,16 @@ namespace Engine
                 mesh.Transform.RotationDegrees, instance.NormalTransform))
                 return {};
             instance.NormalViewTransform = Math::Multiply(instance.NormalTransform, view.View);
-            frame.Instances.push_back(instance);
+            for (u32 slot = 0; slot < instance.MaterialSlotCount; ++slot)
+            {
+                instance.MaterialSlot = slot;
+                instance.MaterialAsset = slot == 0 ? mesh.MaterialAsset : mesh.ExtraMaterialAssets[slot - 1];
+                const auto material = std::lower_bound(materialIds.begin(), materialIds.end(), instance.MaterialAsset,
+                    [](const std::pair<AssetHandle, u32>& entry, AssetHandle value) { return entry.first < value; });
+                instance.MaterialId = material != materialIds.end() && material->first == instance.MaterialAsset
+                    ? material->second : 0;
+                frame.Instances.push_back(instance);
+            }
         }
 
         return frame;

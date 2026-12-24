@@ -1,5 +1,6 @@
 #include "Engine/Scene/Scene.h"
 
+#include "Engine/Assets/MeshArtifact.h"
 #include "Engine/Core/AtomicFile.h"
 #include "Engine/Core/Log.h"
 #include "Engine/Core/PathText.h"
@@ -17,7 +18,8 @@ namespace Engine
 {
     namespace
     {
-        constexpr int kSceneFormatVersion = 5;
+        // Version 6 adds the MeshMaterials record. A scene without one is still written as version 5.
+        constexpr int kSceneFormatVersion = 6;
         // No legitimate record approaches this (the longest carry a name); it only
         // bounds the memory a hostile single-line file can make the loader hold.
         constexpr size_t kMaximumSceneLineBytes = 1024 * 1024;
@@ -152,7 +154,8 @@ namespace Engine
         {
             return IsInsertableEntity(entity, policy)
                 && !ContainsLineBreak(entity.Name)
-                && (!entity.MeshRenderer || !ContainsLineBreak(entity.MeshRenderer->MeshName));
+                && (!entity.MeshRenderer || (!ContainsLineBreak(entity.MeshRenderer->MeshName)
+                    && entity.MeshRenderer->ExtraMaterialAssets.size() < kMaxMeshMaterialSlots));
         }
     }
 
@@ -211,7 +214,8 @@ namespace Engine
                 mesh.MeshAsset = entity.MeshRenderer->MeshAsset;
                 mesh.MaterialAsset = entity.MeshRenderer->MaterialAsset;
                 mesh.CastsShadows = entity.MeshRenderer->CastsShadows;
-                snapshot.Meshes.push_back(mesh);
+                mesh.ExtraMaterialAssets = entity.MeshRenderer->ExtraMaterialAssets;
+                snapshot.Meshes.push_back(std::move(mesh));
             }
 
             if (entity.Light)
@@ -597,7 +601,11 @@ namespace Engine
 
         std::ostringstream output;
         output << std::setprecision(std::numeric_limits<double>::max_digits10);
-        output << "SpiralScene " << kSceneFormatVersion << '\n';
+        const bool severalMaterials = std::any_of(m_Entities.begin(), m_Entities.end(), [](const SceneEntity& entity)
+        {
+            return entity.MeshRenderer && !entity.MeshRenderer->ExtraMaterialAssets.empty();
+        });
+        output << "SpiralScene " << (severalMaterials ? kSceneFormatVersion : 5) << '\n';
         output << "Name " << std::quoted(m_Name) << '\n';
         output << '\n';
         output << "[WorldGrid]\n";
@@ -663,6 +671,14 @@ namespace Engine
                     << ' ' << std::quoted(entity.MeshRenderer->MeshName)
                     << ' ' << (entity.MeshRenderer->Visible ? "true" : "false")
                     << ' ' << (entity.MeshRenderer->CastsShadows ? "true" : "false") << '\n';
+                if (!entity.MeshRenderer->ExtraMaterialAssets.empty())
+                {
+                    output << "MeshMaterials " << entity.EntityHandle.Id
+                        << ' ' << entity.MeshRenderer->ExtraMaterialAssets.size();
+                    for (const AssetHandle material : entity.MeshRenderer->ExtraMaterialAssets)
+                        output << ' ' << material;
+                    output << '\n';
+                }
             }
         }
 
@@ -992,6 +1008,20 @@ namespace Engine
                         || !ParseBoolean(castsShadows, meshRenderer.CastsShadows)
                         || !scene.AddMeshRendererComponent(entity, meshRenderer))
                         return fail("invalid MeshRenderer record or unknown entity");
+                }
+                else if (key == "MeshMaterials" && version >= 6)
+                {
+                    Entity entity;
+                    u32 count = 0;
+                    MeshRendererComponent* meshRenderer = ReadUnsigned32(stream, entity.Id)
+                        ? scene.TryGetMeshRendererComponent(entity) : nullptr;
+                    if (!meshRenderer || !meshRenderer->ExtraMaterialAssets.empty()
+                        || !ReadUnsigned32(stream, count) || count == 0 || count >= kMaxMeshMaterialSlots)
+                        return fail("invalid MeshMaterials record or entity without a mesh renderer");
+                    meshRenderer->ExtraMaterialAssets.resize(count);
+                    for (AssetHandle& material : meshRenderer->ExtraMaterialAssets)
+                        if (!(stream >> material))
+                            return fail("invalid MeshMaterials record");
                 }
                 else
                     return fail("unknown Entities field");

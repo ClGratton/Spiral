@@ -552,7 +552,8 @@ namespace Engine
                             break;
                         }
                         for (const MeshGpuPrimitiveRange& primitive : bundle->Primitives)
-                            draws.push_back({ bundle, primitive, index });
+                            if (rasterFrame.Instances[index].DrawsMaterialSlot(primitive.MaterialSlot))
+                                draws.push_back({ bundle, primitive, index });
                     }
                     if (!renderSucceeded)
                         return false;
