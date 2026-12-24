@@ -394,6 +394,8 @@ namespace Engine
         static void BeginFrame(u64 applicationFrameIndex, const FramePacingWaitResult& preFramePacing = {});
         static void EndFrame();
         static bool InitializeImGui(void* nativeWindow);
+        // Why the device or the presentation did not start: the last error that step logged.
+        static const std::string& GetStartFailure();
         static void ShutdownImGui();
         static bool IsNativeImGuiEnabled();
         static void BeginImGuiFrame();

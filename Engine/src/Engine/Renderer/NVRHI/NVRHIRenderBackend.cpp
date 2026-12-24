@@ -89,6 +89,17 @@ namespace Engine
 
     bool NVRHIRenderBackend::Initialize()
     {
+        // The one end of every failed start: what is still alive is released here in
+        // shutdown order, when no local of InitializeDevice can use the device any more.
+        // A check that fails only has to log its reason and return false.
+        if (InitializeDevice())
+            return true;
+        Shutdown();
+        return false;
+    }
+
+    bool NVRHIRenderBackend::InitializeDevice()
+    {
         m_AdapterInfo = RHI::QueryNVRHIAdapter();
         if (!m_AdapterInfo.Available)
             return false;
@@ -228,9 +239,7 @@ namespace Engine
                 m_VulkanContext.reset();
                 return false;
             }
-            if (FailsOnPurpose("check"))
-            { m_VulkanContext->Shutdown(); m_VulkanContext.reset(); return false; }
-            return true;
+            return !FailsOnPurpose("check");
         }
 
         const bool requirePreferredAdapter = description.RequirePreferredAdapter;
@@ -239,13 +248,19 @@ namespace Engine
             m_Device.reset();
         if (m_Device)
         {
-            RHI::BufferDescription copyQueueProbeDescription;
-            copyQueueProbeDescription.DebugName = "Renderer Startup Copy Queue Upload Probe";
-            copyQueueProbeDescription.SizeBytes = sizeof(u32);
-            copyQueueProbeDescription.Usage = RHI::BufferUsage::CopyDest;
-            Scope<RHI::Buffer> copyQueueProbe = m_Device->CreateBuffer(copyQueueProbeDescription);
-            const u32 copyQueueProbeValue = 0x53504952u;
-            if (!copyQueueProbe || !m_Device->UploadBuffer(*copyQueueProbe, &copyQueueProbeValue, sizeof(copyQueueProbeValue)))
+            // The probe lives only inside this call: a buffer reports its end to the device
+            // that made it, and every failure below releases the device.
+            const bool copyQueueReady = [this]
+            {
+                RHI::BufferDescription copyQueueProbeDescription;
+                copyQueueProbeDescription.DebugName = "Renderer Startup Copy Queue Upload Probe";
+                copyQueueProbeDescription.SizeBytes = sizeof(u32);
+                copyQueueProbeDescription.Usage = RHI::BufferUsage::CopyDest;
+                Scope<RHI::Buffer> copyQueueProbe = m_Device->CreateBuffer(copyQueueProbeDescription);
+                const u32 copyQueueProbeValue = 0x53504952u;
+                return copyQueueProbe && m_Device->UploadBuffer(*copyQueueProbe, &copyQueueProbeValue, sizeof(copyQueueProbeValue));
+            }();
+            if (!copyQueueReady)
             {
                 Log::Error("Could not create and submit the D3D12 copy-queue upload probe");
                 m_Device.reset();
@@ -324,9 +339,7 @@ namespace Engine
             {
                 Log::Error("D3D12 render-graph execution smoke failed"); return false;
             }
-            if (FailsOnPurpose("check"))
-            { m_Device.reset(); return false; }
-            return true;
+            return !FailsOnPurpose("check");
         }
 
         if (requirePreferredAdapter)
@@ -415,7 +428,10 @@ namespace Engine
             m_VulkanPresentation->SetPresentationPolicy(Renderer::GetPresentationPolicy());
             if (!m_VulkanPresentation->Initialize(m_VulkanContext.get(), nativeWindow, width, height)
                 || FailsOnPurpose("presentation"))
+            {
+                ShutdownImGui();
                 return false;
+            }
             InitializeUiTextureService(*m_VulkanContext->GetRHIDevice(),
                 CreateScope<PresentationUiTextureBridge<NVRHIVulkanPresentation>>(*m_VulkanPresentation, m_ImGuiFrameOpen), "Vulkan");
             return true;
@@ -430,7 +446,10 @@ namespace Engine
 
         if (!m_D3D12Presentation->Initialize(nativeWindow, m_Device.get(), m_D3D12NativeHandles, width, height)
             || FailsOnPurpose("presentation"))
+        {
+            ShutdownImGui();
             return false;
+        }
         InitializeUiTextureService(*m_Device,
             CreateScope<PresentationUiTextureBridge<NVRHID3D12Presentation>>(*m_D3D12Presentation, m_ImGuiFrameOpen), "D3D12");
         return true;

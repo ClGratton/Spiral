@@ -140,7 +140,7 @@ namespace Engine
             else
             {
                 if (glfwGetWindowAttrib(nativeWindow, GLFW_CLIENT_API) == GLFW_NO_API)
-                    throw std::runtime_error("Native renderer initialization failed for a GLFW_NO_API window");
+                    throw std::runtime_error(Renderer::GetStartFailure());
                 ImGui_ImplGlfw_InitForOpenGL(nativeWindow, true);
                 ImGui_ImplOpenGL2_Init();
             }

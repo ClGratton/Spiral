@@ -80,6 +80,8 @@ namespace Engine
         const RendererPresentationPolicyDiagnostics* GetPresentationPolicyDiagnostics() const;
 
     private:
+        bool InitializeDevice();
+
         enum class UiTextureSmokeStage : u8
         {
             Disabled,

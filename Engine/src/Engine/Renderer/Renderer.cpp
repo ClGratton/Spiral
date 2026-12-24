@@ -92,6 +92,32 @@ namespace Engine
         double s_InFrameIntentionalPacingMilliseconds = 0.0;
         RendererBackend s_ActiveBackend = RendererBackend::Headless;
         bool s_Initialized = false;
+        std::string s_StartFailure = "The renderer could not start";
+
+        // Every step of the start logs its own reason before it fails. This keeps the last
+        // one, an error before a warning, so no failure path has to pass it along.
+        class StartFailureCapture
+        {
+        public:
+            StartFailureCapture()
+            {
+                s_StartFailure = "The renderer could not start";
+                m_Sink = Log::AddSink([this](Log::Level level, std::string_view message)
+                {
+                    if (level < m_Level)
+                        return;
+                    m_Level = level;
+                    s_StartFailure = message;
+                });
+            }
+            ~StartFailureCapture() { Log::RemoveSink(m_Sink); }
+            StartFailureCapture(const StartFailureCapture&) = delete;
+            StartFailureCapture& operator=(const StartFailureCapture&) = delete;
+
+        private:
+            Log::Level m_Level = Log::Level::Warn;
+            Log::SinkId m_Sink = Log::kInvalidSinkId;
+        };
         // Published once by ImGuiLayer after both ImGui backends exist.
         bool s_UiViewportsRequested = false;
         UiViewportDecision s_UiViewportDecision;
@@ -451,11 +477,11 @@ namespace Engine
             if (requestVulkan)
                 backendPtr->SetRequestedBackend(RHI::Backend::NVRHIVulkan);
             s_Backend = std::move(backend);
-            if (!s_Backend->Initialize())
+            const bool started = [] { const StartFailureCapture capture; return s_Backend->Initialize(); }();
+            if (!started)
             {
                 s_Backend.reset();
-                if (requestVulkan || args.HasFlag("--renderer-adapter-strict"))
-                    throw std::runtime_error("The requested renderer or strict adapter could not be initialized");
+                throw std::runtime_error(s_StartFailure);
             }
             else
             {
@@ -568,11 +594,18 @@ namespace Engine
     bool Renderer::InitializeImGui(void* nativeWindow)
     {
         NVRHIRenderBackend* backend = GetNVRHIBackend();
-        if (!backend)
+        // Without a native device the reason stays the one the device gave.
+        if (!backend || s_ActiveBackend == RendererBackend::NVRHICommon)
             return false;
 
         Window& window = Application::Get().GetWindow();
+        const StartFailureCapture capture;
         return backend->InitializeImGui(nativeWindow, window.GetWidth(), window.GetHeight());
+    }
+
+    const std::string& Renderer::GetStartFailure()
+    {
+        return s_StartFailure;
     }
 
     void Renderer::ShutdownImGui()

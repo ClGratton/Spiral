@@ -429,3 +429,5 @@ Write-Host "Scene origin captures passed: A/C identical, B centroid shift=$('{0:
 } finally {
     Restore-EditorState $Root
 }
+
+& (Join-Path $PSScriptRoot "TestRendererStartFailure.ps1") -Configuration $Configuration -Action $Action -Backend D3D12 -ChildTimeoutSeconds $ChildTimeoutSeconds
