@@ -185,6 +185,99 @@ namespace
 
     std::string g_SkipReason;
 
+    // Keeps what a test writes to stderr, so a failure can repeat it beside the test's name.
+    class StderrCapture final : public std::streambuf
+    {
+    public:
+        StderrCapture() : m_Previous(std::cerr.rdbuf(this)) {}
+        ~StderrCapture() override { std::cerr.rdbuf(m_Previous); }
+        StderrCapture(const StderrCapture&) = delete;
+        StderrCapture& operator=(const StderrCapture&) = delete;
+
+        std::string Take()
+        {
+            const std::lock_guard lock(m_Mutex);
+            return std::exchange(m_Text, {});
+        }
+
+    private:
+        int_type overflow(int_type character) override
+        {
+            if (traits_type::eq_int_type(character, traits_type::eof()))
+                return traits_type::not_eof(character);
+            const char value = traits_type::to_char_type(character);
+            return xsputn(&value, 1) == 1 ? character : traits_type::eof();
+        }
+
+        std::streamsize xsputn(const char* text, std::streamsize size) override
+        {
+            const std::lock_guard lock(m_Mutex);
+            m_Text.append(text, static_cast<size_t>(size));
+            return m_Previous->sputn(text, size);
+        }
+
+        int sync() override
+        {
+            const std::lock_guard lock(m_Mutex);
+            return m_Previous->pubsync();
+        }
+
+        std::streambuf* m_Previous;
+        std::mutex m_Mutex;
+        std::string m_Text;
+    };
+
+    void PrintFailureReason(const std::string& captured)
+    {
+        // The last lines: a hostile-input test can log hundreds before the check that failed.
+        constexpr size_t maximumLines = 40;
+        std::vector<std::string> lines;
+        std::istringstream input(captured);
+        for (std::string line; std::getline(input, line);)
+            lines.push_back(std::move(line));
+        if (lines.empty())
+            lines.push_back("the test printed no reason");
+        for (size_t index = lines.size() > maximumLines ? lines.size() - maximumLines : 0; index < lines.size(); ++index)
+            std::cout << "    " << lines[index] << '\n';
+    }
+
+    // Several checkouts run this suite at once and many tests use fixed names in the temporary
+    // folder, so each run gets a folder of its own. A failed run keeps it as evidence.
+    class RunTemporaryDirectory
+    {
+    public:
+        RunTemporaryDirectory()
+        {
+            std::error_code error;
+            const std::filesystem::path base = std::filesystem::temp_directory_path(error);
+            const auto tick = std::chrono::steady_clock::now().time_since_epoch().count();
+            m_Path = base / ("spiral-tests-" + std::to_string(tick));
+            if (error || !std::filesystem::create_directory(m_Path, error) || error)
+            {
+                m_Path.clear();
+                return;
+            }
+#if defined(_WIN32)
+            _wputenv_s(L"TMP", m_Path.c_str());
+            _wputenv_s(L"TEMP", m_Path.c_str());
+#else
+            std::filesystem::permissions(m_Path, std::filesystem::perms::owner_all, error);
+            setenv("TMPDIR", m_Path.c_str(), 1);
+#endif
+        }
+
+        const std::filesystem::path& Path() const { return m_Path; }
+
+        void Remove() const
+        {
+            std::error_code error;
+            std::filesystem::remove_all(m_Path, error);
+        }
+
+    private:
+        std::filesystem::path m_Path;
+    };
+
     enum class SelectionKind
     {
         Tier,
@@ -14401,6 +14494,7 @@ int main(int argc, char** argv)
         INTEGRATION_TEST("JobSystem WaitIdle outlasts the destruction of a job's captured state", SpiralTests::TestJobSystemWaitIdleOutlastsJobCaptureDestruction),
         INTEGRATION_TEST("JobSystem accounts for a job only after its work and captured state are finished", SpiralTests::TestJobSystemAccountsForJobAfterItsWorkFinished),
         INTEGRATION_TEST("Atomic file replacement keeps the mode, follows a symlinked directory and bounds temporary names", SpiralTests::TestAtomicFilePreservesModeFollowsSymlinkedParentAndBoundsTemporaryNames),
+        INTEGRATION_TEST("A reader waits for a file being replaced and a blocked save keeps the old file and says why", SpiralTests::TestAtomicFileReadersWaitForReplacementAndBlockedSavesSayWhy),
         INTEGRATION_TEST("Frame task graph runs worker tasks on the caller when every worker is busy", SpiralTests::TestFrameTaskGraphRunsWorkerTasksWhenEveryWorkerIsBusy),
         INTEGRATION_TEST("Minimized application loop runs no UI phase, latches one decision and waits instead of spinning", SpiralTests::TestApplicationMinimizeLatchesOneUiDecisionAndBacksOff),
         INTEGRATION_TEST("Application teardown cancels layer jobs before the job system joins its workers", SpiralTests::TestApplicationShutdownCancelsLayerJobsBeforeJoiningWorkers),
@@ -14513,7 +14607,14 @@ int main(int argc, char** argv)
     g_GeneratedReplay = options.ReplayTrace;
     g_GeneratedFailureDirectory = options.FailureDirectory;
     g_TestExecutable = argv[0];
+    const RunTemporaryDirectory temporaryDirectory;
+    if (temporaryDirectory.Path().empty())
+    {
+        std::cerr << "EngineTests could not create its temporary folder\n";
+        return 2;
+    }
     Engine::Log::Init();
+    StderrCapture capturedStderr;
 
     const auto suiteStart = std::chrono::steady_clock::now();
     std::vector<TestResult> results;
@@ -14526,6 +14627,7 @@ int main(int argc, char** argv)
         const auto start = std::chrono::steady_clock::now();
         bool passed = false;
         g_SkipReason.clear();
+        capturedStderr.Take();
         try
         {
             passed = test->Function();
@@ -14551,6 +14653,7 @@ int main(int argc, char** argv)
         else
         {
             std::cout << "[  FAILED  ] " << test->Name << " (" << std::fixed << std::setprecision(3) << durationMs << " ms)\n";
+            PrintFailureReason(capturedStderr.Take());
             std::cerr << "  Rerun: \"" << argv[0] << "\" --test \"" << test->Name << "\"\n";
             ++failures;
         }
@@ -14571,6 +14674,10 @@ int main(int argc, char** argv)
 
     Engine::JobSystem::Get().Shutdown();
     Engine::Log::Shutdown();
+    if (failures == 0)
+        temporaryDirectory.Remove();
+    else
+        std::cout << "The temporary files of this run are kept in " << temporaryDirectory.Path().string() << '\n';
     std::cout << selected.size() - failures - skipped << "/" << selected.size() << " selected tests passed, "
         << skipped << " skipped\n";
     std::cout << "EngineTestSummaryV1 selection=\"" << selection
