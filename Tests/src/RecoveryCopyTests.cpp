@@ -1,0 +1,292 @@
+#include "RecoveryCopyTests.h"
+
+#include "RecoveryCopy.h"
+
+#include "Engine/Core/AtomicFile.h"
+#include "Engine/Core/PathText.h"
+
+#include <chrono>
+#include <fstream>
+#include <functional>
+#include <iostream>
+#include <iterator>
+
+#if defined(_WIN32)
+    #define WIN32_LEAN_AND_MEAN
+    #define NOMINMAX
+    #include <Windows.h>
+#endif
+
+// Failure hypotheses: a copy that loses or mixes state, a damaged or foreign copy that is
+// taken for a good one, a failed write that destroys the copy before it, and a copy of an
+// Editor that still runs being offered or removed. Oracles: field values written by hand,
+// EditorHistoryStatesEqual, and the bytes on disk. Not claimed: a real power cut (nothing
+// here cuts power) and a really full disk (a refused write takes the same path).
+namespace
+{
+    namespace fs = std::filesystem;
+    using namespace EditorRecovery;
+
+    struct Fixture
+    {
+        const char* Name;
+        fs::path Root = fs::weakly_canonical(fs::temp_directory_path())
+            / ("spiral-recovery-test-" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
+        fs::path Project = Root / "Game" / "Game.spiralproject";
+        bool Ok = true;
+
+        ~Fixture()
+        {
+            std::error_code ignored;
+            fs::remove_all(Root, ignored);
+        }
+
+        void Expect(bool condition, const std::string& what)
+        {
+            if (!condition)
+            {
+                std::cerr << "Recovery copy test failed [" << Name << "]: " << what << '\n';
+                Ok = false;
+            }
+        }
+
+        // The copy files of the project, without the lock files.
+        std::vector<fs::path> Files() const
+        {
+            std::vector<fs::path> files;
+            if (fs::exists(Root / "Copies"))
+                for (const fs::directory_entry& entry : fs::recursive_directory_iterator(Root / "Copies"))
+                    if (entry.is_regular_file() && entry.path().extension() != ".lock")
+                        files.push_back(entry.path());
+            return files;
+        }
+    };
+
+    std::string ReadAll(const fs::path& path)
+    {
+        std::ifstream input(path, std::ios::binary);
+        return { std::istreambuf_iterator<char>(input), std::istreambuf_iterator<char>() };
+    }
+
+    void WriteAll(const fs::path& path, std::string_view bytes)
+    {
+        fs::create_directories(path.parent_path());
+        std::ofstream(path, std::ios::binary | std::ios::trunc) << bytes;
+    }
+
+    // A new scene already holds its Main Camera, so the copy has one entity more than this.
+    Content MakeContent(const fs::path& project, int entities = 3)
+    {
+        auto state = std::make_shared<EditorHistoryState>();
+        state->Scene = Engine::Scene("Level \"One\"");
+        for (int index = 0; index < entities; ++index)
+        {
+            const Engine::Entity entity = state->Scene.CreateEntity("Rock " + std::to_string(index));
+            state->Scene.SetEntityWorldPosition(entity, { 0.1 + index, -2.0 / 3.0, 1.0e7 + index });
+        }
+        const Engine::AssetHandle material = state->AssetRegistry.RegisterAsset(
+            Engine::AssetType::Material, "Assets/Rust.spiralmat", "Rust");
+        Engine::MaterialAsset rust;
+        rust.Name = "Rust";
+        rust.Roughness = 0.123456789f;
+        state->MaterialLibrary.Set(material, rust);
+
+        Content content;
+        content.ProjectPath = project;
+        content.Manifest.ScenePath = "Scenes/Main.spiral";
+        content.Manifest.AssetRegistryPath = "Assets/assets.spiralassets";
+        content.Manifest.FramePacingPolicy.SmoothTargetFramesPerSecond = 93.0;
+        content.State = std::move(state);
+        content.Edits = { "Move \"Rock\"", "Create Rock" };
+        content.EditCount = 9;
+        content.UnixSeconds = 1766600000;
+        return content;
+    }
+
+    WriteResult WriteAndWait(Store& store, Content content)
+    {
+        store.Write(std::move(content));
+        store.Finish();
+        return store.TakeResult().value_or(WriteResult { "no result" });
+    }
+
+    // What an ended Editor leaves behind: its copy, and no lock anyone holds.
+    void EndAbruptly(const fs::path& file, const char* session = "ended")
+    {
+        WriteAll(file.parent_path() / (std::string(session) + ".spiralrecovery"), ReadAll(file));
+        // After a power cut the lock file itself is still there.
+        WriteAll(file.parent_path() / (std::string(session) + ".lock"), "");
+    }
+}
+
+namespace SpiralTests
+{
+    bool TestRecoveryCopyRestoresEverythingUnsaved()
+    {
+        Fixture test { "restore" };
+        Store store;
+        store.SetRoot(test.Root / "Copies");
+        Content content = MakeContent(test.Project);
+        const std::shared_ptr<const EditorHistoryState> written = content.State;
+        // A rename and a roughness that are still being edited, on top of the recorded state.
+        content.EditedEntity = written->Scene.GetEntities()[2];
+        content.EditedEntity->Name = "Half typed";
+        const Engine::AssetHandle rust = written->AssetRegistry.GetAssets().front().Handle;
+        content.EditedMaterial.emplace(rust, *written->MaterialLibrary.Get(rust));
+        content.EditedMaterial->second.Metallic = 0.75f;
+        test.Expect(WriteAndWait(store, content).Error.empty(), "the copy was not written");
+        test.Expect(store.Find(test.Project).Copies.empty(), "a running Editor's copy was offered");
+        test.Expect(test.Files().size() == 1, "not exactly one copy");
+
+        EndAbruptly(test.Files().front());
+        FindResult found = store.Find(test.Project);
+        test.Expect(found.Copies.size() == 1 && found.Notes.empty(), "the ended Editor's copy was not found");
+        if (found.Copies.size() == 1)
+        {
+            const Copy& copy = found.Copies.front();
+            const std::vector<Engine::SceneEntity>& entities = copy.Scene.GetEntities();
+            test.Expect(copy.UnixSeconds == 1766600000 && copy.EditCount == 9 && copy.EntityCount == 4
+                    && copy.Edits == std::vector<std::string> { "Move \"Rock\"", "Create Rock" },
+                "the description differs: time " + std::to_string(copy.UnixSeconds) + " edits " + std::to_string(copy.EditCount)
+                    + " entities " + std::to_string(copy.EntityCount) + " names " + std::to_string(copy.Edits.size()));
+            test.Expect(copy.Manifest.FramePacingPolicy.SmoothTargetFramesPerSecond == 93.0, "a project setting differs");
+            test.Expect(copy.Scene.GetName() == "Level \"One\"" && entities.size() == 4 && entities[1].Name == "Rock 0"
+                    && entities[2].Name == "Half typed" && entities[3].Name == "Rock 2", "the scene differs: " + copy.Scene.GetName() + ", "
+                    + std::to_string(entities.size()) + " entities, second " + (entities.size() > 1 ? entities[1].Name : ""));
+            test.Expect(copy.Materials.size() == 1 && copy.Materials[0].first == rust
+                    && copy.Materials[0].second.Roughness == 0.123456789f && copy.Materials[0].second.Metallic == 0.75f,
+                "the material differs");
+            EditorHistoryState expected = *written;
+            expected.Scene.TryGetEntity(content.EditedEntity->EntityHandle)->Name = "Half typed";
+            expected.MaterialLibrary.Set(rust, content.EditedMaterial->second);
+            EditorHistoryState restored = expected;
+            restored.Scene = copy.Scene;
+            restored.AssetRegistry = copy.Registry;
+            restored.AssetRegistry.SetCookedArtifactBasePath(expected.AssetRegistry.GetCookedArtifactBasePath());
+            expected.AssetRegistry.SetCookedArtifactBasePath(restored.AssetRegistry.GetCookedArtifactBasePath());
+            restored.MaterialLibrary.Set(rust, copy.Materials[0].second);
+            test.Expect(EditorHistoryStatesEqual(restored, expected), "the restored state is not equal as a whole");
+            for (size_t index = 0; index < entities.size(); ++index)
+                test.Expect(entities[index].Transform.GetPosition().Local.X
+                        == expected.Scene.GetEntities()[index].Transform.GetPosition().Local.X
+                        && entities[index].Transform.GetPosition().Sector == expected.Scene.GetEntities()[index].Transform.GetPosition().Sector,
+                    "a position is not exact");
+        }
+        // Only project settings changed: the copy says so and holds no scene.
+        content = MakeContent(test.Project);
+        content.State.reset();
+        test.Expect(WriteAndWait(store, content).Error.empty(), "a settings-only copy was not written");
+        test.Expect(WriteAndWait(store, content).Unchanged, "the same content was written twice");
+        store.Remove();
+        store.Finish();
+        test.Expect(test.Files().size() == 1, "Remove did not remove exactly this Editor's copy");
+        return test.Ok;
+    }
+
+    bool TestRecoveryCopyRejectsDamageAndForeignCopies()
+    {
+        Fixture test { "damage" };
+        std::string bytes;
+        test.Expect(Serialize(MakeContent(test.Project), bytes), "could not serialize");
+        Copy copy;
+        test.Expect(Deserialize(bytes, copy) == ReadStatus::Ok, "the good copy was rejected");
+        size_t accepted = 0;
+        for (size_t length = 0; length < bytes.size(); ++length)
+            accepted += Deserialize(std::string_view(bytes).substr(0, length), copy) == ReadStatus::Ok ? 1 : 0;
+        test.Expect(accepted == 0, std::to_string(accepted) + " shortened copies were accepted");
+        for (size_t index = 0; index < bytes.size(); ++index)
+        {
+            std::string flipped = bytes;
+            flipped[index] = static_cast<char>(flipped[index] ^ 0x10);
+            accepted += Deserialize(flipped, copy) == ReadStatus::Ok ? 1 : 0;
+        }
+        test.Expect(accepted == 0, std::to_string(accepted) + " copies with one changed byte were accepted");
+        test.Expect(Deserialize("SpiralRecovery 2\nwhatever comes next", copy) == ReadStatus::Newer, "a newer format was not recognized");
+
+        // On disk, next to each other: only the good one is offered, the rest stay and are named.
+        Store store;
+        store.SetRoot(test.Root / "Copies");
+        test.Expect(WriteAndWait(store, MakeContent(test.Project)).Error.empty(), "the copy was not written");
+        const fs::path folder = test.Files().front().parent_path();
+        EndAbruptly(test.Files().front());
+        WriteAll(folder / "cut.spiralrecovery", std::string_view(bytes).substr(0, bytes.size() / 2));
+        WriteAll(folder / "newer.spiralrecovery", "SpiralRecovery 2\n");
+        std::string foreign;
+        Serialize(MakeContent(test.Root / "Other" / "Game.spiralproject"), foreign);
+        WriteAll(folder / "foreign.spiralrecovery", foreign);
+        WriteAll(folder / ".ended.spiralrecovery.tmp.12.0", "half");
+        const FindResult found = store.Find(test.Project);
+        test.Expect(found.Copies.size() == 1 && found.Notes.size() == 3, "found " + std::to_string(found.Copies.size())
+            + " copies and " + std::to_string(found.Notes.size()) + " notes");
+        test.Expect(fs::exists(folder / "cut.spiralrecovery") && fs::exists(folder / "newer.spiralrecovery")
+                && fs::exists(folder / "foreign.spiralrecovery"), "a copy that is not ours was removed");
+        test.Expect(!fs::exists(folder / ".ended.spiralrecovery.tmp.12.0"), "a cut-short write was left behind");
+        test.Expect(store.Find(test.Root / "Other" / "Game.spiralproject").Copies.empty(), "another project got the copy");
+        return test.Ok;
+    }
+
+    bool TestRecoveryCopyFailuresKeepTheGoodCopy()
+    {
+        Fixture test { "failure" };
+        // Two Editors with the same project: two copies, neither offers or removes the other's.
+        Store second;
+        second.SetRoot(test.Root / "Copies");
+        {
+            Store first;
+            first.SetRoot(test.Root / "Copies");
+            test.Expect(WriteAndWait(first, MakeContent(test.Project, 1)).Error.empty()
+                    && WriteAndWait(second, MakeContent(test.Project, 2)).Error.empty(), "two Editors could not write");
+            test.Expect(test.Files().size() == 2 && first.Find(test.Project).Copies.empty()
+                    && second.Find(test.Project).Copies.empty(), "a running Editor's copy was offered");
+            second.Remove();
+            second.Finish();
+            test.Expect(test.Files().size() == 1, "one Editor removed the other's copy");
+        }
+        // The first ended without removing its copy.
+        const FindResult found = second.Find(test.Project);
+        test.Expect(found.Copies.size() == 1 && found.Copies[0].EntityCount == 2, "the ended Editor's copy was not offered");
+
+        const fs::path good = test.Files().front();
+        const std::string goodBytes = ReadAll(good);
+        // A folder that cannot exist, as on a read-only disk.
+        WriteAll(test.Root / "file", "not a folder");
+        Store blocked;
+        blocked.SetRoot(test.Root / "file");
+        test.Expect(!WriteAndWait(blocked, MakeContent(test.Project)).Error.empty() && blocked.Find(test.Project).Copies.empty(),
+            "a folder that cannot be written gave no error");
+#if defined(_WIN32)
+        // The copy itself cannot be replaced: the old bytes stay and nothing else is left.
+        test.Expect(WriteAndWait(second, MakeContent(test.Project, 2)).Error.empty(), "the copy was not written");
+        fs::path own;
+        for (const fs::path& file : test.Files())
+            if (file != good)
+                own = file;
+        const std::string before = ReadAll(own);
+        const HANDLE held = ::CreateFileW(own.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, 0, nullptr);
+        const WriteResult refused = WriteAndWait(second, MakeContent(test.Project, 5));
+        ::CloseHandle(held);
+        test.Expect(!refused.Error.empty() && ReadAll(own) == before && test.Files().size() == 2,
+            "a refused write damaged the copy or left a temporary file");
+        test.Expect(WriteAndWait(second, MakeContent(test.Project, 5)).Error.empty() && ReadAll(own) != before,
+            "the next write did not succeed");
+#endif
+        test.Expect(ReadAll(good) == goodBytes, "another Editor's copy changed");
+        return test.Ok;
+    }
+
+    bool TestAtomicFileKeepsOldBytesUntilReplaced()
+    {
+        Fixture test { "atomic" };
+        const fs::path file = test.Root / "saved.txt";
+        std::string error;
+        bool durable = false;
+        test.Expect(Engine::WriteFileAtomically(file, "first", error, &durable) && durable, "the first write is not durable: " + error);
+        test.Expect(Engine::WriteFileAtomically(file, "second", error, &durable) && durable && ReadAll(file) == "second",
+            "the replacement is not durable: " + error);
+        size_t files = 0;
+        for ([[maybe_unused]] const fs::directory_entry& entry : fs::directory_iterator(test.Root))
+            ++files;
+        test.Expect(files == 1, "a temporary file was left behind");
+        return test.Ok;
+    }
+}

@@ -111,6 +111,7 @@ std::shared_ptr<EditorLayer::HistoryState> EditorLayer::CaptureHistorySnapshot()
     state->DirectionalLightEntity = m_DirectionalLightEntity;
     state->PlayerStartEntity = m_PlayerStartEntity;
     state->CameraEpoch = m_CameraEpoch;
+    state->ProjectMoves = m_ProjectMoves.size();
     return state;
 }
 
@@ -131,7 +132,9 @@ bool EditorLayer::RestoreHistoryState(const HistoryState& state, bool preserveVi
         && state.Scene.GetMainCameraEntity().IsValid();
 
     m_ActiveScene = state.Scene;
-    m_AssetRegistry = state.AssetRegistry;
+    Engine::AssetRegistry registry = state.AssetRegistry;
+    ApplyProjectMoves(registry, state.ProjectMoves);
+    m_AssetRegistry = std::move(registry);
     m_MaterialLibrary = state.MaterialLibrary;
     Engine::Renderer::PublishArtifactResolvers(m_AssetRegistry, m_MaterialLibrary);
     m_SelectedEntity = state.SelectedEntity;

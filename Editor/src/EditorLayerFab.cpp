@@ -108,6 +108,12 @@ namespace
     }
 }
 
+std::filesystem::path EditorLayer::UserDataFolder()
+{
+    const fs::path base = XdgBase("XDG_DATA_HOME", ".local/share");
+    return base.empty() ? base : base / "Spiral";
+}
+
 // ---------------------------------------------------------------- project location
 
 void EditorLayer::RefreshProjectLocation()
@@ -190,8 +196,15 @@ bool EditorLayer::OpenCommandLineProject(const Engine::ApplicationCommandLineArg
     RefreshProjectLocation();
     if (fs::exists(manifest, error))
     {
-        if (!LoadProject())
+        if (LoadProject())
+            return true;
+        // A script needs the failure; a person can go on under a new name.
+        if (!m_AttendedRun)
             throw std::runtime_error("could not open the --project manifest " + m_ProjectPath);
+        m_ScenePath = "Scenes/Main.spiral";
+        m_AssetRegistryPath = "Assets/assets.spiralassets";
+        MarkProjectUnreadable();
+        EnsureDefaultSceneEntities();
         return true;
     }
 

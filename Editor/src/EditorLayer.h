@@ -9,6 +9,7 @@
 #include "History/EditGesture.h"
 #include "History/HistoryNaming.h"
 #include "History/HistoryStore.h"
+#include "RecoveryCopy.h"
 #include "UnsavedChanges.h"
 
 #include <Engine.h>
@@ -16,6 +17,7 @@
 #include <algorithm>
 #include <array>
 #include <chrono>
+#include <ctime>
 #include <filesystem>
 #include <functional>
 #include <memory>
@@ -233,6 +235,80 @@ private:
     std::string m_UnsavedPromptError;
     bool m_UnsavedPromptPreview = false;
     std::string m_UnreadableProjectPath;
+    std::string m_UnreadableReason;
+    bool m_OpenUnreadablePrompt = false;
+    void MarkProjectUnreadable();
+    void DrawUnreadableProjectDialog();
+
+    // ---- Save Project As (EditorLayerSaveAs.cpp) ----
+    // One change of the project's name and place, and where it puts asset files.
+    struct ProjectMove
+    {
+        std::filesystem::path Root;
+        std::filesystem::path AssetsRoot;
+        std::filesystem::path NewAssets;
+        bool RelativeToManifest = false;
+    };
+    static std::string SanitizeProjectFileStem(std::string_view name);
+    static std::string MovedAssetPath(const ProjectMove& move, const Engine::AssetMetadata& asset);
+    void ApplyProjectMoves(Engine::AssetRegistry& registry, size_t firstMove) const;
+    bool SaveProjectAs(const std::string& name, const std::filesystem::path& location, std::string& error);
+    void OpenSaveAsDialog(ProjectAction after);
+    void DrawSaveAsDialog();
+    // Save, or Save As when the project's own file cannot be read.
+    void SaveProjectFromMenu();
+    std::vector<ProjectMove> m_ProjectMoves;
+    ProjectAction m_AfterSaveAs = ProjectAction::None;
+    bool m_ShowSaveAsDialog = false;
+    std::string m_SaveAsError;
+    std::array<char, 128> m_SaveAsName {};
+    std::array<char, 512> m_SaveAsLocation {};
+
+    // ---- Recovery copy (EditorLayerRecovery.cpp) ----
+    static std::filesystem::path UserDataFolder();
+    std::filesystem::path RecoveryProjectPath() const;
+    void InitializeRecovery(const Engine::ApplicationCommandLineArgs& args);
+    // Looks for copies an ended Editor left for the open project, and asks.
+    void OfferRecovery();
+    bool IsEditInProgress() const;
+    EditorRecovery::Content MakeRecoveryContent();
+    void UpdateRecovery();
+    void ShutdownRecovery();
+    void RemoveRecoveredCopies();
+    bool RestoreRecoveryCopy(const EditorRecovery::Copy& copy, std::string& error);
+    void DrawRecoveryDialog();
+    void DrawEditorPreferences();
+    void RunRecoverySmoke();
+    void RunRecoveryTestFrame();
+    // False in a run nobody watches: no question, no recovery copy.
+    bool m_AttendedRun = false;
+    Engine::u32 m_RecoveryIntervalSeconds = 5;
+    std::vector<EditorRecovery::Copy> m_RecoveryCopies;
+    size_t m_RecoveryChoice = 0;
+    bool m_OpenRecoveryPrompt = false;
+    std::string m_RecoveryQuestionError;
+    // Copies that were recovered: they go once a newer copy or a save holds the work.
+    std::vector<std::filesystem::path> m_RecoveredFiles;
+    EditorUnsaved::ProjectMark m_RecoveryMark;
+    size_t m_RecoveryGestureUpdates = 0;
+    std::chrono::steady_clock::time_point m_RecoveryStarted {};
+    bool m_RecoveryPending = false;
+    bool m_RecoveryNow = false;
+    bool m_RecoveryWritten = false;
+    bool m_DiscardOnExit = false;
+    std::string m_RecoveryError;
+    EditorRecovery::WriteResult m_RecoveryLast;
+    std::time_t m_RecoveryLastTime = 0;
+    double m_RecoveryMainThreadMilliseconds = 0.0;
+    std::shared_ptr<const EditorHistoryState> m_RecoveryBase;
+    Engine::u64 m_RecoveryBaseRevision = 0;
+    std::string m_RecoveryTest;
+    Engine::u64 m_RecoveryTestEdits = 0;
+    int m_RecoveryTestStep = 0;
+    double m_RecoveryTestBusyFrame = 0.0;
+    double m_RecoveryTestIdleFrame = 0.0;
+    std::chrono::steady_clock::time_point m_RecoveryTestFrame {};
+    EditorRecovery::Store m_Recovery;
     bool m_CloseSmokeRequested = false;
     int m_CloseSmokeFrame = 0;
     Engine::u64 m_CloseSmokeRevision = 0;

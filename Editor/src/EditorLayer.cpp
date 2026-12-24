@@ -9,6 +9,7 @@
 #include "Engine/Assets/FabProjectState.h"
 #include "Engine/Assets/ProjectManifest.h"
 #include "Engine/Assets/TextureArtifact.h"
+#include "Engine/Core/AtomicFile.h"
 #include "Engine/Core/PathText.h"
 #include "Engine/Core/Sha256.h"
 
@@ -24,6 +25,7 @@
 #include <iomanip>
 #include <limits>
 #include <span>
+#include <locale>
 #include <sstream>
 #include <stdexcept>
 #include <system_error>
@@ -35,7 +37,7 @@ namespace
     constexpr int kKeyHome = 268;
     // Format 2 adds the FabBrowser line (the persisted half of the Fab browser kill switch).
     // Format 1 files (the preset line only) still load, with the Fab browser enabled.
-    constexpr int EditorSettingsFormatVersion = 2;
+    constexpr int EditorSettingsFormatVersion = 3;
 
     bool HasCommandLineOption(const Engine::ApplicationCommandLineArgs& args,
         std::string_view option)
@@ -55,6 +57,8 @@ namespace
         ViewportNavigationPreset ViewportNavigation = ViewportNavigationPreset::Fusion;
         // False hides and disables the embedded Fab browser panel (see FabDisclosure.h).
         bool FabBrowserEnabled = true;
+        // Time between recovery copies of unsaved work; 0 is off.
+        Engine::u32 RecoveryCopySeconds = 5;
     };
 
     struct AssetDragPayload
@@ -261,65 +265,14 @@ namespace
 
     bool WriteEditorSettings(const std::filesystem::path& path, const EditorSettings& settings)
     {
-        std::error_code error;
-        const std::filesystem::path parent = path.parent_path();
-        if (!parent.empty())
-            std::filesystem::create_directories(parent, error);
-        if (error)
-            return false;
-
-        const std::filesystem::path temporaryPath = path.string() + ".tmp";
-        const std::filesystem::path backupPath = path.string() + ".bak";
-        std::filesystem::remove(temporaryPath, error);
-        error.clear();
-        std::filesystem::remove(backupPath, error);
-        error.clear();
-
-        {
-            std::ofstream output(temporaryPath, std::ios::out | std::ios::trunc);
-            if (!output)
-                return false;
-            output << "SpiralEditorSettings " << EditorSettingsFormatVersion << '\n';
-            output << "ViewportNavigationPreset " << ToEditorSettingsNavigationPreset(settings.ViewportNavigation) << '\n';
-            output << "FabBrowser " << (settings.FabBrowserEnabled ? "Enabled" : "Disabled") << '\n';
-            output.flush();
-            if (!output)
-            {
-                output.close();
-                std::filesystem::remove(temporaryPath, error);
-                return false;
-            }
-        }
-
-        const bool hadExistingSettings = std::filesystem::exists(path, error);
-        if (error)
-        {
-            std::filesystem::remove(temporaryPath, error);
-            return false;
-        }
-        if (hadExistingSettings)
-        {
-            std::filesystem::rename(path, backupPath, error);
-            if (error)
-            {
-                std::filesystem::remove(temporaryPath, error);
-                return false;
-            }
-        }
-
-        std::filesystem::rename(temporaryPath, path, error);
-        if (!error)
-        {
-            if (hadExistingSettings)
-                std::filesystem::remove(backupPath, error);
-            return true;
-        }
-
-        std::error_code ignored;
-        std::filesystem::remove(temporaryPath, ignored);
-        if (hadExistingSettings)
-            std::filesystem::rename(backupPath, path, ignored);
-        return false;
+        std::ostringstream output;
+        output.imbue(std::locale::classic());
+        output << "SpiralEditorSettings " << EditorSettingsFormatVersion << '\n'
+            << "ViewportNavigationPreset " << ToEditorSettingsNavigationPreset(settings.ViewportNavigation) << '\n'
+            << "FabBrowser " << (settings.FabBrowserEnabled ? "Enabled" : "Disabled") << '\n'
+            << "RecoveryCopySeconds " << settings.RecoveryCopySeconds << '\n';
+        std::string error;
+        return Engine::WriteFileAtomically(path, output.str(), error);
     }
 
     bool ReadEditorSettings(const std::filesystem::path& path, EditorSettings& outSettings)
@@ -333,7 +286,7 @@ namespace
         std::string key;
         std::string preset;
         if (!(input >> magic >> version >> key >> preset)
-            || magic != "SpiralEditorSettings" || (version != 1 && version != EditorSettingsFormatVersion)
+            || magic != "SpiralEditorSettings" || version < 1 || version > EditorSettingsFormatVersion
             || key != "ViewportNavigationPreset" || !input)
         {
             return false;
@@ -352,6 +305,15 @@ namespace
                 settings.FabBrowserEnabled = false;
             else
                 return false;
+        }
+
+        if (version >= 3)
+        {
+            std::string recoveryKey;
+            int seconds = -1;
+            if (!(input >> recoveryKey >> seconds) || recoveryKey != "RecoveryCopySeconds" || seconds < 0 || seconds > 3600)
+                return false;
+            settings.RecoveryCopySeconds = static_cast<Engine::u32>(seconds);
         }
 
         std::string unexpected;
@@ -463,9 +425,12 @@ void EditorLayer::OnAttach()
         throw std::runtime_error("Renderer capability diagnostics smoke requires a native renderer device");
     }
     RefreshProjectLocation();
+    InitializeRecovery(args);
     if (!OpenCommandLineProject(args))
         OpenStartupProject();
     MarkProjectSaved();
+    OfferRecovery();
+    m_RecoveryTest = std::string(args.GetOptionValue("--editor-recovery-test"));
     // Capture aid: one unsaved change, so that closing this window shows the question.
     m_UnsavedPromptPreview = args.HasFlag("--editor-unsaved-preview");
     InitializeFabIntegration();
@@ -595,6 +560,7 @@ void EditorLayer::OnAttach()
 
 void EditorLayer::OnDetach()
 {
+    ShutdownRecovery();
     // The browser must close before ImGui and the renderer tear down.
     ShutdownFabIntegration();
     m_EditorMaterialControl.Close();
@@ -3059,6 +3025,8 @@ void EditorLayer::PumpBackgroundServices()
 {
     m_FabBrowser.Pump();
     PollFabDownloads();
+    // Here so that a minimized Editor keeps its copy current as well.
+    UpdateRecovery();
 }
 
 void EditorLayer::OnBackgroundUpdate()
@@ -3102,11 +3070,15 @@ void EditorLayer::OnUiRender()
     DrawUnsavedChangesDialog();
     UpdateWindowTitle();
     DrawNewProjectDialog();
+    DrawRecoveryDialog();
+    DrawUnreadableProjectDialog();
+    DrawSaveAsDialog();
     DrawClearHistoryPopup();
     DrawFabIntegration();
     CommitAbandonedEnvironmentEdit();
     EndOfFrameEditGestureFlush();
     RunCloseSmokeFrame();
+    RunRecoveryTestFrame();
     PersistPanelVisibilityIfChanged();
 
     if (m_CaptureViewportRequested && !m_CaptureViewportComplete && m_FrameCounter >= m_CaptureViewportFrame)
@@ -3152,6 +3124,8 @@ void EditorLayer::OnEvent(Engine::Event& event)
             || event.GetEventType() == Engine::EventType::SessionEndQuery) && ImGui::GetCurrentContext())
     {
         CommitPendingEdits();
+        // The system may end the session whatever the answer is: copy at the next frame.
+        m_RecoveryNow = event.GetEventType() == Engine::EventType::SessionEndQuery;
         if (HasUnsavedChanges())
         {
             RequestProjectAction(ProjectAction::Exit);
@@ -3455,7 +3429,9 @@ void EditorLayer::DrawMainMenuBar()
         if (ImGui::MenuItem("Open Project"))
             RequestProjectAction(ProjectAction::OpenProject);
         if (ImGui::MenuItem("Save Project"))
-            SaveProject();
+            SaveProjectFromMenu();
+        if (ImGui::MenuItem("Save Project As..."))
+            OpenSaveAsDialog(ProjectAction::None);
         if (ImGui::MenuItem("Save Scene"))
             SaveActiveScene();
         if (ImGui::MenuItem("Save Asset Registry"))
@@ -3555,7 +3531,9 @@ void EditorLayer::DrawMainMenuBar()
     // Lets an automated capture show the panel without synthetic input.
     static const bool showProjectSettings = Engine::Application::Get().GetSpecification()
         .CommandLineArgs.HasFlag("--show-project-settings");
-    if (showProjectSettings && !ImGui::IsPopupOpen("Settings"))
+    static const bool showEditorPreferences = Engine::Application::Get().GetSpecification()
+        .CommandLineArgs.HasFlag("--show-editor-preferences");
+    if ((showProjectSettings || showEditorPreferences) && !ImGui::IsPopupOpen("Settings"))
         ImGui::OpenPopup("Settings");
     if (ImGui::BeginMenu("Settings"))
     {
@@ -3725,10 +3703,7 @@ void EditorLayer::DrawMainMenuBar()
                     Engine::kMinimumPostToneMapContrast, Engine::kMaximumPostToneMapContrast);
 
             if (ImGui::Button("Save Project Settings"))
-            {
-                if (SaveProject())
-                    m_ConsoleLines.emplace_back("Project settings saved");
-            }
+                SaveProjectFromMenu();
             PublishFramePacingPolicy();
             PublishPresentationPolicy();
             ImGui::EndMenu();
@@ -3774,6 +3749,14 @@ void EditorLayer::DrawMainMenuBar()
             ImGui::Separator();
             ImGui::TextUnformatted("Fab Browser");
             DrawFabBrowserSetting();
+            ImGui::EndMenu();
+        }
+
+        if (showEditorPreferences && !ImGui::IsPopupOpen("Editor Preferences"))
+            ImGui::OpenPopup("Editor Preferences");
+        if (ImGui::BeginMenu("Editor Preferences"))
+        {
+            DrawEditorPreferences();
             ImGui::EndMenu();
         }
 
@@ -4773,6 +4756,7 @@ bool EditorLayer::SaveEditorSettings()
     EditorSettings settings;
     settings.ViewportNavigation = m_ViewportNavigationPreset;
     settings.FabBrowserEnabled = m_FabBrowserEnabledSetting;
+    settings.RecoveryCopySeconds = m_RecoveryIntervalSeconds;
     if (WriteEditorSettings(m_EditorSettingsPath, settings))
         return true;
 
@@ -4806,6 +4790,7 @@ void EditorLayer::LoadEditorSettings()
 
     m_ViewportNavigationPreset = settings.ViewportNavigation;
     m_FabBrowserEnabledSetting = settings.FabBrowserEnabled;
+    m_RecoveryIntervalSeconds = settings.RecoveryCopySeconds;
     Engine::Log::Info("Editor settings loaded: viewportNavigation=", ToEditorSettingsNavigationPreset(m_ViewportNavigationPreset),
         " fabBrowser=", m_FabBrowserEnabledSetting ? "Enabled" : "Disabled");
 }
@@ -6814,11 +6799,12 @@ void EditorLayer::RunEditorSettingsSmoke()
     EditorSettings unrealSettings;
     unrealSettings.ViewportNavigation = ViewportNavigationPreset::Unreal;
     unrealSettings.FabBrowserEnabled = false;
+    unrealSettings.RecoveryCopySeconds = 0;
     EditorSettings persistedSettings;
     const bool persisted = WriteEditorSettings(persistedPath, unrealSettings)
         && ReadEditorSettings(persistedPath, persistedSettings)
         && persistedSettings.ViewportNavigation == ViewportNavigationPreset::Unreal
-        && !persistedSettings.FabBrowserEnabled;
+        && !persistedSettings.FabBrowserEnabled && persistedSettings.RecoveryCopySeconds == 0;
 
     // The Fab browser line: the format 1 file (preset only) still loads with the panel
     // enabled; format 2 round-trips both values; every malformed variant is rejected whole
@@ -6828,7 +6814,10 @@ void EditorLayer::RunEditorSettingsSmoke()
     legacySettings.FabBrowserEnabled = false;
     const bool legacyLoads = WriteTextFile(legacyPath, "SpiralEditorSettings 1\nViewportNavigationPreset Unreal\n")
         && ReadEditorSettings(legacyPath, legacySettings)
-        && legacySettings.ViewportNavigation == ViewportNavigationPreset::Unreal && legacySettings.FabBrowserEnabled;
+        && legacySettings.ViewportNavigation == ViewportNavigationPreset::Unreal && legacySettings.FabBrowserEnabled
+        && WriteTextFile(legacyPath, "SpiralEditorSettings 2\nViewportNavigationPreset Fusion\nFabBrowser Disabled\n")
+        && ReadEditorSettings(legacyPath, legacySettings) && !legacySettings.FabBrowserEnabled
+        && legacySettings.RecoveryCopySeconds == 5;
     EditorSettings enabledSettings;
     enabledSettings.FabBrowserEnabled = true;
     const std::filesystem::path enabledPath = smokeRoot / "fab-enabled.spiralsettings";
@@ -6845,6 +6834,9 @@ void EditorLayer::RunEditorSettingsSmoke()
         "SpiralEditorSettings 2\nViewportNavigationPreset Fusion\nFabBrowser Enabled\nExtra 1\n",
         "SpiralEditorSettings 2\nFabBrowser Disabled\nViewportNavigationPreset Fusion\n",
         "SpiralEditorSettings 3\nViewportNavigationPreset Fusion\nFabBrowser Disabled\n",
+        "SpiralEditorSettings 3\nViewportNavigationPreset Fusion\nFabBrowser Disabled\nRecoveryCopySeconds -1\n",
+        "SpiralEditorSettings 3\nViewportNavigationPreset Fusion\nFabBrowser Disabled\nRecoveryCopySeconds 5\nExtra 1\n",
+        "SpiralEditorSettings 4\nViewportNavigationPreset Fusion\nFabBrowser Disabled\nRecoveryCopySeconds 5\n",
         "SpiralEditorSettings 1\nViewportNavigationPreset Fusion\nFabBrowser Disabled\n",
     };
     for (size_t index = 0; index < malformedFab.size(); ++index)
@@ -7623,10 +7615,31 @@ void EditorLayer::OpenStartupProject()
     const bool exists = std::filesystem::exists(m_ProjectPath);
     if (exists && LoadProject())
         return;
-    EnsureDefaultSceneEntities();
     // The default scene stands in; saving it over the project would destroy it.
     if (exists)
-        m_UnreadableProjectPath = m_ProjectPath;
+        MarkProjectUnreadable();
+    EnsureDefaultSceneEntities();
+}
+
+void EditorLayer::MarkProjectUnreadable()
+{
+    m_UnreadableProjectPath = m_ProjectPath;
+    m_UnreadableReason = !m_ConsoleLines.empty() && m_ConsoleLines.back().starts_with("Project load failed: ")
+        ? m_ConsoleLines.back() : std::string();
+    m_OpenUnreadablePrompt = true;
+}
+
+void EditorLayer::SaveProjectFromMenu()
+{
+    if (m_UnreadableProjectPath == m_ProjectPath)
+        OpenSaveAsDialog(ProjectAction::None);
+    else
+        SaveProject();
+}
+
+std::string EditorLayer::SanitizeProjectFileStem(std::string_view name)
+{
+    return SanitizeFileStem(name);
 }
 
 bool EditorLayer::RefuseSaveOverUnreadableProject()
@@ -7776,7 +7789,8 @@ void EditorLayer::EnsureDefaultSceneEntities()
         if (m_MaterialLibrary.Get(asset) || m_MaterialLibrary.Load(asset, ResolveProjectPath(path.string(), true)))
             return;
         m_MaterialLibrary.Set(asset, initial);
-        if (!SaveMaterialAsset(asset))
+        // The folder of a project that could not be opened is left exactly as it is.
+        if (m_UnreadableProjectPath != m_ProjectPath && !SaveMaterialAsset(asset))
             throw std::runtime_error("could not save the default scene material " + initial.Name);
     };
     ensureMaterial(prototypeMaterialAsset, prototypeMaterialPath, DefaultScene::CubeMaterial(surfaceTextureAsset));

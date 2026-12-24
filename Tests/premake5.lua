@@ -31,6 +31,7 @@ project "EngineTests"
         "../Editor/src/History/HistoryNaming.cpp",
         -- Project-state snapshot for undo: equality, estimate, camera-edit test (Engine types only).
         "../Editor/src/EditorHistoryState.cpp",
+        "../Editor/src/RecoveryCopy.cpp",
         "../Editor/src/FabEditorAdoption.cpp",
         -- Content of a new scene (Engine types only).
         "../Editor/src/DefaultScene.cpp",

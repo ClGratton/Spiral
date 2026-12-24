@@ -38,6 +38,9 @@ struct EditorHistoryState
     // restore keeps the live navigation pose unless the target snapshot has a
     // different epoch, i.e. unless an entry between here and there edited it.
     Engine::u64 CameraEpoch = 0;
+    // How many times the project had moved to a new name (Save As) at capture: a restore
+    // applies the later moves to the asset paths.
+    size_t ProjectMoves = 0;
 };
 
 // Heap bytes the snapshot keeps alive, estimated from entity, asset and

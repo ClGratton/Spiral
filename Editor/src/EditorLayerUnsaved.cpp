@@ -75,7 +75,15 @@ void EditorLayer::PerformProjectAction(ProjectAction action)
         break;
     case ProjectAction::OpenProject:
         m_FabImport.AbandonForProjectChange();
-        LoadProject();
+        if (!LoadProject())
+        {
+            if (!std::filesystem::exists(m_ProjectPath))
+                break;
+            // What is open now is the only readable version: it counts as unsaved.
+            MarkProjectUnreadable();
+            m_SavedMark.HistoryRevision = 0;
+        }
+        OfferRecovery();
         break;
     case ProjectAction::Exit:
         Engine::Application::Get().Close();
@@ -107,7 +115,8 @@ void EditorLayer::DrawUnsavedChangesDialog()
         ImGui::TextWrapped("%s", m_UnsavedPromptError.c_str());
 
     std::optional<EditorUnsaved::Answer> answer;
-    if (ImGui::Button("Save"))
+    const bool needsNewName = m_UnreadableProjectPath == m_ProjectPath;
+    if (ImGui::Button(needsNewName ? "Save As..." : "Save"))
         answer = EditorUnsaved::Answer::Save;
     if (ImGui::IsWindowAppearing())
     {
@@ -123,13 +132,20 @@ void EditorLayer::DrawUnsavedChangesDialog()
         answer = EditorUnsaved::Answer::Cancel;
 
     ProjectAction proceed = ProjectAction::None;
-    if (answer)
+    if (answer == EditorUnsaved::Answer::Save && needsNewName)
+    {
+        // Goes on with the pending action once the project has its new name.
+        OpenSaveAsDialog(std::exchange(m_PendingAction, ProjectAction::None));
+        ImGui::CloseCurrentPopup();
+    }
+    else if (answer)
     {
         if (EditorUnsaved::MayProceed(*answer, [this] { return SaveProject(); }))
             proceed = m_PendingAction;
         if (proceed != ProjectAction::None || *answer == EditorUnsaved::Answer::Cancel)
         {
             m_PendingAction = ProjectAction::None;
+            m_DiscardOnExit = proceed == ProjectAction::Exit && *answer == EditorUnsaved::Answer::DontSave;
             ImGui::CloseCurrentPopup();
         }
         else
