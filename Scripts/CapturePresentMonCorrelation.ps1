@@ -145,8 +145,9 @@ function Write-Atomically([string]$Path, [string]$Text) {
     }
 }
 
-function Get-ProcessTreeIds([int]$RootProcessId) {
-    $processes = @(Get-CimInstance Win32_Process -ErrorAction SilentlyContinue)
+function Get-ProcessTreeIds([int]$RootProcessId, [datetime]$Since) {
+    # A process older than the root is not its child: its parent died and the root got that number.
+    $processes = @(Get-CimInstance Win32_Process -ErrorAction SilentlyContinue | Where-Object CreationDate -ge $Since)
     $children = @{}
     foreach ($candidate in $processes) {
         $parent = [int]$candidate.ParentProcessId
@@ -168,7 +169,7 @@ function Get-ProcessTreeIds([int]$RootProcessId) {
 
 function Capture-ProcessTree($State) {
     if ($null -eq $State) { return }
-    foreach ($processId in @(Get-ProcessTreeIds $State.Process.Id)) { [void]$State.OwnedProcessIds.Add([int]$processId) }
+    foreach ($processId in @(Get-ProcessTreeIds $State.Process.Id $State.Process.StartTime)) { [void]$State.OwnedProcessIds.Add([int]$processId) }
 }
 
 function Start-LoggedProcess([string]$FilePath, [string[]]$Arguments, [string]$Label, [string]$StdoutPath, [string]$StderrPath) {

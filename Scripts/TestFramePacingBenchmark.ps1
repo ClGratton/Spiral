@@ -18,8 +18,9 @@ function Write-AttachmentRelease([string]$Path, [string]$RunId, [int]$ProcessId)
     [System.IO.File]::WriteAllText($Path, "schema=1`nrunId=$RunId`npid=$ProcessId`n", [System.Text.UTF8Encoding]::new($false))
 }
 
-function Get-ProcessTreeIds([int]$RootProcessId) {
-    $Processes = @(Get-CimInstance Win32_Process -ErrorAction SilentlyContinue)
+function Get-ProcessTreeIds([int]$RootProcessId, [datetime]$Since) {
+    # A process older than the root is not its child: its parent died and the root got that number.
+    $Processes = @(Get-CimInstance Win32_Process -ErrorAction SilentlyContinue | Where-Object CreationDate -ge $Since)
     $ChildrenByParent = @{}
     foreach ($Candidate in $Processes) {
         $Parent = [int]$Candidate.ParentProcessId
@@ -40,7 +41,7 @@ function Get-ProcessTreeIds([int]$RootProcessId) {
 }
 
 function Capture-OwnedProcessTree([Diagnostics.Process]$Process, [System.Collections.Generic.HashSet[int]]$OwnedProcessIds) {
-    foreach ($ProcessId in @(Get-ProcessTreeIds $Process.Id)) { [void]$OwnedProcessIds.Add([int]$ProcessId) }
+    foreach ($ProcessId in @(Get-ProcessTreeIds $Process.Id $Process.StartTime)) { [void]$OwnedProcessIds.Add([int]$ProcessId) }
 }
 
 function Stop-OwnedProcessTree([System.Collections.Generic.HashSet[int]]$OwnedProcessIds, [string]$Label) {

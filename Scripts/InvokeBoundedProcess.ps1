@@ -21,7 +21,8 @@ function Invoke-BoundedProcess {
     )
 
     function Get-ProcessTreeIds([int]$RootProcessId) {
-        $Processes = @(Get-CimInstance Win32_Process -ErrorAction SilentlyContinue)
+        # A process older than the root is not its child: its parent died and the root got that number.
+        $Processes = @(Get-CimInstance Win32_Process -ErrorAction SilentlyContinue | Where-Object CreationDate -ge $Process.StartTime)
         $Pending = [System.Collections.Generic.Queue[int]]::new()
         $Seen = [System.Collections.Generic.HashSet[int]]::new()
         $Pending.Enqueue($RootProcessId)
