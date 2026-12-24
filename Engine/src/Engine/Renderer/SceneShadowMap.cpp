@@ -266,7 +266,11 @@ namespace Engine
             centerY - halfExtent, centerY + halfExtent, nearPlane, farPlane);
         candidate.CameraRelativeToShadowClip = Math::Multiply(lightBasis, projection);
         candidate.WorldUnitsPerTexel = worldUnitsPerTexel;
-        candidate.ConstantDepthBias = std::max(0.5f / static_cast<float>(resolution), 0.00025f);
+        // The bias has to cover the depth slope across the 3x3 filter, so it is
+        // measured in texels of this map's depth range; a fixed value striped
+        // large receivers with acne.
+        const float texelDepth = worldUnitsPerTexel / (farPlane - nearPlane);
+        candidate.ConstantDepthBias = std::max(2.0f * texelDepth, 0.00025f);
         candidate.SlopeDepthBias = candidate.ConstantDepthBias * 2.0f;
         candidate.Enabled = Finite(candidate.CameraRelativeToShadowClip);
         if (!candidate.Enabled)
