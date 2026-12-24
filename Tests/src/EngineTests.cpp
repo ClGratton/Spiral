@@ -74,6 +74,7 @@
 #include "CommandsCoreTests.h"
 #include "SelectionLayoutTests.h"
 #include "SkyScatteringTests.h"
+#include "MaterialSlotTests.h"
 #include "SurfaceTangentTests.h"
 #include "GizmoInteractionTests.h"
 #include "GizmoSessionTests.h"
@@ -13850,6 +13851,11 @@ int main(int argc, char** argv)
         INTEGRATION_TEST("Fab glTF prepare bakes node transforms and derives normals against independent oracles", SpiralTests::TestFabGltfPrepareBakesGeometryAgainstIndependentOracles),
         INTEGRATION_TEST("Fab glTF prepare maps materials textures roles and colour spaces exactly", SpiralTests::TestFabGltfPrepareMapsMaterialsTexturesRolesAndColorSpaces),
         INTEGRATION_TEST("Fab glTF prepare rejects unsupported and hostile packages without output", SpiralTests::TestFabGltfPrepareRejectsUnsupportedAndHostilePackagesWithoutOutput),
+        INTEGRATION_TEST("A Fab model imports with every one of its materials", SpiralTests::TestFabGltfImportsEveryMaterialOfAModel),
+        INTEGRATION_TEST("Fab import controller commits every material at once", SpiralTests::TestFabImportControllerCommitsEveryMaterialAtOnce),
+        FAST_TEST("Mesh artifacts store material slots only when used", SpiralTests::TestMeshArtifactsStoreMaterialSlotsOnlyWhenUsed),
+        FAST_TEST("Scenes store part materials only when used", SpiralTests::TestScenesStorePartMaterialsOnlyWhenUsed),
+        FAST_TEST("Every mesh part is drawn once with its own material", SpiralTests::TestEveryMeshPartIsDrawnOnceWithItsOwnMaterial),
         INTEGRATION_TEST("Both glTF importers bring tangents, normal maps and two-sidedness through", SpiralTests::TestGltfImportersBringSurfaceDetailThrough),
         FAST_TEST("Generated mesh tangents match analytic frames and split mirrored seams", SpiralTests::TestGeneratedTangentsMatchAnalyticFrames),
         INTEGRATION_TEST("Old mesh artifacts gain tangents in memory and stay untouched on disk", SpiralTests::TestOldMeshArtifactsGainTangentsWithoutBeingRewritten),

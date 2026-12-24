@@ -4,6 +4,7 @@
 
 #include "Engine/Assets/AssetRegistry.h"
 #include "Engine/Assets/FabGltfCook.h"
+#include "Engine/Assets/FabProjectState.h"
 #include "Engine/Assets/GltfImporter.h"
 #include "Engine/Assets/TextureArtifact.h"
 #include "Engine/Core/Sha256.h"
@@ -473,7 +474,8 @@ namespace
         FabGltfPreparedPackage sentinel;
         sentinel.VertexCount = 424242;
         sentinel.Mesh.SourcePath = "sentinel";
-        sentinel.Material.Name = "sentinel";
+        sentinel.Materials.resize(1);
+        sentinel.Materials[0].Name = "sentinel";
         sentinel.ReceiptDraft.ProductName = "sentinel";
         sentinel.Assets.resize(1);
         sentinel.Assets[0].Name = "sentinel";
@@ -482,7 +484,7 @@ namespace
 
     bool IsSentinel(const FabGltfPreparedPackage& value)
     {
-        return value.VertexCount == 424242 && value.Mesh.SourcePath == "sentinel" && value.Material.Name == "sentinel"
+        return value.VertexCount == 424242 && value.Mesh.SourcePath == "sentinel" && value.Materials.size() == 1 && value.Materials[0].Name == "sentinel"
             && value.ReceiptDraft.ProductName == "sentinel" && value.Assets.size() == 1
             && value.Assets[0].Name == "sentinel" && value.Textures.empty() && value.Mesh.Vertices.empty()
             && value.Mesh.Indices.empty();
@@ -739,9 +741,9 @@ namespace
             passed &= Check(result.Mesh.Primitives.size() == 4 && result.Mesh.Primitives[1].VertexByteOffset == 4 * sizeof(MeshArtifactVertex)
                 && result.Mesh.Primitives[2].VertexByteOffset == 7 * sizeof(MeshArtifactVertex)
                 && result.Mesh.Primitives[3].IndexByteOffset == 15 * sizeof(u32), "primitive ranges accumulate");
-            passed &= Check(result.Assets.size() == 2 && Near(result.Material.BaseColor.X, 0.5) && Near(result.Material.BaseColor.Y, 0.25)
-                && Near(result.Material.BaseColor.Z, 0.125) && Near(result.Material.Metallic, 0) && Near(result.Material.Roughness, 0.5)
-                && result.Material.Name == "Shared", "the single shared material is cooked once");
+            passed &= Check(result.Assets.size() == 2 && Near(result.Materials[0].BaseColor.X, 0.5) && Near(result.Materials[0].BaseColor.Y, 0.25)
+                && Near(result.Materials[0].BaseColor.Z, 0.125) && Near(result.Materials[0].Metallic, 0) && Near(result.Materials[0].Roughness, 0.5)
+                && result.Materials[0].Name == "Shared", "the single shared material is cooked once");
             passed &= Check(result.Mesh.Vertices.size() == 14 && NearVertex(result.Mesh.Vertices[7], { 0, 5, 0 }, { 0, 0, 1 }, { 0, 0 }),
                 "third primitive belongs to the second node");
         }
@@ -890,7 +892,7 @@ namespace
             PrepareFixture(fixture, package, prepared);
             if (!Expect(prepared, "default material"))
                 return false;
-            const MaterialAsset& material = prepared.Package.Material;
+            const MaterialAsset& material = prepared.Package.Materials[0];
             passed &= Check(Near(material.BaseColor.X, 1) && Near(material.BaseColor.Y, 1) && Near(material.BaseColor.Z, 1)
                 && Near(material.Metallic, 1) && Near(material.Roughness, 1) && Near(material.NormalScale, 1)
                 && Near(material.OcclusionStrength, 1) && Near(material.EmissiveColor.X, 0) && Near(material.EmissiveStrength, 1)
@@ -914,7 +916,7 @@ namespace
             Prepared prepared;
             PrepareFixture(fixture, package, prepared);
             if (Expect(prepared, "camera, light, unreferenced material and spare scene"))
-                passed &= Check(prepared.Package.Mesh.Vertices.size() == 4 && Near(prepared.Package.Material.Metallic, 1),
+                passed &= Check(prepared.Package.Mesh.Vertices.size() == 4 && Near(prepared.Package.Materials[0].Metallic, 1),
                     "ignored scene content does not change geometry or the material");
             else
                 passed = false;
@@ -1057,7 +1059,7 @@ namespace
                 "alpha 7 in the source is cooked as opaque 255");
         }
 
-        const MaterialAsset& material = result.Material;
+        const MaterialAsset& material = result.Materials[0];
         passed &= Check(material.Name == "Marble" && material.TwoSided && material.AlphaMode == MaterialAlphaMode::Opaque
             && material.ShadingModel == MaterialShadingModel::Standard, "material flags and name");
         passed &= Check(Near(material.BaseColor.X, 0.8) && Near(material.BaseColor.Y, 0.6) && Near(material.BaseColor.Z, 0.4)
@@ -1178,7 +1180,7 @@ namespace
                     TextureColorSpace::Linear, 2, 2, 2,
                     Flatten({ { 100, 255, 255, 255 }, { 101, 255, 255, 255 }, { 102, 255, 255, 255 }, { 103, 255, 255, 255 } }),
                     "occlusion only forces G and B to 255");
-                passed &= Check(Near(prepared.Package.Material.Metallic, 0.5), "factors act directly without a metallic-roughness map");
+                passed &= Check(Near(prepared.Package.Materials[0].Metallic, 0.5), "factors act directly without a metallic-roughness map");
             }
             else
                 passed &= Expect(prepared, "occlusion only");
@@ -1304,12 +1306,6 @@ namespace
         for (const auto& [extension, body] : materialExtensions)
             passed &= ExpectReject(fixture, std::string("R-MATEXT ") + extension, WithMaterialExtension(extension, body),
                 "unsupported material extension");
-        for (const char* mode : { "MASK", "BLEND" })
-        {
-            Package package = MakeQuadPackage(0);
-            package.Doc.Materials.push_back(std::string("{\"alphaMode\":\"") + mode + "\"}");
-            passed &= ExpectReject(fixture, std::string("R-ALPHA ") + mode, package, "only OPAQUE alpha mode is supported");
-        }
         for (const char* mode : { "1", "5" })
         {
             Package package = MakeQuadPackage(-1, true, true, std::string(",\"mode\":") + mode);
@@ -1324,39 +1320,42 @@ namespace
         return passed;
     }
 
+    // One quad per material, all sharing one set of accessors.
+    Package ManyMaterials(size_t count)
+    {
+        Package package = MakeQuadPackage();
+        std::string primitives;
+        for (size_t index = 0; index < count; ++index)
+        {
+            package.Doc.Materials.push_back("{\"name\":\"M" + std::to_string(index) + "\"}");
+            primitives += (index ? "," : "") + std::string("{\"attributes\":{\"POSITION\":0,\"NORMAL\":1,\"TEXCOORD_0\":2},\"indices\":3,\"material\":")
+                + std::to_string(index) + "}";
+        }
+        package.Doc.Meshes[0] = "{\"primitives\":[" + primitives + "]}";
+        return package;
+    }
+
+    std::vector<u32> MaterialSlots(const MeshArtifact& mesh)
+    {
+        std::vector<u32> slots;
+        for (const MeshArtifactPrimitive& primitive : mesh.Primitives)
+            slots.push_back(primitive.MaterialSlot);
+        return slots;
+    }
+
     bool RejectMaterialAndSceneFixtures(ScopedFixtureRoot& fixture)
     {
         bool passed = true;
         {
             Package package;
             Gltf& doc = package.Doc;
-            doc.Materials = { "{\"name\":\"A\"}", "{\"name\":\"B\"}" };
-            const std::string quad = AddPrimitive(doc, kQuadPositions, &kQuadNormals, &kQuadUv, kQuadIndices, 0);
-            const std::string second = AddPrimitive(doc, kQuadPositions, &kQuadNormals, &kQuadUv, kQuadIndices, 1);
-            doc.Meshes.push_back("{\"primitives\":[" + quad + "," + second + "]}");
+            doc.Materials = { "{\"name\":\"A\"}", "{\"name\":\"B\",\"extensions\":{\"KHR_materials_unlit\":{}}}" };
+            doc.Meshes.push_back("{\"primitives\":[" + AddPrimitive(doc, kQuadPositions, &kQuadNormals, &kQuadUv, kQuadIndices, 0)
+                + "," + AddPrimitive(doc, kQuadPositions, &kQuadNormals, &kQuadUv, kQuadIndices, 1) + "]}");
             doc.Nodes.push_back("{\"mesh\":0}");
-            passed &= ExpectReject(fixture, "R-MULTIMAT in one mesh", package, "multiple materials are not supported");
+            passed &= ExpectReject(fixture, "R-SECONDMAT", package, "material \"B\": unsupported material extension");
         }
-        {
-            Package package;
-            Gltf& doc = package.Doc;
-            doc.Materials = { "{\"name\":\"A\"}", "{\"name\":\"B\"}" };
-            doc.Meshes.push_back("{\"primitives\":[" + AddPrimitive(doc, kQuadPositions, &kQuadNormals, &kQuadUv, kQuadIndices, 0) + "]}");
-            doc.Meshes.push_back("{\"primitives\":[" + AddPrimitive(doc, kQuadPositions, &kQuadNormals, &kQuadUv, kQuadIndices, 1) + "]}");
-            doc.Nodes = { "{\"mesh\":0}", "{\"mesh\":1}" };
-            doc.Scenes = "[{\"nodes\":[0,1]}]";
-            passed &= ExpectReject(fixture, "R-MULTIMAT across nodes", package, "multiple materials are not supported");
-        }
-        {
-            Package package;
-            Gltf& doc = package.Doc;
-            doc.Materials = { "{\"name\":\"A\"}" };
-            const std::string withMaterial = AddPrimitive(doc, kQuadPositions, &kQuadNormals, &kQuadUv, kQuadIndices, 0);
-            const std::string without = AddPrimitive(doc, kQuadPositions, &kQuadNormals, &kQuadUv, kQuadIndices);
-            doc.Meshes.push_back("{\"primitives\":[" + withMaterial + "," + without + "]}");
-            doc.Nodes.push_back("{\"mesh\":0}");
-            passed &= ExpectReject(fixture, "R-MIXMAT", package, "multiple materials are not supported");
-        }
+        passed &= ExpectReject(fixture, "R-TOOMANYMAT", ManyMaterials(257), "more than 256 materials");
         passed &= ExpectReject(fixture, "R-NOUV with a texture", TexturedQuad(kBaseColorMaterial, {}, false),
             "textured material requires TEXCOORD_0");
         {
@@ -2042,7 +2041,7 @@ namespace
         MaterialAsset loaded;
         passed &= Check(material != nullptr && MaterialAsset::LoadFromFile(GetFabGltfCookedMaterialPath(material->Handle,
                 material->CookedRoot, registry.GetCookedArtifactBasePath()), loaded)
-            && SameMaterialExact(loaded, prepared.Material), std::string(label) + " material loads from its rooted path");
+            && SameMaterialExact(loaded, prepared.Materials[0]), std::string(label) + " material loads from its rooted path");
         return passed;
     }
 
@@ -2182,7 +2181,7 @@ namespace
         for (const AssetMetadata& metadata : candidateA.Registry.GetAssets())
             passed &= Check(metadata.SourcePolicy == AssetSourcePolicy::ImmutablePackage && metadata.CookedRoot == stagedA.CookedRoot
                 && metadata.SourcePath.starts_with("fab:" + a.Package.ReceiptDraft.StreamId + "/"), "registry entry is an immutable stream path");
-        passed &= Check(SameMaterialExact(candidateA.Material, a.Package.Material), "candidate carries the prepared material");
+        passed &= Check(candidateA.Materials.size() == 1 && SameMaterialExact(candidateA.Materials[0], a.Package.Materials[0]), "candidate carries the prepared material");
         passed &= CheckResolvedThroughRealLoaders(candidateA.Registry, a.Package, "candidate A");
         passed &= CheckWith(ValidateFabReceiptCollection(candidateA.Receipts, error), "candidate receipts validate", error);
 
@@ -2480,6 +2479,104 @@ namespace SpiralTests
         return passed;
     }
 
+    bool TestFabGltfImportsEveryMaterialOfAModel()
+    {
+#if !defined(GE_PLATFORM_LINUX) && !defined(GE_PLATFORM_WINDOWS)
+        SpiralTests::ReportSkipped("local package snapshots are implemented only on Windows and Linux");
+        return true;
+#endif
+        ScopedFixtureRoot fixture;
+        if (!Check(fixture.IsReady(), "fixture root is available"))
+            return false;
+        bool passed = true;
+        Package package;
+        Gltf& doc = package.Doc;
+        doc.AddImage(MakePng(1, 1, { 200, 100, 50, 7 }), "image/png");
+        doc.AddImage(MakePng(1, 1, { 190, 96, 224, 255 }), "image/png");
+        doc.Textures = { "{\"source\":0}", "{\"source\":1}" };
+        doc.Materials = {
+            "{\"name\":\"Bark\",\"pbrMetallicRoughness\":{\"baseColorTexture\":{\"index\":0}}}",
+            "{\"name\":\"Leaves\",\"alphaMode\":\"MASK\",\"alphaCutoff\":0.3,\"doubleSided\":true,"
+                "\"pbrMetallicRoughness\":{\"baseColorTexture\":{\"index\":0},\"baseColorFactor\":[1,1,1,0.6]}}",
+            "{\"name\":\"Glass\",\"alphaMode\":\"BLEND\",\"normalTexture\":{\"index\":1},"
+                "\"pbrMetallicRoughness\":{\"baseColorTexture\":{\"index\":0}}}" };
+        const auto quad = [&doc](int material, bool uv = true)
+        {
+            return AddPrimitive(doc, kQuadPositions, &kQuadNormals, uv ? &kQuadUv : nullptr, kQuadIndices, material);
+        };
+        doc.Meshes = { "{\"primitives\":[" + quad(1) + "," + quad(0) + "," + quad(-1, false) + "]}",
+            "{\"primitives\":[" + quad(1) + "," + quad(2) + "]}" };
+        doc.Nodes = { "{\"mesh\":0}", "{\"mesh\":1}" };
+        doc.Scenes = "[{\"nodes\":[0,1]}]";
+        Prepared prepared;
+        PrepareFixture(fixture, package, prepared);
+        if (!Expect(prepared, "several materials"))
+            return false;
+        const FabGltfPreparedPackage& result = prepared.Package;
+        // By hand: slots count up as the scene first meets Leaves, Bark, no material, Glass.
+        passed &= Check(MaterialSlots(result.Mesh) == std::vector<u32> { 0, 1, 2, 0, 3 }, "each primitive keeps its own material slot");
+        passed &= Check(result.Materials.size() == 4 && result.Materials[0].Name == "Leaves" && result.Materials[1].Name == "Bark"
+            && result.Materials[2].Name == "Default" && result.Materials[3].Name == "Glass", "materials are in slot order");
+        if (!passed)
+            return false;
+        const auto& [leaves, bark, none, glass] = std::tie(result.Materials[0], result.Materials[1], result.Materials[2], result.Materials[3]);
+        passed &= Check(leaves.AlphaMode == MaterialAlphaMode::Mask && leaves.TwoSided && Near(leaves.AlphaCutoff, 0.5),
+            "cut-out keeps its cutoff, divided by the alpha factor (0.3 / 0.6)");
+        passed &= Check(bark.AlphaMode == MaterialAlphaMode::Opaque && !bark.TwoSided && glass.AlphaMode == MaterialAlphaMode::Blend,
+            "opaque and blend modes are stored");
+        passed &= Check(none.AlphaMode == MaterialAlphaMode::Opaque && Near(none.Metallic, 1) && Near(none.Roughness, 1)
+            && Near(none.BaseColor.X, 1) && none.Textures.BaseColor == kInvalidAssetHandle, "no material means the glTF default one");
+        passed &= Check(DescribeBlendDrawnOpaque(result.Materials).find("\"Glass\"") != std::string::npos
+            && DescribeBlendDrawnOpaque({ leaves, bark }).empty(), "only the blend material is announced as drawn opaque");
+        std::vector<std::string> roles;
+        for (const FabGltfPreparedAsset& asset : result.Assets)
+            roles.push_back(asset.SemanticRole);
+        passed &= Check(roles == std::vector<std::string> { "mesh.main", "material.main", "material.slot-1", "material.slot-2", "material.slot-3",
+            "texture.base-color", "texture.slot-1.base-color", "texture.slot-3.normal" }, "roles name the slot and shared images are cooked once");
+        passed &= Check(result.Textures.size() == 3 && result.Textures[0].Payload[3] == 7 && result.Textures[1].Payload[3] == 255
+            && leaves.Textures.BaseColor == result.Textures[0].Asset && glass.Textures.BaseColor == result.Textures[0].Asset
+            && bark.Textures.BaseColor == result.Textures[1].Asset && glass.Textures.Normal == result.Textures[2].Asset,
+            "cut-out alpha survives, opaque alpha is forced, and every material points at its own texture");
+
+        std::string error;
+        const std::filesystem::path staging = fixture.Path("multi-staging"), project = fixture.Path("multi-project");
+        std::filesystem::create_directories(staging);
+        std::filesystem::create_directories(project);
+        FabGltfStagedGeneration staged;
+        bool cancelled = false;
+        FabGltfStageOptions cancelLate;
+        cancelLate.TestHook = [&cancelled](FabGltfStage, std::string_view label) { cancelled |= label == "material/slot-2"; };
+        cancelLate.IsCancelled = [&cancelled]() { return cancelled; };
+        passed &= Check(!StageFabGltfGeneration(result, staging, cancelLate, staged, error) && cancelled
+            && std::filesystem::is_empty(staging), "a stop at the third material leaves nothing staged");
+        passed &= CheckWith(StageFabGltfGeneration(result, staging, {}, staged, error), "several materials stage", error);
+        FabGltfCandidate candidate;
+        passed &= CheckWith(BuildFabGltfCandidate({}, {}, result, staged, project, candidate, error)
+            && candidate.Registry.GetAssets().size() == 8 && candidate.Materials.size() == 4, "several materials form one candidate", error);
+        std::filesystem::rename(staging / "fab", project / "fab");
+        MeshArtifact reloaded;
+        passed &= CheckWith(ResolveMeshArtifact(candidate.Registry, result.Mesh.Asset, reloaded, error)
+            && MaterialSlots(reloaded) == MaterialSlots(result.Mesh), "the committed mesh keeps its slots", error);
+        for (size_t slot = 0; slot < 4; ++slot)
+        {
+            MaterialAsset loaded;
+            passed &= CheckWith(LoadImmutableMaterialAsset(candidate.Registry, result.Assets[1 + slot].Handle, loaded, error)
+                && SameMaterialExact(loaded, result.Materials[slot]), "material " + std::to_string(slot) + " loads back", error);
+        }
+
+        Prepared most;
+        PrepareFixture(fixture, ManyMaterials(256), most);
+        passed &= Expect(most, "256 materials") && Check(most.Package.Materials.size() == 256
+            && most.Package.Mesh.Primitives.back().MaterialSlot == 255, "the documented maximum imports");
+        AssetRegistry registry;
+        const std::filesystem::path tooMany = fixture.Path("too-many.glb");
+        passed &= Check(WriteBytes(tooMany, ManyMaterials(257).Doc.RootBytes()), "too-many fixture is written");
+        const GltfImportResult refused = GltfImporter::Import(tooMany, registry);
+        passed &= Check(!refused.Succeeded && refused.Error.find("more than 256 materials") != std::string::npos
+            && registry.GetAssets().empty(), "the other importer has the same limit and registers nothing");
+        return passed;
+    }
+
     bool TestGltfImportersBringSurfaceDetailThrough()
     {
 #if !defined(GE_PLATFORM_LINUX) && !defined(GE_PLATFORM_WINDOWS)
@@ -2539,7 +2636,7 @@ namespace SpiralTests
             const GltfImportResult imported = WriteBytes(path, package.Doc.RootBytes()) ? GltfImporter::Import(path, registry) : GltfImportResult {};
             passed &= Check(imported.Succeeded && ResolveMeshArtifact(registry, imported.MeshAsset, mesh, error)
                 && allTangents(mesh, test.Older), std::string("glTF import tangents: ") + test.Name + " " + imported.Error);
-            passed &= Check(!imported.Material, "a file without a material imports none");
+            passed &= Check(imported.Materials.empty(), "a file without a material imports none");
             cooked.push_back(GetCookedMeshArtifactPath(imported.MeshAsset));
         }
 
@@ -2556,11 +2653,11 @@ namespace SpiralTests
         passed &= Check(WriteBytes(path, doc.RootBytes()), "leaf fixture is written");
         AssetRegistry registry;
         const GltfImportResult imported = GltfImporter::Import(path, registry);
-        passed &= CheckWith(imported.Succeeded && imported.Material && imported.MaterialNote.empty(), "leaf imports",
+        passed &= CheckWith(imported.Succeeded && imported.Materials.size() == 1 && imported.MaterialNote.empty(), "leaf imports",
             imported.Error + imported.MaterialNote);
-        if (imported.Material)
+        if (!imported.Materials.empty())
         {
-            const MaterialAsset& material = *imported.Material;
+            const MaterialAsset& material = imported.Materials[0];
             passed &= Check(material.Name == "Leaf" && material.TwoSided && Near(material.NormalScale, 0.75)
                 && material.AlphaMode == MaterialAlphaMode::Mask && Near(material.AlphaCutoff, 0.25)
                 && Near(material.BaseColor.Y, 0.4) && Near(material.Roughness, 0.5), "leaf factors, scale and two-sidedness");
@@ -2579,15 +2676,33 @@ namespace SpiralTests
         }
         cooked.push_back(GetCookedMeshArtifactPath(imported.MeshAsset));
 
-        // Two materials cannot be told apart on one mesh, so neither is guessed.
-        doc.Materials.push_back("{\"name\":\"Other\"}");
-        doc.Meshes.push_back("{\"primitives\":[" + AddPrimitive(doc, kQuadPositions, &kQuadNormals, &kQuadUv, kQuadIndices, 1) + "]}");
+        // Every material of a file arrives, in the order the mesh first uses them.
+        doc.Materials.push_back("{\"name\":\"Other\",\"normalTexture\":{\"index\":0}}");
+        doc.Materials.push_back("{\"name\":\"Glass\",\"alphaMode\":\"BLEND\"}");
+        for (const int material : { 1, 0, 2, -1 })
+            doc.Meshes.push_back("{\"primitives\":[" + AddPrimitive(doc, kQuadPositions, &kQuadNormals, &kQuadUv, kQuadIndices, material) + "]}");
         AssetRegistry severalRegistry;
         const std::filesystem::path several = fixture.Path("several.glb");
         passed &= Check(WriteBytes(several, doc.RootBytes()), "several-material fixture is written");
         const GltfImportResult severalImport = GltfImporter::Import(several, severalRegistry);
-        passed &= Check(severalImport.Succeeded && !severalImport.Material && !severalImport.MaterialNote.empty(),
-            "a file with two materials imports its mesh and says why no material came");
+        MeshArtifact severalMesh;
+        std::string severalError;
+        passed &= CheckWith(severalImport.Succeeded && severalImport.Materials.size() == 4 && severalImport.Materials[0].Name == "Leaf"
+            && severalImport.Materials[1].Name == "Other" && severalImport.Materials[2].Name == "Glass"
+            && severalImport.Materials[3].Name == "Default" && Near(severalImport.Materials[3].Metallic, 1),
+            "a file with several materials imports them all", severalImport.Error);
+        passed &= CheckWith(ResolveMeshArtifact(severalRegistry, severalImport.MeshAsset, severalMesh, severalError)
+            && MaterialSlots(severalMesh) == std::vector<u32> { 0, 1, 0, 2, 3 }, "its mesh remembers which part wears which", severalError);
+        passed &= Check(severalImport.MaterialNote.find("\"Glass\"") != std::string::npos
+            && severalImport.MaterialNote.find("Leaf") == std::string::npos, "the transparent material is announced as drawn opaque");
+        if (severalImport.Materials.size() == 4)
+        {
+            const auto& textures = severalImport.Materials[0].Textures;
+            passed &= Check(textures.Normal != kInvalidAssetHandle && severalImport.Materials[1].Textures.Normal == textures.Normal,
+                "a shared normal map is cooked once");
+            for (const AssetHandle asset : { textures.Normal, textures.Orm })
+                cooked.push_back(GetCookedTextureArtifactPath(asset, TextureTargetProfile::RGBAFallback));
+        }
         cooked.push_back(GetCookedMeshArtifactPath(severalImport.MeshAsset));
         std::error_code ignored;
         for (const std::filesystem::path& file : cooked)

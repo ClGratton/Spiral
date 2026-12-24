@@ -285,6 +285,8 @@ namespace
         std::string BufferUri = "model.bin";
         std::string ImageUri = "base.png";
         bool CorruptPng = false;
+        // Adds a cut-out and a transparent part, each with its own material.
+        bool SeveralMaterials = false;
     };
 
     PackageOptions WithVariant(u32 variant)
@@ -298,13 +300,18 @@ namespace
     {
         std::ostringstream json;
         json << "{\"asset\":{\"version\":\"2.0\"},\"scene\":0,\"scenes\":[{\"nodes\":[0]}],\"nodes\":[{\"mesh\":0}],"
-             << "\"meshes\":[{\"primitives\":[{\"attributes\":{\"POSITION\":0,\"NORMAL\":1,\"TEXCOORD_0\":2},\"indices\":3,\"material\":0}]}],";
+             << "\"meshes\":[{\"primitives\":[{\"attributes\":{\"POSITION\":0,\"NORMAL\":1,\"TEXCOORD_0\":2},\"indices\":3,\"material\":0}"
+             << (options.SeveralMaterials ? ",{\"attributes\":{\"POSITION\":0,\"NORMAL\":1,\"TEXCOORD_0\":2},\"indices\":3,\"material\":1}"
+                    ",{\"attributes\":{\"POSITION\":0,\"NORMAL\":1,\"TEXCOORD_0\":2},\"indices\":3,\"material\":2}" : "")
+             << "]}],";
+        const char* furtherMaterials = options.SeveralMaterials
+            ? ",{\"name\":\"Leaves\",\"alphaMode\":\"MASK\"},{\"name\":\"Glass\",\"alphaMode\":\"BLEND\"}" : "";
         if (options.Textured)
-            json << "\"materials\":[{\"pbrMetallicRoughness\":{\"baseColorTexture\":{\"index\":0},\"metallicFactor\":0.5,\"roughnessFactor\":0.5}}],"
+            json << "\"materials\":[{\"pbrMetallicRoughness\":{\"baseColorTexture\":{\"index\":0},\"metallicFactor\":0.5,\"roughnessFactor\":0.5}}" << furtherMaterials << "],"
                  << "\"textures\":[{\"source\":0}],\"images\":["
                  << (options.Glb ? "{\"bufferView\":4,\"mimeType\":\"image/png\"}" : "{\"uri\":\"" + options.ImageUri + "\"}") << "],";
         else
-            json << "\"materials\":[{\"pbrMetallicRoughness\":{\"baseColorFactor\":[0.5,0.25,0.125,1.0],\"metallicFactor\":0.5,\"roughnessFactor\":0.5}}],";
+            json << "\"materials\":[{\"pbrMetallicRoughness\":{\"baseColorFactor\":[0.5,0.25,0.125,1.0],\"metallicFactor\":0.5,\"roughnessFactor\":0.5}}" << furtherMaterials << "],";
         json << "\"accessors\":[{\"bufferView\":0,\"componentType\":5126,\"count\":4,\"type\":\"VEC3\"},"
              << "{\"bufferView\":1,\"componentType\":5126,\"count\":4,\"type\":\"VEC3\"},"
              << "{\"bufferView\":2,\"componentType\":5126,\"count\":4,\"type\":\"VEC2\"},"
@@ -590,7 +597,7 @@ namespace
 
     // Independent post-commit verification through the real loaders.
     void VerifyCommittedProject(Checker& check, const Workspace& workspace, const FabImportController& controller,
-        u64 expectedRevision, const std::string& label, bool checkLeaks = true)
+        u64 expectedRevision, const std::string& label, bool checkLeaks = true, size_t quads = 1)
     {
         const FabImportStatus status = controller.GetStatus();
         const FabImportCommitResult* result = controller.GetCommitResult();
@@ -615,9 +622,9 @@ namespace
         check(mesh && mesh->SourcePolicy == AssetSourcePolicy::ImmutablePackage && mesh->CookedRoot == "fab/" + status.GenerationId,
             label + ": the mesh is registered as an immutable asset of the generation");
         MeshArtifact artifact;
-        check(ResolveMeshArtifact(state.Registry, result->MeshAsset, artifact, error) && artifact.Vertices.size() == 4
-                && artifact.Indices.size() == 6,
-            label + ": the committed mesh resolves from disk with the quad's four vertices and six indices: " + error);
+        check(ResolveMeshArtifact(state.Registry, result->MeshAsset, artifact, error) && artifact.Vertices.size() == 4 * quads
+                && artifact.Indices.size() == 6 * quads,
+            label + ": the committed mesh resolves from disk with each quad's four vertices and six indices: " + error);
         check(ReadAll(workspace.Project() / fs::path(state.Manifest.ScenePath)) == result->SceneBytes,
             label + ": the result Scene bytes are the committed Scene file");
         check(result->Registry.GetAssets().size() == state.Registry.GetAssets().size() && result->Receipts == state.Receipts,
@@ -1967,6 +1974,68 @@ namespace SpiralTests
     }
 
     // ================================================================== stale base and assignment
+    bool TestFabImportControllerCommitsEveryMaterialAtOnce()
+    {
+        Checker check { true, "Fab import controller several-materials test failed" };
+        ScopedJobSystem jobs;
+        if (!ControllerIsSupported())
+            return CheckUnsupportedPlatformFailsClosed(check);
+        Workspace workspace;
+        BaseHandles base;
+        check(workspace.IsReady() && CreateBaseProject(workspace, base), "the base project is written");
+        PackageOptions options;
+        options.SeveralMaterials = true;
+        WriteBytes(workspace.Input("model.glb"), MakeGlb(options));
+        FabImportController controller(MakeConfig(workspace));
+        std::string why;
+        check(DriveToReady(controller, workspace, workspace.Input("model.glb"), MakeProvenance(), why), "reaches ReadyToCommit: " + why);
+        const FabImportSummary summary = controller.GetStatus().Summary;
+        check(summary.MaterialName.starts_with("3 materials: ") && summary.MaterialName.ends_with(", Leaves, Glass"),
+            "the preview lists the materials: " + summary.MaterialName);
+        check(summary.MaterialNote.find("drawn opaque for now: \"Glass\"") != std::string::npos, "the preview says what is drawn opaque: " + summary.MaterialNote);
+
+        const TreeState before = TakeTree(workspace.Project(), ".fab-staging");
+        FabAssignmentTarget target;
+        target.Entity = base.Cube.Id;
+        target.ExpectedMeshAsset = base.Mesh;
+        target.ExpectedMaterialAsset = base.Material + 1;
+        check(!CommitFresh(controller, workspace, target) && TakeTree(workspace.Project(), ".fab-staging") == before,
+            "a refused commit leaves no material behind");
+        target.ExpectedMaterialAsset = base.Material;
+        check(CommitFresh(controller, workspace, target), "commits: " + controller.GetStatus().LastRejection);
+        VerifyCommittedProject(check, workspace, controller, 1, "several materials", true, 3);
+        const FabImportCommitResult* result = controller.GetCommitResult();
+        check(result && result->Materials.size() == 3 && result->ExtraMaterialHandles.size() == 2, "the result carries three materials");
+        if (!check.Passed)
+            return false;
+        check(controller.GetStatus().Summary.MaterialNote == summary.MaterialNote, "the note is still there after the commit");
+        const std::vector<AssetHandle> extras = result->ExtraMaterialHandles;
+        const AssetHandle mesh = result->MeshAsset;
+
+        FabProjectState state;
+        FabProjectValidationOptions validation;
+        validation.Level = FabProjectValidationLevel::FullHash;
+        std::string error;
+        check(LoadFabProjectState(workspace.Project(), kManifestName, validation, state, error), "the project reloads: " + error);
+        Scene scene;
+        check(Scene::LoadFromFile(workspace.Project() / state.Manifest.ScenePath, scene), "the Scene reloads");
+        const MeshRendererComponent* renderer = scene.TryGetMeshRendererComponent(base.Cube);
+        check(renderer && renderer->MeshAsset == mesh && renderer->ExtraMaterialAssets == extras, "the entity on disk wears all three");
+        const MaterialAlphaMode modes[] { MaterialAlphaMode::Mask, MaterialAlphaMode::Blend };
+        for (size_t index = 0; index < extras.size(); ++index)
+        {
+            MaterialAsset material;
+            check(LoadImmutableMaterialAsset(state.Registry, extras[index], material, error) && material.AlphaMode == modes[index],
+                "material " + std::to_string(index + 1) + " loads with its alpha mode: " + error);
+        }
+        controller.Dismiss();
+
+        check(DriveToReady(controller, workspace, workspace.Input("model.glb"), MakeProvenance(), why)
+                && controller.GetStatus().Decision == FabReceiptDecisionKind::ExactReuse, "the same file again is an exact reuse: " + why);
+        controller.Dismiss();
+        return check.Passed;
+    }
+
     bool TestFabImportControllerRejectsStaleBasesAndAssignmentMismatches()
     {
         Checker check { true, "Fab import controller stale-base test failed" };

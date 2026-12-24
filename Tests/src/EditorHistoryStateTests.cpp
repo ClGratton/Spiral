@@ -322,6 +322,7 @@ namespace SpiralTests
             { "light removed", [&](EditorHistoryState& s) { s.Scene.RemoveLightComponent(Find(s, "Sun")); } },
             { "mesh asset", [&](EditorHistoryState& s) { cube(s)->MeshRenderer->MeshAsset = 99; } },
             { "mesh material asset", [&](EditorHistoryState& s) { cube(s)->MeshRenderer->MaterialAsset = 99; } },
+            { "mesh part materials", [&](EditorHistoryState& s) { cube(s)->MeshRenderer->ExtraMaterialAssets = { 13 }; } },
             { "mesh name", [&](EditorHistoryState& s) { cube(s)->MeshRenderer->MeshName = "Other"; } },
             { "mesh visible", [&](EditorHistoryState& s) { cube(s)->MeshRenderer->Visible = false; } },
             { "mesh shadows", [&](EditorHistoryState& s) { cube(s)->MeshRenderer->CastsShadows = false; } },
