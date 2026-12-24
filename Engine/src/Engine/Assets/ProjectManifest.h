@@ -12,7 +12,7 @@
 
 namespace Engine
 {
-    inline constexpr u32 kProjectManifestFormatVersion = 8;
+    inline constexpr u32 kProjectManifestFormatVersion = 9;
     inline constexpr u64 kMaximumProjectManifestBytes = 1ull << 20;
     inline constexpr u64 kMaximumProjectManifestPathBytes = 4096;
 

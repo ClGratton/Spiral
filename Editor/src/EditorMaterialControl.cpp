@@ -35,6 +35,27 @@
     #include <unistd.h>
 #endif
 
+void WriteColorPipelineValues(std::ostream& stream, const Engine::RendererColorPipelineSettings& settings)
+{
+    stream << settings.ManualExposureEV100 << ' '
+           << settings.PostToneMapSaturation << ' ' << settings.PostToneMapContrast << ' '
+           << Engine::ToString(settings.ExposureMode) << ' '
+           << settings.CameraApertureFNumber << ' ' << settings.CameraShutterSeconds << ' '
+           << settings.CameraISO;
+    // The seven values of the original protocol mean the default automatic exposure.
+    Engine::RendererColorPipelineSettings shortForm = settings;
+    const Engine::RendererColorPipelineSettings defaults;
+    shortForm.ExposureCompensation = defaults.ExposureCompensation;
+    shortForm.AutomaticMinimumEV100 = defaults.AutomaticMinimumEV100;
+    shortForm.AutomaticMaximumEV100 = defaults.AutomaticMaximumEV100;
+    shortForm.AdaptationSpeedBrighter = defaults.AdaptationSpeedBrighter;
+    shortForm.AdaptationSpeedDarker = defaults.AdaptationSpeedDarker;
+    if (shortForm != settings)
+        stream << ' ' << settings.ExposureCompensation << ' ' << settings.AutomaticMinimumEV100 << ' '
+               << settings.AutomaticMaximumEV100 << ' ' << settings.AdaptationSpeedBrighter << ' '
+               << settings.AdaptationSpeedDarker;
+}
+
 namespace
 {
     constexpr std::string_view kRequestHeader = "SpiralEditorControlRequest 5";
@@ -202,10 +223,15 @@ namespace
     bool ParseColorPipeline(std::istringstream& stream, Engine::RendererColorPipelineSettings& settings)
     {
         std::string mode;
-        return static_cast<bool>(stream >> settings.ManualExposureEV100
+        if (!(stream >> settings.ManualExposureEV100
             >> settings.PostToneMapSaturation >> settings.PostToneMapContrast >> mode
-            >> settings.CameraApertureFNumber >> settings.CameraShutterSeconds >> settings.CameraISO)
-            && AtEnd(stream) && Engine::ParseRendererExposureMode(mode, settings.ExposureMode)
+            >> settings.CameraApertureFNumber >> settings.CameraShutterSeconds >> settings.CameraISO))
+            return false;
+        return (AtEnd(stream)
+                || (stream >> settings.ExposureCompensation >> settings.AutomaticMinimumEV100
+                    >> settings.AutomaticMaximumEV100 >> settings.AdaptationSpeedBrighter
+                    >> settings.AdaptationSpeedDarker && AtEnd(stream)))
+            && Engine::ParseRendererExposureMode(mode, settings.ExposureMode)
             && Engine::IsValidRendererColorPipelineSettings(settings);
     }
 
@@ -869,11 +895,9 @@ namespace
         const auto writeColorPipeline = [](std::ostringstream& stream,
             std::string_view label, const Engine::RendererColorPipelineSettings& settings)
         {
-            stream << label << ' ' << settings.ManualExposureEV100 << ' '
-                   << settings.PostToneMapSaturation << ' ' << settings.PostToneMapContrast << ' '
-                   << Engine::ToString(settings.ExposureMode) << ' '
-                   << settings.CameraApertureFNumber << ' ' << settings.CameraShutterSeconds << ' '
-                   << settings.CameraISO << '\n';
+            stream << label << ' ';
+            WriteColorPipelineValues(stream, settings);
+            stream << '\n';
         };
         const auto writeDebugVisualization = [](std::ostringstream& stream,
             std::string_view label, Engine::SceneDebugView view,

@@ -337,8 +337,8 @@ def _format_light(tokens: list[str], label: str) -> tuple[str, list[object]]:
 
 
 def _parse_color_pipeline(tokens: list[str], label: str) -> list[object]:
-    if len(tokens) != 7:
-        raise ControlError(f"{label} color pipeline requires exactly seven values")
+    if len(tokens) not in (7, 12):
+        raise ControlError(f"{label} color pipeline requires seven values, or twelve with automatic exposure")
     manual_ev = _finite_float(tokens[0], f"{label} manual EV100")
     saturation = _finite_float(tokens[1], f"{label} saturation")
     contrast = _finite_float(tokens[2], f"{label} contrast")
@@ -350,7 +350,7 @@ def _parse_color_pipeline(tokens: list[str], label: str) -> list[object]:
         raise ControlError(f"{label} manual EV100 must be in [-16,16]")
     if not 0.0 <= saturation <= 2.0 or not 0.0 <= contrast <= 2.0:
         raise ControlError(f"{label} saturation and contrast must be in [0,2]")
-    if mode not in ("ManualEV100", "CameraCalibration"):
+    if mode not in ("ManualEV100", "CameraCalibration", "Automatic"):
         raise ControlError(f"{label} exposure mode is unsupported")
     if not 0.7 <= aperture <= 64.0:
         raise ControlError(f"{label} aperture must be in [0.7,64]")
@@ -362,7 +362,17 @@ def _parse_color_pipeline(tokens: list[str], label: str) -> list[object]:
                     if mode == "CameraCalibration" else manual_ev)
     if not math.isfinite(effective_ev) or not -16.0 <= effective_ev <= 16.0:
         raise ControlError(f"{label} effective EV100 must be in [-16,16]")
-    return [manual_ev, saturation, contrast, mode, aperture, shutter, iso]
+    values: list[object] = [manual_ev, saturation, contrast, mode, aperture, shutter, iso]
+    if len(tokens) == 12:
+        compensation, lowest, highest, brighter, darker = (
+            _finite_float(token, f"{label} automatic exposure") for token in tokens[7:])
+        if (not -8.0 <= compensation <= 8.0 or not -16.0 <= lowest <= highest <= 16.0
+                or not 0.1 <= brighter <= 20.0 or not 0.1 <= darker <= 20.0):
+            raise ControlError(f"{label} automatic exposure is out of range")
+        # The Editor writes the short form for the default values.
+        if [compensation, lowest, highest, brighter, darker] != [0.5, -1.0, 16.0, 3.0, 1.0]:
+            values.extend([compensation, lowest, highest, brighter, darker])
+    return values
 
 
 def _format_color_pipeline(tokens: list[str], label: str) -> tuple[str, list[object]]:
@@ -676,7 +686,7 @@ def _parse_receipt(text: str, request_id: str, session_id: str,
         ("AfterLightPresent", 1), ("AfterLight", 10),
         ("BeforeMeshRendererPresent", 1), ("BeforeMeshRenderer", 5),
         ("AfterMeshRendererPresent", 1), ("AfterMeshRenderer", 5),
-        ("BeforeColorPipeline", 7), ("AfterColorPipeline", 7),
+        ("BeforeColorPipeline", None), ("AfterColorPipeline", None),
         ("BeforeDebugVisualization", 2), ("AfterDebugVisualization", 2),
         ("AffectedEntityCount", 1), ("AffectedEntitySampleCount", 1),
         ("AffectedEntityIds", None), ("AffectedEntityIdsTruncated", 1),
@@ -966,8 +976,8 @@ def _build_parser() -> argparse.ArgumentParser:
     action.add_argument("--expected-light", required=True, nargs=10)
     action.add_argument("--new-light", required=True, nargs=10)
     action = subcommands.add_parser("set-project-color-pipeline")
-    action.add_argument("--expected-color-pipeline", required=True, nargs=7)
-    action.add_argument("--new-color-pipeline", required=True, nargs=7)
+    action.add_argument("--expected-color-pipeline", required=True, nargs="+")
+    action.add_argument("--new-color-pipeline", required=True, nargs="+")
     action = subcommands.add_parser("set-scene-debug-visualization")
     action.add_argument("--expected-selected-entity-id", required=True, type=int)
     action.add_argument("--expected-view", required=True,

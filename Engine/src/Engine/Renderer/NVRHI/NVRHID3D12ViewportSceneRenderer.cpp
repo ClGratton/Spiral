@@ -11,6 +11,7 @@
 #include "Engine/Renderer/SceneDebugOverlayPass.h"
 #include "Engine/Renderer/SceneShadowMap.h"
 #include "Engine/Renderer/SceneSurfaceConstants.h"
+#include "Engine/Renderer/SceneExposurePass.h"
 #include "Engine/Renderer/SceneTransparency.h"
 #include "Engine/Renderer/SceneLightPayload.h"
 #include "Engine/Renderer/SceneRenderingSettings.h"
@@ -284,6 +285,7 @@ namespace Engine
                     m_Pipeline = Ref<RHI::Pipeline>(pipeline.release());
                 }
                 m_HdrColor.reset();
+                m_Exposure.ReleaseAfterDeviceIdle();
                 if (!m_SkyAtmosphere.Initialize(*m_RHIDevice, next.SampleCount)
                     || !m_ToneMap.Initialize(*m_RHIDevice, next.SampleCount)
                     || !m_DebugOverlay.Initialize(*m_RHIDevice, next.SampleCount))
@@ -333,6 +335,7 @@ namespace Engine
             m_FrameConstantBuffers.clear();
             m_SkyAtmosphere.Shutdown();
             m_ToneMap.Shutdown();
+            m_Exposure.ReleaseAfterDeviceIdle();
             m_DebugOverlay.Shutdown();
             m_Transparency = {};
             m_EdgeCleanup.Shutdown();
@@ -484,8 +487,6 @@ namespace Engine
                 || !m_RHIDevice->QueryResourceState(m_ShadowDepth.get(), shadowDepthState))
                 return false;
 
-            const RendererColorPipelineSettings colorSettings =
-                Renderer::GetColorPipelineSettings();
             SceneRasterFrame rasterFrame;
             Ref<ConstantBufferSet> constantBufferSet;
             std::vector<ConstantBufferAllocation>* constantBuffers = nullptr;
@@ -500,6 +501,13 @@ namespace Engine
             shadowFrame->Resolution = m_Settings.ShadowResolution;
             const std::shared_ptr<const SceneRenderSnapshot> snapshot = Renderer::GetSceneRenderSnapshot();
             const std::shared_ptr<const SceneRasterFrame> prepared = Renderer::GetPreparedSceneRasterFrame();
+            const RendererColorPipelineSettings projectColorSettings =
+                Renderer::GetColorPipelineSettings();
+            // Until its pipelines are compiled the frame lacks every surface.
+            const RendererColorPipelineSettings colorSettings = m_Exposure.BeginFrame(*m_RHIDevice,
+                projectColorSettings, snapshot.get(), m_Settings.SampleCount,
+                snapshot && m_Pipeline && m_ShadowPipeline && prepared && prepared->HasValidView
+                    && prepared->DebugVisualization.View == SceneDebugView::Lit);
             if (snapshot)
             {
                 if (!prepared || prepared->SnapshotFrameIndex != snapshot->FrameIndex
@@ -545,6 +553,9 @@ namespace Engine
             clear.Color[1] = preExposedClear.Y;
             clear.Color[2] = preExposedClear.Z;
             clear.Color[3] = std::clamp(clearColor.A, 0.0f, 1.0f);
+            // The background without a sky is a picked colour, not light to meter.
+            if (m_Exposure.IsMetering() && !snapshot->Environment.SkyEnabled)
+                clear.Color[3] = 0.0f;
             recordStage("D3D12 Viewport Clustered Light Grid");
             if (!m_Pipeline)
             {
@@ -718,7 +729,7 @@ namespace Engine
             const bool diagnosticView = rasterFrame.DebugVisualization.View != SceneDebugView::Lit;
             SpatialAntialiasingPass* const edgeCleanup =
                 m_EdgeCleanup.IsInitialized() && !diagnosticView ? &m_EdgeCleanup : nullptr;
-            Ref<ToneMapPassConstants> toneMapConstants = m_ToneMap.AcquireConstants(colorSettings, diagnosticView);
+            Ref<ToneMapPassConstants> toneMapConstants = m_ToneMap.AcquireConstants(projectColorSettings, diagnosticView);
             if (!toneMapConstants)
                 return false;
             std::string skyConstantsError;
@@ -924,6 +935,19 @@ namespace Engine
                     return false;
                 toneMapOutput = graph->AddTexture(description, RenderGraph::ResourceLifetimeKind::Imported);
             }
+            RenderGraph::PassHandle exposurePass;
+            if (m_Exposure.IsMetering())
+            {
+                exposurePass = graph->AddPass(
+                    "Scene Viewport Graph Exposure Metering", RHI::QueueType::Graphics);
+                graph->AddRead(exposurePass, hdrColor,
+                    RHI::ResourceState::ShaderResource, RHI::ShaderStage::Compute);
+                graph->SetPassCallback(exposurePass, [this, hdrColor](RenderGraph::ExecutionContext& context)
+                {
+                    RHI::Texture* graphHdr = context.GetTexture(hdrColor);
+                    return graphHdr && m_Exposure.Record(context.GetCommandList(), *graphHdr);
+                });
+            }
             const RenderGraph::PassHandle toneMapPass = graph->AddPass("Scene Viewport Graph Tone Map", RHI::QueueType::Graphics);
             graph->AddRead(toneMapPass, hdrColor, RHI::ResourceState::ShaderResource, RHI::ShaderStage::Pixel);
             graph->AddWrite(toneMapPass, toneMapOutput, RHI::ResourceState::RenderTarget);
@@ -999,6 +1023,8 @@ namespace Engine
                 : RenderGraph::ExecuteResult {};
             recordStage("D3D12 Viewport Graph Execute");
             if (Application::Get().GetSpecification().CommandLineArgs.HasFlag("--scene-viewport-render-graph-smoke")) Log::Info("RenderGraphRecordingV1 backend=D3D12 mode=", executeOptions.RecordingMode == FrameTaskExecutionMode::Parallel ? "worker" : "inline", " workerPasses=", executed.WorkerRecordedPassCount, " overlap=", executed.WorkerRecordingOverlapObserved ? "yes" : "no", " submitted=", executed.AcceptedPassCount, " result=", executed.Success ? "pass" : "fail");
+            const bool exposureMetered = m_Exposure.IsMetering();
+            m_Exposure.Submitted(compiled, executed, exposurePass);
             std::optional<RHI::CompletionToken> materialTextureToken;
             const auto compiledRaster = std::find_if(compiled.Passes.begin(), compiled.Passes.end(),
                 [lastMaterialPass](const RenderGraph::CompiledPass& pass)
@@ -1116,6 +1142,8 @@ namespace Engine
                 };
                 if (!transparentDraws.empty())
                     expectedPassNames.emplace_back("Scene Viewport Graph Transparency");
+                if (exposureMetered)
+                    expectedPassNames.emplace_back("Scene Viewport Graph Exposure Metering");
                 expectedPassNames.emplace_back("Scene Viewport Graph Tone Map");
                 if (edgeCleanup)
                     expectedPassNames.emplace_back("Scene Viewport Graph Spatial Antialiasing");
@@ -1180,14 +1208,15 @@ namespace Engine
                 Log::Info("SceneViewportRenderGraphV1 backend=D3D12 passes=",
                     compiled.Passes.size(),
                     " labels=light-payload-copy,primary-directional-shadow-map,clear,sky-atmosphere,raster,",
-                    transparentDraws.empty() ? "" : "transparency,", "tone-map,",
+                    transparentDraws.empty() ? "" : "transparency,",
+                    exposureMetered ? "exposure-metering," : "", "tone-map,",
                     edgeCleanup ? "spatial-antialiasing," : "",
                     debugOverlayConstants ? "debug-overlay," : "",
                     "output-handoff execution=pass reference=direct comparator=exact-byte-",
                     equivalent ? "pass" : "fail", " size=", width, "x", height,
                     " bytes=", graphReadback.Data.size());
-                Log::Info("SceneColorPipelineV2 backend=D3D12 sceneLinear=pre-exposed-finite-RGBA16F exposurePlacement=before-storage toneMapExposure=none finiteClamp=65504 manualExposureEV100=", colorSettings.ManualExposureEV100,
-                    " exposureMode=", ToString(colorSettings.ExposureMode),
+                Log::Info("SceneColorPipelineV2 backend=D3D12 sceneLinear=pre-exposed-finite-RGBA16F exposurePlacement=before-storage toneMapExposure=none finiteClamp=65504 manualExposureEV100=", projectColorSettings.ManualExposureEV100,
+                    " exposureMode=", ToString(projectColorSettings.ExposureMode),
                     " effectiveExposureEV100=", EffectiveExposureEV100(colorSettings),
                     " exposureScale=", ManualExposureScale(colorSettings),
                     " toneMap=Khronos-PBR-Neutral postToneMapSaturation=", colorSettings.PostToneMapSaturation,
@@ -1641,6 +1670,7 @@ namespace Engine
         Scope<TextureRuntimePublication> m_TextureRuntime;
         SkyAtmospherePass m_SkyAtmosphere;
         ToneMapPass m_ToneMap;
+        SceneExposurePass m_Exposure;
         SceneDebugOverlayPass m_DebugOverlay;
         // What runs, and the resolved request it came from. They differ when
         // edge cleanup could not start.

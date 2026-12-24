@@ -1986,9 +1986,14 @@ namespace Engine::RHI
                     {
                         D3D12_SHADER_RESOURCE_VIEW_DESC view {};
                         view.Format = TextureShaderResourceFormat(texture->GetDescription().TextureFormat);
-                        view.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D;
                         view.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
-                        view.Texture2D.MipLevels = texture->GetDescription().MipLevels;
+                        if (texture->GetDescription().SampleCount > 1)
+                            view.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2DMS;
+                        else
+                        {
+                            view.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D;
+                            view.Texture2D.MipLevels = texture->GetDescription().MipLevels;
+                        }
                         m_Device->CreateShaderResourceView(dynamic_cast<NVRHID3D12Texture*>(texture)->GetResource(), &view, handle);
                         handle.ptr += increment;
                     }

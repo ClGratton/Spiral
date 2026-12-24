@@ -145,6 +145,11 @@ namespace Engine
         output << "CameraApertureFNumber " << manifest.ColorPipelineSettings.CameraApertureFNumber << '\n';
         output << "CameraShutterSeconds " << manifest.ColorPipelineSettings.CameraShutterSeconds << '\n';
         output << "CameraISO " << manifest.ColorPipelineSettings.CameraISO << '\n';
+        output << "ExposureCompensation " << manifest.ColorPipelineSettings.ExposureCompensation << '\n';
+        output << "AutomaticMinimumEV100 " << manifest.ColorPipelineSettings.AutomaticMinimumEV100 << '\n';
+        output << "AutomaticMaximumEV100 " << manifest.ColorPipelineSettings.AutomaticMaximumEV100 << '\n';
+        output << "AdaptationSpeedBrighter " << manifest.ColorPipelineSettings.AdaptationSpeedBrighter << '\n';
+        output << "AdaptationSpeedDarker " << manifest.ColorPipelineSettings.AdaptationSpeedDarker << '\n';
         output << "SceneSampleCount " << manifest.SceneRendering.SampleCount << '\n';
         output << "SceneEdgeCleanup " << ToString(manifest.SceneRendering.Cleanup) << '\n';
         output << "SceneShadows " << (manifest.SceneRendering.Shadows ? "on" : "off") << '\n';
@@ -220,6 +225,15 @@ namespace Engine
         bool readCameraAperture = version < 6;
         bool readCameraShutter = version < 6;
         bool readCameraISO = version < 6;
+        // Format 9 adds the automatic exposure mode and its five values.
+        const std::pair<std::string_view, double*> automaticExposure[] = {
+            { "ExposureCompensation", &manifest.ColorPipelineSettings.ExposureCompensation },
+            { "AutomaticMinimumEV100", &manifest.ColorPipelineSettings.AutomaticMinimumEV100 },
+            { "AutomaticMaximumEV100", &manifest.ColorPipelineSettings.AutomaticMaximumEV100 },
+            { "AdaptationSpeedBrighter", &manifest.ColorPipelineSettings.AdaptationSpeedBrighter },
+            { "AdaptationSpeedDarker", &manifest.ColorPipelineSettings.AdaptationSpeedDarker }
+        };
+        size_t automaticExposureRead = version < 9 ? std::size(automaticExposure) : 0;
         bool readSceneSampleCount = version < 8;
         bool readSceneEdgeCleanup = version < 8;
         bool readSceneShadows = version < 8;
@@ -319,7 +333,8 @@ namespace Engine
             {
                 std::string mode;
                 if (!(input >> mode)
-                    || !ParseRendererExposureMode(mode, manifest.ColorPipelineSettings.ExposureMode))
+                    || !ParseRendererExposureMode(mode, manifest.ColorPipelineSettings.ExposureMode)
+                    || (version < 9 && manifest.ColorPipelineSettings.ExposureMode == RendererExposureMode::Automatic))
                     return fail("the ExposureMode is unknown");
                 readExposureMode = true;
             }
@@ -374,6 +389,14 @@ namespace Engine
                     return fail("the SceneShadowFilterTexels is not a whole number");
                 readSceneShadowFilterTexels = true;
             }
+            else if (const auto value = std::find_if(std::begin(automaticExposure), std::end(automaticExposure),
+                         [&key](const auto& entry) { return entry.first == key; });
+                version >= 9 && value != std::end(automaticExposure))
+            {
+                if (!(input >> *value->second))
+                    return fail("the " + key + " is not a finite number");
+                ++automaticExposureRead;
+            }
             else
                 return fail("the project manifest has an unknown key for this version: " + key);
 
@@ -386,6 +409,7 @@ namespace Engine
             && readExposureMode && readCameraAperture && readCameraShutter && readCameraISO
             && readSceneSampleCount && readSceneEdgeCleanup && readSceneShadows
             && readSceneShadowResolution && readSceneShadowFilterTexels
+            && automaticExposureRead == std::size(automaticExposure)
             && readProjectRevision && !manifest.ScenePath.empty() && !manifest.AssetRegistryPath.empty();
         if (!complete)
             return fail("the project manifest is missing a required key");
