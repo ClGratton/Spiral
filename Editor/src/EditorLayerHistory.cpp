@@ -106,6 +106,7 @@ std::shared_ptr<EditorLayer::HistoryState> EditorLayer::CaptureHistorySnapshot()
     state->CameraNearClip = m_CameraNearClip;
     state->CameraFarClip = m_CameraFarClip;
     state->ProjectColorPipelineSettings = m_ProjectColorPipelineSettings;
+    state->ProjectSceneRendering = m_ProjectSceneRendering;
     state->PrototypeMeshEntity = m_PrototypeMeshEntity;
     state->DirectionalLightEntity = m_DirectionalLightEntity;
     state->PlayerStartEntity = m_PlayerStartEntity;
@@ -115,10 +116,11 @@ std::shared_ptr<EditorLayer::HistoryState> EditorLayer::CaptureHistorySnapshot()
 
 bool EditorLayer::RestoreHistoryState(const HistoryState& state, bool preserveViewportCamera)
 {
-    if (!Engine::IsValidRendererColorPipelineSettings(state.ProjectColorPipelineSettings)
+    if (!Engine::IsValidSceneRenderingSettings(state.ProjectSceneRendering)
+        || !Engine::IsValidRendererColorPipelineSettings(state.ProjectColorPipelineSettings)
         || !Engine::Renderer::SetColorPipelineSettings(state.ProjectColorPipelineSettings))
     {
-        Engine::Log::Error("History restore rejected invalid project color pipeline settings");
+        Engine::Log::Error("History restore rejected invalid project color pipeline or rendering settings");
         return false;
     }
 
@@ -134,6 +136,8 @@ bool EditorLayer::RestoreHistoryState(const HistoryState& state, bool preserveVi
     Engine::Renderer::PublishArtifactResolvers(m_AssetRegistry, m_MaterialLibrary);
     m_SelectedEntity = state.SelectedEntity;
     m_ProjectColorPipelineSettings = state.ProjectColorPipelineSettings;
+    m_ProjectSceneRendering = state.ProjectSceneRendering;
+    PublishSceneRenderingSettings();
     // The special entities are tracked by id and travel with the snapshot; they are
     // never re-found by their editable names.
     m_PrototypeMeshEntity = m_ActiveScene.IsEntityValid(state.PrototypeMeshEntity) ? state.PrototypeMeshEntity : Engine::Entity {};

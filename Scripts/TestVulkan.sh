@@ -110,7 +110,7 @@ REQUIRED_MARKERS=(
     "receiverExclusions=deferred graphLabel=Scene-Primary-Directional-Shadow-Map result=pass"
     "SceneSkyAtmosphereV1 backend=Vulkan model=Preetham1999"
     "skyDome=procedural-fullscreen diffuseIrradiance=first-order-zonal graphLabel=Scene-Sky-Atmosphere result=pass"
-    "SceneViewportRenderGraphV1 backend=Vulkan passes=7 labels=light-payload-copy,primary-directional-shadow-map,clear,sky-atmosphere,raster,tone-map,output-handoff execution=pass reference=direct comparator=exact-byte-pass"
+    "SceneViewportRenderGraphV1 backend=Vulkan passes=8 labels=light-payload-copy,primary-directional-shadow-map,clear,sky-atmosphere,raster,tone-map,spatial-antialiasing,output-handoff execution=pass reference=direct comparator=exact-byte-pass"
     "SceneColorPipelineV2 backend=Vulkan sceneLinear=pre-exposed-finite-RGBA16F exposurePlacement=before-storage toneMapExposure=none finiteClamp=65504 manualExposureEV100=0"
     "ScenePreExposedHdrV1 backend=Vulkan placement=before-RGBA16F scale=exp2-negative-EV toneMapExposure=none finiteClamp=65504 hdrEV2=exact-half doubleApplication=rejected finiteEverywhere=pass singleApplication=pass result=pass"
     "SceneExposureControlV1 backend=Vulkan ev100=-2,0,+2 graph=exact-byte-pass monotonic=pass constants=immutable-retained-cached"
@@ -539,7 +539,7 @@ for ((ATTEMPT = 1; ATTEMPT <= ITERATIONS; ++ATTEMPT)); do
     fi
     GPU_TIMING_COUNT=0
     while IFS= read -r GPU_TIMING_LINE; do
-        if [[ "$GPU_TIMING_LINE" =~ frame=([0-9]+)[[:space:]]passes=(7|8)[[:space:]]wholeMs=[0-9]+([.][0-9]+)?[[:space:]]status=Ready[[:space:]]capability=GpuTimestamps[[:space:]]result=pass ]]; then
+        if [[ "$GPU_TIMING_LINE" =~ frame=([0-9]+)[[:space:]]passes=(7|8|9)[[:space:]]wholeMs=[0-9]+([.][0-9]+)?[[:space:]]status=Ready[[:space:]]capability=GpuTimestamps[[:space:]]result=pass ]]; then
             GPU_TIMING_FRAME="${BASH_REMATCH[1]}"
             GPU_TIMING_PASSES="${BASH_REMATCH[2]}"
             if grep -Eq "RenderGraphTimestampScopesV1 backend=Vulkan frame=${GPU_TIMING_FRAME} scopes=${GPU_TIMING_PASSES} raw=ready cpuWaitBetween=no result=pass" "$LOG_FILE"; then

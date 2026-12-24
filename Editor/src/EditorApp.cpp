@@ -1,5 +1,7 @@
 #include "EditorLayer.h"
 
+#include <cstdio>
+#include <string>
 #include <Engine.h>
 #include <Engine/Core/EntryPoint.h>
 #include <Engine/Renderer/FramePacingBenchmark.h>
@@ -27,6 +29,14 @@ Engine::Application* Engine::CreateApplication(ApplicationCommandLineArgs args)
     specification.Window.Headless = args.HasFlag("--headless");
     if (args.HasFlag("--renderer-vulkan") || args.HasFlag("--vulkan-render-smoke"))
         specification.Window.GraphicsAPI = WindowGraphicsAPI::None;
+    // Captures and GPU timings at a chosen resolution, for example --window-size=3310x1727.
+    const std::string windowSize(args.GetOptionValue("--window-size"));
+    if (unsigned width = 0, height = 0; std::sscanf(windowSize.c_str(), "%ux%u", &width, &height) == 2
+        && width >= 640 && height >= 360 && width <= 8192 && height <= 8192)
+    {
+        specification.Window.Width = width;
+        specification.Window.Height = height;
+    }
     const bool extendedSmoke = args.HasFlag("--asset-watch-smoke")
         || args.HasFlag("--gltf-import-smoke")
         || args.HasFlag("--material-asset-smoke")
@@ -52,7 +62,7 @@ Engine::Application* Engine::CreateApplication(ApplicationCommandLineArgs args)
     specification.MaxFrames = args.HasFlag("--live-d3d12-pipeline-rebuild-smoke") ? 900 : (args.HasFlag("--vulkan-render-smoke")
         ? 60
         : (args.HasFlag("--frame-pacing-benchmark") ? static_cast<Engine::u32>(benchmarkSamples + 30) : ((args.HasFlag("--presentation-policy-smoke") || args.HasFlag("--frame-lifecycle-telemetry-smoke") || args.HasFlag("--smooth-frametime-candidate-smoke")) ? 12
-            : (args.HasFlag("--scene-origin-raster-smoke") ? 5 : (args.HasFlag("--editor-control-mailbox-smoke") ? 5 : (extendedSmoke ? 4 : (args.HasFlag("--smoke-test") ? 2 : 0)))))));
+            : (args.HasFlag("--scene-rendering-settings-smoke") ? 48 : args.HasFlag("--scene-origin-raster-smoke") ? 5 : (args.HasFlag("--editor-control-mailbox-smoke") ? 5 : (extendedSmoke ? 4 : (args.HasFlag("--smoke-test") ? 2 : 0)))))));
 
     return new EditorApplication(specification);
 }

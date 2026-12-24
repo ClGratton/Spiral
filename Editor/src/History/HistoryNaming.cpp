@@ -66,6 +66,11 @@ namespace EditorHistory
             /* ColorIso */ { "Color Pipeline", "ISO" },
             /* ColorSaturation */ { "Color Pipeline", "Saturation" },
             /* ColorContrast */ { "Color Pipeline", "Contrast" },
+            /* RenderingMultisampling */ { "Rendering", "Multisampling" },
+            /* RenderingEdgeCleanup */ { "Rendering", "Edge Cleanup" },
+            /* RenderingShadows */ { "Rendering", "Shadows" },
+            /* RenderingShadowResolution */ { "Rendering", "Shadow Resolution" },
+            /* RenderingShadowFilter */ { "Rendering", "Shadow Edges" },
         };
         static_assert(sizeof(kInfo) / sizeof(kInfo[0]) == static_cast<size_t>(EditProperty::Count),
             "every EditProperty needs a label row");

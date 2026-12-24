@@ -36,6 +36,7 @@
 #include "Engine/Renderer/AsyncShaderPackageService.h"
 #include "Engine/Renderer/NVRHI/D3D12ViewportShaderReloadCoordinator.h"
 #include "Engine/Renderer/PortableShaderContract.h"
+#include "Engine/Renderer/ShaderLibrary.h"
 #include "Engine/Renderer/SlangShaderCompiler.h"
 #include "Engine/Renderer/SceneDebugOverlayPass.h"
 #include "Engine/Renderer/SceneRasterPreparation.h"
@@ -44,6 +45,8 @@
 #include "Engine/Renderer/SceneSurfaceConstants.h"
 #include "Engine/Renderer/SceneLightPayload.h"
 #include "Engine/Renderer/SceneMultisampling.h"
+#include "Engine/Renderer/SceneRenderingSettings.h"
+#include "Engine/Renderer/SpatialAntialiasingPass.h"
 #include "Engine/Renderer/MeshGpuResourceCache.h"
 #include "Engine/Renderer/TextureArtifactUploadPlan.h"
 #include "Engine/Renderer/TextureGpuResourceCache.h"
@@ -12986,6 +12989,167 @@ float4 main(VertexInput input) : SV_Position
                 "only single-mip attachments with a power-of-two count may be multisampled");
     }
 
+    bool TestSceneRenderingSettingsDefaultAndFallback()
+    {
+        using namespace Engine;
+        RHI::DeviceCapabilities capabilities;
+        capabilities.Formats = {
+            { RHI::Format::R16G16B16A16Float, RHI::FormatUsage::None, 7 },
+            { RHI::Format::D32Float, RHI::FormatUsage::None, 7 } };
+        const SceneRenderingSettings defaults;
+        const SceneRenderingStatus status = ResolveSceneRenderingSettings(defaults, capabilities);
+        SceneRenderingSettings eight = defaults;
+        eight.SampleCount = 8;
+        const SceneRenderingStatus fallback = ResolveSceneRenderingSettings(eight, capabilities);
+        const SceneRenderingStatus overridden = ResolveSceneRenderingSettings(defaults, capabilities, "1", "none");
+        const SceneRenderingStatus badOverride = ResolveSceneRenderingSettings(defaults, capabilities, "", "taa");
+        SceneRenderingSettings badCount = defaults;
+        badCount.SampleCount = 3;
+        SceneRenderingSettings badShadow = defaults;
+        badShadow.ShadowResolution = 1000;
+        const SceneRenderingSettings before = Renderer::GetSceneRenderingSettings();
+        return Expect(defaults.SampleCount == 4 && defaults.Cleanup == SceneEdgeCleanup::Cmaa2
+                && status.Active == defaults && status.Fallback.empty()
+                && before == defaults, "the default is 4x multisampling together with CMAA2")
+            && Expect(fallback.Active.SampleCount == 4 && !fallback.Fallback.empty()
+                && fallback.Active.Cleanup == SceneEdgeCleanup::Cmaa2,
+                "an unsupported count falls back and says so")
+            && Expect(overridden.Active.SampleCount == 1 && overridden.Active.Cleanup == SceneEdgeCleanup::None
+                && !overridden.Fallback.empty() && badOverride.Active == defaults,
+                "a valid command-line override wins and an invalid one is ignored")
+            && Expect(!Renderer::SetSceneRenderingSettings(badCount) && !Renderer::SetSceneRenderingSettings(badShadow)
+                && Renderer::GetSceneRenderingSettings() == before, "invalid settings are rejected unchanged");
+    }
+
+    // The register layout below is what both compute recorders bind.
+    bool TestSpatialAntialiasingShadersCompileWithTheirLayout()
+    {
+        using namespace Engine;
+        for (const SceneEdgeCleanup method : { SceneEdgeCleanup::Cmaa2, SceneEdgeCleanup::Fxaa })
+        {
+            const ShaderSourceFile source = ShaderLibrary::LoadSource(
+                GetSpatialAntialiasingShaderPath(method), "Spatial antialiasing test");
+            if (!Expect(source.Status == ShaderSourceStatus::Loaded, "spatial antialiasing source loads"))
+                return false;
+            SlangShaderCompiler compiler(std::filesystem::path("output") / "cache" / "shaders");
+            for (const char* entryPoint : GetSpatialAntialiasingEntryPoints(method))
+            {
+                const PortableShaderRequest request =
+                    MakeSpatialAntialiasingShaderRequest(source, method, entryPoint);
+                const PortableShaderPackage package = compiler.Compile(request);
+                std::string error;
+                const bool valid = PortableShaderContract::ValidatePackage(request, package, error);
+                for (const PortableShaderDiagnostic& diagnostic : package.Diagnostics)
+                    if (!valid)
+                        std::cerr << "  " << diagnostic.Target << ": " << diagnostic.Message << '\n';
+                if (!Expect(valid, std::string(entryPoint) + ": " + error))
+                    return false;
+            }
+        }
+        return true;
+    }
+
+    bool TestComputeDispatchContract()
+    {
+        using namespace Engine::RHI;
+        class TestShader final : public Shader
+        {
+        public:
+            explicit TestShader(ShaderDescription description) : m_Description(std::move(description)) {}
+            const ShaderDescription& GetDescription() const override { return m_Description; }
+        private:
+            ShaderDescription m_Description;
+        };
+        class TestPipeline final : public Pipeline
+        {
+        public:
+            explicit TestPipeline(PipelineDescription description) : m_Description(std::move(description)) {}
+            const PipelineDescription& GetDescription() const override { return m_Description; }
+        private:
+            PipelineDescription m_Description;
+        };
+        class TestTexture final : public Texture
+        {
+        public:
+            explicit TestTexture(TextureDescription description) : m_Description(std::move(description)) {}
+            const TextureDescription& GetDescription() const override { return m_Description; }
+        private:
+            TextureDescription m_Description;
+        };
+        class TestBuffer final : public Buffer
+        {
+        public:
+            explicit TestBuffer(BufferDescription description) : m_Description(std::move(description)) {}
+            const BufferDescription& GetDescription() const override { return m_Description; }
+            void* Map() override { return nullptr; }
+            void Unmap() override {}
+        private:
+            BufferDescription m_Description;
+        };
+        ShaderDescription description;
+        description.Stage = ShaderStage::Compute;
+        description.Reflection = {
+            { "Source", 't', 0, 0, ShaderStage::Compute, "Texture2D", "float32x4", 1, 0, 1, 4 },
+            { "Output", 'u', 0, 0, ShaderStage::Compute, "RWTexture2D", "float32x4", 1, 0, 1, 4 },
+            { "Counters", 'u', 1, 0, ShaderStage::Compute, "RWByteAddressBuffer", "unknown", 1, 0, 0, 0 } };
+        TestShader shader(description);
+        PipelineDescription pipelineDescription;
+        pipelineDescription.Type = PipelineType::Compute;
+        pipelineDescription.ComputeShader = &shader;
+        TestPipeline pipeline(pipelineDescription);
+        ShaderDescription withConstants = description;
+        withConstants.Reflection.push_back({ "Constants", 'b', 0, 0, ShaderStage::Compute, "ConstantBuffer", "struct{}", 1, 16, 0, 0 });
+        TestShader constantsShader(withConstants);
+        PipelineDescription constantsPipeline = pipelineDescription;
+        constantsPipeline.ComputeShader = &constantsShader;
+        ShaderDescription gap = description;
+        gap.Reflection[2].Register = 2;
+        TestShader gapShader(gap);
+        PipelineDescription gapPipeline = pipelineDescription;
+        gapPipeline.ComputeShader = &gapShader;
+
+        TextureDescription textureDescription;
+        textureDescription.Usage = TextureUsage::ShaderResource;
+        TestTexture source(textureDescription);
+        textureDescription.Usage = TextureUsage::UnorderedAccess;
+        TestTexture output(textureDescription);
+        BufferDescription bufferDescription;
+        bufferDescription.SizeBytes = 16;
+        bufferDescription.Usage = BufferUsage::Storage;
+        TestBuffer counters(bufferDescription);
+        bufferDescription.Usage = static_cast<BufferUsage>(
+            static_cast<Engine::u32>(BufferUsage::Storage) | static_cast<Engine::u32>(BufferUsage::IndirectArgs));
+        TestBuffer arguments(bufferDescription);
+
+        ComputeDispatch valid;
+        valid.ComputePipeline = &pipeline;
+        valid.SampledTextures = { &source };
+        valid.Storage = { { &output, nullptr }, { nullptr, &counters } };
+        ComputeDispatch indirect = valid;
+        indirect.IndirectArguments = &arguments;
+        ComputeDispatch swapped = valid;
+        std::swap(swapped.Storage[0], swapped.Storage[1]);
+        ComputeDispatch missing = valid;
+        missing.Storage.pop_back();
+        ComputeDispatch readOnlyOutput = valid;
+        readOnlyOutput.Storage[0].StorageTexture = &source;
+        ComputeDispatch empty = valid;
+        empty.GroupCount[1] = 0;
+        ComputeDispatch notIndirect = valid;
+        notIndirect.IndirectArguments = &counters;
+        ComputeDispatch aliased = indirect;
+        aliased.Storage[1].StorageBuffer = &arguments;
+        return Expect(IsValidComputePipeline(pipelineDescription) && !IsValidComputePipeline(constantsPipeline)
+                && !IsValidComputePipeline(gapPipeline),
+                "a compute layout is consecutive textures and storage only")
+            && Expect(IsValidComputeDispatch(valid) && IsValidComputeDispatch(indirect),
+                "complete direct and indirect dispatches are valid")
+            && Expect(!IsValidComputeDispatch(swapped) && !IsValidComputeDispatch(missing)
+                && !IsValidComputeDispatch(readOnlyOutput) && !IsValidComputeDispatch(empty)
+                && !IsValidComputeDispatch(notIndirect) && !IsValidComputeDispatch(aliased),
+                "wrong kinds, counts, usages, empty groups and an aliased argument buffer are rejected");
+    }
+
     bool TestFixedReadOnlyStructuredBufferBindingContract()
     {
         using namespace Engine::RHI;
@@ -14149,6 +14313,9 @@ int main(int argc, char** argv)
         FAST_TEST("Frame timing capability group rejects invalid timestamp lifecycle", TestFrameTimingCapabilityGroupRejectsInvalidTimestampLifecycle),
         FAST_TEST("Transient capability group selects placed aliasing only when both RHI features are usable", TestTransientCapabilityGroupSelectsPlacedAliasingOnlyWhenBothRhiFeaturesAreUsable),
         FAST_TEST("Scene sample count selection falls back to supported counts", TestSceneSampleCountSelectionFallsBackToSupportedCounts),
+        FAST_TEST("Scene rendering settings default and fallback", TestSceneRenderingSettingsDefaultAndFallback),
+        FAST_TEST("Spatial antialiasing shaders compile with their layout", TestSpatialAntialiasingShadersCompileWithTheirLayout),
+        FAST_TEST("Compute dispatch contract", TestComputeDispatchContract),
         FAST_TEST("Transient capability group selects GPU-retired non-aliased fallback", TestTransientCapabilityGroupSelectsGpuRetiredNonAliasedFallback)
     };
 #undef INTEGRATION_TEST

@@ -141,6 +141,10 @@ private:
     void PublishFramePacingPolicy();
     void PublishPresentationPolicy();
     void PublishColorPipelineSettings();
+    void PublishSceneRenderingSettings();
+    void DrawSceneRenderingSettings();
+    bool ApplyProjectSceneRenderingSettings(const Engine::SceneRenderingSettings& settings,
+        EditorHistory::EditProperty property);
     Engine::EntityId GetSceneDebugSelectedEntityId() const;
     bool PublishSceneDebugVisualization();
     bool PublishProjectColorPipelineSettings(
@@ -161,6 +165,7 @@ private:
     void RunSceneRenderSnapshotSmoke();
     void RunFramePacingPolicySmoke();
     void RunColorPipelineSettingsSmoke();
+    void RunSceneRenderingSettingsSmoke();
     void RunEditorSettingsSmoke();
     void RunViewportNavigationSmoke();
     void RunPresentationPolicySmoke();
@@ -387,6 +392,8 @@ private:
     bool m_FramePacingPolicySmokeCompleted = false;
     bool m_ColorPipelineSettingsSmokeRequested = false;
     bool m_ColorPipelineSettingsSmokeCompleted = false;
+    Engine::u32 m_SceneRenderingSmokeStep = 0;
+    Engine::u32 m_SceneRenderingSmokeFrames = 0;
     bool m_EditorSettingsSmokeRequested = false;
     bool m_EditorSettingsSmokeCompleted = false;
     bool m_ViewportNavigationSmokeRequested = false;
@@ -436,6 +443,7 @@ private:
     Engine::FramePacingPolicy m_ProjectFramePacingPolicy;
     Engine::PresentationPolicy m_ProjectPresentationPolicy = Engine::PresentationPolicy::Synchronized;
     Engine::RendererColorPipelineSettings m_ProjectColorPipelineSettings = Engine::NewProjectColorPipelineSettings();
+    Engine::SceneRenderingSettings m_ProjectSceneRendering;
     // Command-line policy is session-only; project serialization always keeps
     // the project-owned request intact.
     std::optional<Engine::PresentationPolicy> m_RuntimePresentationPolicyOverride;

@@ -74,6 +74,11 @@ namespace EditorHistory
         ColorIso,
         ColorSaturation,
         ColorContrast,
+        RenderingMultisampling,
+        RenderingEdgeCleanup,
+        RenderingShadows,
+        RenderingShadowResolution,
+        RenderingShadowFilter,
         Count
     };
 

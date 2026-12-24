@@ -176,6 +176,11 @@ namespace SpiralTests
             { EditProperty::ColorIso, "Project", "Edit Color Pipeline.ISO of Project" },
             { EditProperty::ColorSaturation, "Project", "Edit Color Pipeline.Saturation of Project" },
             { EditProperty::ColorContrast, "Project", "Edit Color Pipeline.Contrast of Project" },
+            { EditProperty::RenderingMultisampling, "Project", "Edit Rendering.Multisampling of Project" },
+            { EditProperty::RenderingEdgeCleanup, "Project", "Edit Rendering.Edge Cleanup of Project" },
+            { EditProperty::RenderingShadows, "Project", "Edit Rendering.Shadows of Project" },
+            { EditProperty::RenderingShadowResolution, "Project", "Edit Rendering.Shadow Resolution of Project" },
+            { EditProperty::RenderingShadowFilter, "Project", "Edit Rendering.Shadow Edges of Project" },
         };
         // The table covers every property exactly once: None is unnamed and Count is the size.
         check.Expect(sizeof(rows) / sizeof(rows[0]) == static_cast<size_t>(EditProperty::Count) - 1,
@@ -360,6 +365,10 @@ namespace SpiralTests
             { "material sampler emissive", [&](EditorHistoryState& s) { material(s)->Samplers.Emissive = Engine::MaterialTextureSampler::PointClamp; } },
             { "material sampler opacity", [&](EditorHistoryState& s) { material(s)->Samplers.Opacity = Engine::MaterialTextureSampler::PointClamp; } },
             { "material sampler callisto", [&](EditorHistoryState& s) { material(s)->Samplers.CallistoControl = Engine::MaterialTextureSampler::PointClamp; } },
+            { "rendering samples", [&](EditorHistoryState& s) { s.ProjectSceneRendering.SampleCount = 2; } },
+            { "rendering cleanup", [&](EditorHistoryState& s) {
+                  s.ProjectSceneRendering.Cleanup = Engine::SceneEdgeCleanup::Fxaa; } },
+            { "rendering shadows", [&](EditorHistoryState& s) { s.ProjectSceneRendering.Shadows = false; } },
             { "color manual exposure", [&](EditorHistoryState& s) { s.ProjectColorPipelineSettings.ManualExposureEV100 = 1.0; } },
             { "color saturation", [&](EditorHistoryState& s) { s.ProjectColorPipelineSettings.PostToneMapSaturation = 1.5; } },
             { "color contrast", [&](EditorHistoryState& s) { s.ProjectColorPipelineSettings.PostToneMapContrast = 1.5; } },

@@ -100,8 +100,8 @@ namespace
     }
 
     // Hand-written independent oracle for the current format. Not produced by the code under test.
-    constexpr std::string_view kGoldenV7 =
-        "SpiralProject 7\n"
+    constexpr std::string_view kGoldenV8 =
+        "SpiralProject 8\n"
         "Scene \"Scenes/Main.spiral\"\n"
         "AssetRegistry \"Assets/assets.spiralassets\"\n"
         "FabReceipts \"Assets/Fab/receipts.spiralfab\"\n"
@@ -115,7 +115,12 @@ namespace
         "ExposureMode CameraCalibration\n"
         "CameraApertureFNumber 2\n"
         "CameraShutterSeconds 0.25\n"
-        "CameraISO 200\n";
+        "CameraISO 200\n"
+        "SceneSampleCount 2\n"
+        "SceneEdgeCleanup fxaa\n"
+        "SceneShadows off\n"
+        "SceneShadowResolution 2048\n"
+        "SceneShadowFilterTexels 5\n";
 
     ProjectManifest GoldenManifest()
     {
@@ -133,6 +138,7 @@ namespace
         manifest.ColorPipelineSettings.CameraApertureFNumber = 2.0;
         manifest.ColorPipelineSettings.CameraShutterSeconds = 0.25;
         manifest.ColorPipelineSettings.CameraISO = 200.0;
+        manifest.SceneRendering = { 2, SceneEdgeCleanup::Fxaa, false, 2048, 5 };
         return manifest;
     }
 
@@ -203,16 +209,16 @@ namespace SpiralTests
             }
         };
 
-        // ----- format 7 golden, both directions -----
+        // ----- format 8 golden, both directions -----
         std::string bytes;
         std::string error;
         const ProjectManifest golden = GoldenManifest();
-        Check(SerializeProjectManifest(golden, bytes, error) && bytes == kGoldenV7,
-            "format 7 serializes to the hand-written golden bytes");
+        Check(SerializeProjectManifest(golden, bytes, error) && bytes == kGoldenV8,
+            "format 8 serializes to the hand-written golden bytes");
         ProjectManifest parsed;
-        Check(DeserializeProjectManifest(kGoldenV7, parsed, error) && parsed == golden,
-            "format 7 golden parses to the expected fields");
-        std::string reordered(kGoldenV7);
+        Check(DeserializeProjectManifest(kGoldenV8, parsed, error) && parsed == golden,
+            "format 8 golden parses to the expected fields");
+        std::string reordered(kGoldenV8);
         ReplaceOnce(reordered, "ProjectRevision 3\n", "");
         reordered += "ProjectRevision 3\n";
         ProjectManifest reorderedParsed;
@@ -224,50 +230,72 @@ namespace SpiralTests
         {
             std::string_view Name;
             std::string_view Text;
-            std::string_view ExpectedV7;
+            std::string_view ExpectedV8;
         };
         const Migration migrations[] = {
             { "v1",
                 "SpiralProject 1\nScene \"legacy.spiral\"\nAssetRegistry \"legacy.spiralassets\"\n",
-                "SpiralProject 7\nScene \"legacy.spiral\"\nAssetRegistry \"legacy.spiralassets\"\nProjectRevision 0\n"
+                "SpiralProject 8\nScene \"legacy.spiral\"\nAssetRegistry \"legacy.spiralassets\"\nProjectRevision 0\n"
                 "FramePacingMode Responsive\nFramePacingTargetFps 60\nPresentationPolicy Synchronized\n"
                 "ManualExposureEV100 0\nPostToneMapSaturation 1\nPostToneMapContrast 1\n"
-                "ExposureMode ManualEV100\nCameraApertureFNumber 1\nCameraShutterSeconds 1\nCameraISO 100\n" },
+                "ExposureMode ManualEV100\nCameraApertureFNumber 1\nCameraShutterSeconds 1\nCameraISO 100\n"
+                "SceneSampleCount 4\nSceneEdgeCleanup cmaa2\nSceneShadows on\n"
+                "SceneShadowResolution 1024\nSceneShadowFilterTexels 3\n" },
             { "v3",
                 "SpiralProject 3\nScene \"v3.spiral\"\nAssetRegistry \"v3.spiralassets\"\n"
                 "FramePacingMode SmoothFrametime\nFramePacingTargetFps 90\nPresentationPolicy TearingAllowed\n",
-                "SpiralProject 7\nScene \"v3.spiral\"\nAssetRegistry \"v3.spiralassets\"\nProjectRevision 0\n"
+                "SpiralProject 8\nScene \"v3.spiral\"\nAssetRegistry \"v3.spiralassets\"\nProjectRevision 0\n"
                 "FramePacingMode SmoothFrametime\nFramePacingTargetFps 90\nPresentationPolicy TearingAllowed\n"
                 "ManualExposureEV100 0\nPostToneMapSaturation 1\nPostToneMapContrast 1\n"
-                "ExposureMode ManualEV100\nCameraApertureFNumber 1\nCameraShutterSeconds 1\nCameraISO 100\n" },
+                "ExposureMode ManualEV100\nCameraApertureFNumber 1\nCameraShutterSeconds 1\nCameraISO 100\n"
+                "SceneSampleCount 4\nSceneEdgeCleanup cmaa2\nSceneShadows on\n"
+                "SceneShadowResolution 1024\nSceneShadowFilterTexels 3\n" },
             { "v5",
                 "SpiralProject 5\nScene \"v5.spiral\"\nAssetRegistry \"v5.spiralassets\"\n"
                 "FramePacingMode Responsive\nFramePacingTargetFps 60\nPresentationPolicy Synchronized\n"
                 "ManualExposureEV100 -1\nPostToneMapSaturation 0.25\nPostToneMapContrast 1.5\n",
-                "SpiralProject 7\nScene \"v5.spiral\"\nAssetRegistry \"v5.spiralassets\"\nProjectRevision 0\n"
+                "SpiralProject 8\nScene \"v5.spiral\"\nAssetRegistry \"v5.spiralassets\"\nProjectRevision 0\n"
                 "FramePacingMode Responsive\nFramePacingTargetFps 60\nPresentationPolicy Synchronized\n"
                 "ManualExposureEV100 -1\nPostToneMapSaturation 0.25\nPostToneMapContrast 1.5\n"
-                "ExposureMode ManualEV100\nCameraApertureFNumber 1\nCameraShutterSeconds 1\nCameraISO 100\n" },
+                "ExposureMode ManualEV100\nCameraApertureFNumber 1\nCameraShutterSeconds 1\nCameraISO 100\n"
+                "SceneSampleCount 4\nSceneEdgeCleanup cmaa2\nSceneShadows on\n"
+                "SceneShadowResolution 1024\nSceneShadowFilterTexels 3\n" },
             // The checked-in default project as the previous writer produced it.
             { "v6 default project",
                 "SpiralProject 6\nScene \"output/scenes/sample.spiral\"\nAssetRegistry \"output/assets/sample.assets\"\n"
                 "FramePacingMode Responsive\nFramePacingTargetFps 60\nPresentationPolicy Synchronized\n"
                 "ManualExposureEV100 0\nPostToneMapSaturation 1\nPostToneMapContrast 1\n"
                 "ExposureMode ManualEV100\nCameraApertureFNumber 1\nCameraShutterSeconds 1\nCameraISO 100\n",
-                "SpiralProject 7\nScene \"output/scenes/sample.spiral\"\nAssetRegistry \"output/assets/sample.assets\"\n"
+                "SpiralProject 8\nScene \"output/scenes/sample.spiral\"\nAssetRegistry \"output/assets/sample.assets\"\n"
                 "ProjectRevision 0\n"
                 "FramePacingMode Responsive\nFramePacingTargetFps 60\nPresentationPolicy Synchronized\n"
                 "ManualExposureEV100 0\nPostToneMapSaturation 1\nPostToneMapContrast 1\n"
-                "ExposureMode ManualEV100\nCameraApertureFNumber 1\nCameraShutterSeconds 1\nCameraISO 100\n" },
+                "ExposureMode ManualEV100\nCameraApertureFNumber 1\nCameraShutterSeconds 1\nCameraISO 100\n"
+                "SceneSampleCount 4\nSceneEdgeCleanup cmaa2\nSceneShadows on\n"
+                "SceneShadowResolution 1024\nSceneShadowFilterTexels 3\n" },
             { "v6 camera calibration",
                 "SpiralProject 6\nScene \"v6.spiral\"\nAssetRegistry \"v6.spiralassets\"\n"
                 "FramePacingMode Responsive\nFramePacingTargetFps 60\nPresentationPolicy Synchronized\n"
                 "ManualExposureEV100 -1\nPostToneMapSaturation 0.25\nPostToneMapContrast 1.5\n"
                 "ExposureMode CameraCalibration\nCameraApertureFNumber 2\nCameraShutterSeconds 0.25\nCameraISO 200\n",
-                "SpiralProject 7\nScene \"v6.spiral\"\nAssetRegistry \"v6.spiralassets\"\nProjectRevision 0\n"
+                "SpiralProject 8\nScene \"v6.spiral\"\nAssetRegistry \"v6.spiralassets\"\nProjectRevision 0\n"
                 "FramePacingMode Responsive\nFramePacingTargetFps 60\nPresentationPolicy Synchronized\n"
                 "ManualExposureEV100 -1\nPostToneMapSaturation 0.25\nPostToneMapContrast 1.5\n"
-                "ExposureMode CameraCalibration\nCameraApertureFNumber 2\nCameraShutterSeconds 0.25\nCameraISO 200\n" },
+                "ExposureMode CameraCalibration\nCameraApertureFNumber 2\nCameraShutterSeconds 0.25\nCameraISO 200\n"
+                "SceneSampleCount 4\nSceneEdgeCleanup cmaa2\nSceneShadows on\n"
+                "SceneShadowResolution 1024\nSceneShadowFilterTexels 3\n" },
+            // Format 7 had every key except the scene rendering settings.
+            { "v7",
+                "SpiralProject 7\nScene \"v7.spiral\"\nAssetRegistry \"v7.spiralassets\"\nProjectRevision 0\n"
+                "FramePacingMode Responsive\nFramePacingTargetFps 60\nPresentationPolicy Synchronized\n"
+                "ManualExposureEV100 0\nPostToneMapSaturation 1\nPostToneMapContrast 1\n"
+                "ExposureMode ManualEV100\nCameraApertureFNumber 1\nCameraShutterSeconds 1\nCameraISO 100\n",
+                "SpiralProject 8\nScene \"v7.spiral\"\nAssetRegistry \"v7.spiralassets\"\nProjectRevision 0\n"
+                "FramePacingMode Responsive\nFramePacingTargetFps 60\nPresentationPolicy Synchronized\n"
+                "ManualExposureEV100 0\nPostToneMapSaturation 1\nPostToneMapContrast 1\n"
+                "ExposureMode ManualEV100\nCameraApertureFNumber 1\nCameraShutterSeconds 1\nCameraISO 100\n"
+                "SceneSampleCount 4\nSceneEdgeCleanup cmaa2\nSceneShadows on\n"
+                "SceneShadowResolution 1024\nSceneShadowFilterTexels 3\n" },
         };
         for (const Migration& migration : migrations)
         {
@@ -277,8 +305,8 @@ namespace SpiralTests
             Check(parsedOk && migrated.FabReceiptsPath.empty() && migrated.ProjectRevision == 0,
                 std::string(migration.Name) + " migrates to no receipts and revision 0");
             Check(parsedOk && SerializeProjectManifest(migrated, migratedBytes, error)
-                    && migratedBytes == migration.ExpectedV7,
-                std::string(migration.Name) + " serializes to the hand-written format 7 golden");
+                    && migratedBytes == migration.ExpectedV8,
+                std::string(migration.Name) + " serializes to the hand-written format 8 golden");
             ProjectManifest again;
             std::string againBytes;
             Check(parsedOk && DeserializeProjectManifest(migratedBytes, again, error) && again == migrated
@@ -306,7 +334,7 @@ namespace SpiralTests
             Check(rejected && !rejectError.empty() && target == sentinel,
                 std::string("rejects transactionally: ") + std::string(name));
         };
-        const std::string valid(kGoldenV7);
+        const std::string valid(kGoldenV8);
         const auto Mutated = [&valid](std::string_view from, std::string_view to)
         {
             std::string text = valid;
@@ -316,13 +344,13 @@ namespace SpiralTests
 
         Rejects("empty input", "");
         Rejects("magic only", "SpiralProject");
-        Rejects("future version", Mutated("SpiralProject 7", "SpiralProject 8"));
-        Rejects("version zero", Mutated("SpiralProject 7", "SpiralProject 0"));
-        Rejects("leading-zero version", Mutated("SpiralProject 7", "SpiralProject 07"));
-        Rejects("version with suffix", Mutated("SpiralProject 7", "SpiralProject 7x"));
+        Rejects("future version", Mutated("SpiralProject 8", "SpiralProject 9"));
+        Rejects("version zero", Mutated("SpiralProject 8", "SpiralProject 0"));
+        Rejects("leading-zero version", Mutated("SpiralProject 8", "SpiralProject 08"));
+        Rejects("version with suffix", Mutated("SpiralProject 8", "SpiralProject 8x"));
         Rejects("wrong magic", Mutated("SpiralProject", "SpiralProjecT"));
 
-        // Every strict prefix of a format 7 file is rejected, including a cut inside the
+        // Every strict prefix of a format 8 file is rejected, including a cut inside the
         // last number, which would otherwise be a valid shorter number.
         size_t acceptedPrefixes = 0;
         for (size_t length = 0; length < valid.size(); ++length)
@@ -333,7 +361,7 @@ namespace SpiralTests
                 || !(target == sentinel))
                 ++acceptedPrefixes;
         }
-        Check(acceptedPrefixes == 0, "every truncated prefix of a format 7 manifest is rejected");
+        Check(acceptedPrefixes == 0, "every truncated prefix of a format 8 manifest is rejected");
 
         Rejects("duplicate Scene", valid + "Scene \"other.spiral\"\n");
         Rejects("duplicate ProjectRevision", valid + "ProjectRevision 4\n");
@@ -345,10 +373,10 @@ namespace SpiralTests
             std::string(migrations[3].Text) + "ProjectRevision 1\n");
         Rejects("format 6 with FabReceipts",
             std::string(migrations[3].Text) + "FabReceipts \"Assets/Fab/r.spiralfab\"\n");
-        Rejects("format 7 without ProjectRevision", Mutated("ProjectRevision 3\n", ""));
-        Rejects("format 7 without FramePacingMode", Mutated("FramePacingMode SmoothFrametime\n", ""));
-        Rejects("format 7 without AssetRegistry", Mutated("AssetRegistry \"Assets/assets.spiralassets\"\n", ""));
-        Rejects("format 7 without trailing newline", valid.substr(0, valid.size() - 1));
+        Rejects("format 8 without ProjectRevision", Mutated("ProjectRevision 3\n", ""));
+        Rejects("format 8 without FramePacingMode", Mutated("FramePacingMode SmoothFrametime\n", ""));
+        Rejects("format 8 without AssetRegistry", Mutated("AssetRegistry \"Assets/assets.spiralassets\"\n", ""));
+        Rejects("format 8 without trailing newline", valid.substr(0, valid.size() - 1));
 
         for (const char* revision : { "01", "-1", "1.5", "0x10", "18446744073709551615", "18446744073709551616", "abc" })
             Rejects(std::string("ProjectRevision ") + revision, Mutated("ProjectRevision 3", std::string("ProjectRevision ") + revision));
@@ -362,6 +390,16 @@ namespace SpiralTests
         Rejects("smooth fps above range", Mutated("FramePacingTargetFps 144", "FramePacingTargetFps 1001"));
         Rejects("saturation above range", Mutated("PostToneMapSaturation 0.25", "PostToneMapSaturation 2.25"));
         Rejects("iso zero", Mutated("CameraISO 200", "CameraISO 0"));
+        Rejects("format 8 without SceneSampleCount", Mutated("SceneSampleCount 2\n", ""));
+        Rejects("format 7 with a scene rendering key",
+            std::string(migrations[5].Text) + "SceneSampleCount 4\n");
+        for (const char* count : { "0", "3", "16", "-2", "2x", "4294967298" })
+            Rejects(std::string("SceneSampleCount ") + count,
+                Mutated("SceneSampleCount 2", std::string("SceneSampleCount ") + count));
+        Rejects("unknown edge cleanup", Mutated("SceneEdgeCleanup fxaa", "SceneEdgeCleanup taa"));
+        Rejects("unknown shadows value", Mutated("SceneShadows off", "SceneShadows 1"));
+        Rejects("shadow resolution", Mutated("SceneShadowResolution 2048", "SceneShadowResolution 1000"));
+        Rejects("shadow filter", Mutated("SceneShadowFilterTexels 5", "SceneShadowFilterTexels 7"));
         Rejects("unknown presentation policy", Mutated("TearingAllowed", "NotAPolicy"));
         Rejects("unknown exposure mode", Mutated("CameraCalibration", "AperturePriority"));
         Rejects("unknown frame pacing mode", Mutated("SmoothFrametime", "Turbo"));
@@ -423,7 +461,7 @@ namespace SpiralTests
             return false;
         const std::filesystem::path file = root.Path() / "round.spiralproject";
         bool durable = false;
-        Check(StoreProjectManifest(file, golden, error, &durable) && ReadAll(file) == kGoldenV7,
+        Check(StoreProjectManifest(file, golden, error, &durable) && ReadAll(file) == kGoldenV8,
             "Store writes the golden bytes");
         ProjectManifest loaded;
         Check(LoadProjectManifest(file, loaded, error) && loaded == golden, "Load reads what Store wrote");

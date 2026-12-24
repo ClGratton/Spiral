@@ -15,12 +15,13 @@
 
 #include <algorithm>
 #include <cctype>
-#include <cstdio>
 #include <cmath>
+#include <cstdio>
 #include <filesystem>
 #include <fstream>
 #include <iomanip>
 #include <limits>
+#include <span>
 #include <sstream>
 #include <stdexcept>
 #include <system_error>
@@ -454,6 +455,7 @@ void EditorLayer::OnAttach()
     PublishFramePacingPolicy();
     PublishPresentationPolicy();
     PublishColorPipelineSettings();
+    PublishSceneRenderingSettings();
     SyncEditorCameraStateFromMainCamera(true);
     ResetFusionNavigationPivotFromSelectionOrScene();
     m_FramePacingNavigationTraceEnabled = args.HasFlag("--frame-pacing-benchmark");
@@ -630,6 +632,7 @@ void EditorLayer::OnUpdate(Engine::Timestep timestep)
     PublishFramePacingPolicy();
     PublishPresentationPolicy();
     PublishColorPipelineSettings();
+    PublishSceneRenderingSettings();
     RunPresentationPolicySmoke();
 
     RunAssetWatchSmokeMutation();
@@ -639,6 +642,7 @@ void EditorLayer::OnUpdate(Engine::Timestep timestep)
     RunSceneAuthoringSmoke();
     RunFramePacingPolicySmoke();
     RunColorPipelineSettingsSmoke();
+    RunSceneRenderingSettingsSmoke();
     RunEditorSettingsSmoke();
     RunViewportNavigationSmoke();
     RunViewportClickSmoke();
@@ -3513,8 +3517,15 @@ void EditorLayer::DrawMainMenuBar()
         ImGui::EndMenu();
     }
 
+    // Lets an automated capture show the panel without synthetic input.
+    static const bool showProjectSettings = Engine::Application::Get().GetSpecification()
+        .CommandLineArgs.HasFlag("--show-project-settings");
+    if (showProjectSettings && !ImGui::IsPopupOpen("Settings"))
+        ImGui::OpenPopup("Settings");
     if (ImGui::BeginMenu("Settings"))
     {
+        if (showProjectSettings && !ImGui::IsPopupOpen("Project Settings"))
+            ImGui::OpenPopup("Project Settings");
         if (ImGui::BeginMenu("Project Settings"))
         {
             ImGui::TextUnformatted("Frame Pacing");
@@ -3562,6 +3573,9 @@ void EditorLayer::DrawMainMenuBar()
             if (!Engine::IsValidSmoothTargetFramesPerSecond(target))
                 ImGui::TextDisabled("Target must be finite and between %.0f and %.0f FPS; current saved value remains unchanged.",
                     Engine::kMinimumSmoothTargetFramesPerSecond, Engine::kMaximumSmoothTargetFramesPerSecond);
+
+            ImGui::Separator();
+            DrawSceneRenderingSettings();
 
             ImGui::Separator();
             ImGui::TextUnformatted("Color pipeline");
@@ -5480,6 +5494,113 @@ void EditorLayer::PublishColorPipelineSettings()
         Engine::Log::Error("Rejected invalid project color pipeline settings");
 }
 
+void EditorLayer::PublishSceneRenderingSettings()
+{
+    if (!Engine::Renderer::SetSceneRenderingSettings(m_ProjectSceneRendering))
+        Engine::Log::Error("Rejected invalid project scene rendering settings");
+}
+
+bool EditorLayer::ApplyProjectSceneRenderingSettings(
+    const Engine::SceneRenderingSettings& settings, EditorHistory::EditProperty property)
+{
+    return DiscreteEdit(EditorHistory::MakeEditLabel(property, "Project"), [this, &settings]()
+    {
+        if (settings == m_ProjectSceneRendering || !Engine::Renderer::SetSceneRenderingSettings(settings))
+            return false;
+        m_ProjectSceneRendering = settings;
+        return true;
+    });
+}
+
+void EditorLayer::DrawSceneRenderingSettings()
+{
+    struct Choice
+    {
+        const char* Label;
+        Engine::u32 Value;
+    };
+    using Engine::SceneEdgeCleanup;
+    using EditorHistory::EditProperty;
+    static constexpr Choice sampleCounts[] { { "Off", 1 }, { "2x", 2 }, { "4x", 4 }, { "8x", 8 } };
+    static constexpr Choice cleanups[] {
+        { "Off", static_cast<Engine::u32>(SceneEdgeCleanup::None) },
+        { "CMAA2", static_cast<Engine::u32>(SceneEdgeCleanup::Cmaa2) },
+        { "FXAA (softer)", static_cast<Engine::u32>(SceneEdgeCleanup::Fxaa) } };
+    static constexpr Choice shadowResolutions[] {
+        { "512", 512 }, { "1024", 1024 }, { "2048", 2048 }, { "4096", 4096 } };
+    static constexpr Choice shadowFilters[] {
+        { "Sharp (1x1)", 1 }, { "Smooth (3x3)", 3 }, { "Softer (5x5)", 5 } };
+    const auto labelOf = [](std::span<const Choice> choices, Engine::u32 value)
+    {
+        for (const Choice& choice : choices)
+            if (choice.Value == value)
+                return choice.Label;
+        return "Unknown";
+    };
+    const Engine::RHI::DeviceCapabilities* capabilities = Engine::Renderer::GetDeviceCapabilities();
+    const auto drawChoice = [&](const char* label, std::span<const Choice> choices, Engine::u32 current,
+        EditProperty property, auto&& assign, auto&& isSupported)
+    {
+        if (!ImGui::BeginCombo(label, labelOf(choices, current)))
+            return;
+        for (const Choice& choice : choices)
+        {
+            const bool selected = choice.Value == current;
+            const bool supported = isSupported(choice.Value);
+            const std::string text = supported ? choice.Label : std::string(choice.Label) + " (not supported by this GPU)";
+            if (ImGui::Selectable(text.c_str(), selected, supported ? 0 : ImGuiSelectableFlags_Disabled))
+            {
+                Engine::SceneRenderingSettings edited = m_ProjectSceneRendering;
+                assign(edited, choice.Value);
+                ApplyProjectSceneRenderingSettings(edited, property);
+            }
+            if (selected)
+                ImGui::SetItemDefaultFocus();
+        }
+        ImGui::EndCombo();
+    };
+    const auto always = [](Engine::u32) { return true; };
+
+    ImGui::TextUnformatted("Rendering");
+    drawChoice("Multisampling (MSAA)", sampleCounts, m_ProjectSceneRendering.SampleCount,
+        EditProperty::RenderingMultisampling,
+        [](Engine::SceneRenderingSettings& settings, Engine::u32 value) { settings.SampleCount = value; },
+        [capabilities](Engine::u32 value)
+        {
+            Engine::SceneRenderingSettings wanted;
+            wanted.SampleCount = value;
+            return !capabilities
+                || Engine::ResolveSceneRenderingSettings(wanted, *capabilities).Active.SampleCount == value;
+        });
+    drawChoice("Edge cleanup", cleanups, static_cast<Engine::u32>(m_ProjectSceneRendering.Cleanup),
+        EditProperty::RenderingEdgeCleanup,
+        [](Engine::SceneRenderingSettings& settings, Engine::u32 value)
+        { settings.Cleanup = static_cast<SceneEdgeCleanup>(value); }, always);
+
+    bool shadows = m_ProjectSceneRendering.Shadows;
+    if (ImGui::Checkbox("Shadows", &shadows))
+    {
+        Engine::SceneRenderingSettings edited = m_ProjectSceneRendering;
+        edited.Shadows = shadows;
+        ApplyProjectSceneRenderingSettings(edited, EditProperty::RenderingShadows);
+    }
+    ImGui::BeginDisabled(!m_ProjectSceneRendering.Shadows);
+    drawChoice("Shadow resolution", shadowResolutions, m_ProjectSceneRendering.ShadowResolution,
+        EditProperty::RenderingShadowResolution,
+        [](Engine::SceneRenderingSettings& settings, Engine::u32 value) { settings.ShadowResolution = value; }, always);
+    drawChoice("Shadow edges", shadowFilters, m_ProjectSceneRendering.ShadowFilterTexels,
+        EditProperty::RenderingShadowFilter,
+        [](Engine::SceneRenderingSettings& settings, Engine::u32 value) { settings.ShadowFilterTexels = value; }, always);
+    ImGui::EndDisabled();
+
+    const Engine::SceneRenderingStatus& status = Engine::Renderer::GetSceneRenderingStatus();
+    ImGui::TextDisabled("Active: MSAA %s, edge cleanup %s",
+        labelOf(sampleCounts, status.Active.SampleCount),
+        labelOf(cleanups, static_cast<Engine::u32>(status.Active.Cleanup)));
+    if (!status.Fallback.empty())
+        ImGui::TextWrapped("%s", status.Fallback.c_str());
+}
+
 bool EditorLayer::PublishSceneDebugVisualization()
 {
     Engine::SceneDebugVisualizationSettings settings;
@@ -5998,6 +6119,64 @@ void EditorLayer::RunFramePacingPolicySmoke()
     Engine::Log::Info("FramePacingPolicySmokeV1 legacy=pass v2Migration=pass invalid=transactional-rejected saveReopen=pass ",
         Engine::DescribeFramePacingPolicy(resolved), " result=pass");
     m_ConsoleLines.emplace_back("Frame pacing policy smoke passed: " + Engine::DescribeFramePacingPolicy(resolved));
+}
+
+// Changes the settings through the same edit the panel makes, while the viewport
+// keeps rendering, and checks what the renderer reports a few frames later.
+void EditorLayer::RunSceneRenderingSettingsSmoke()
+{
+    using Engine::SceneEdgeCleanup;
+    using EditorHistory::EditProperty;
+    static const bool requested = Engine::Application::Get().GetSpecification()
+        .CommandLineArgs.HasFlag("--scene-rendering-settings-smoke");
+    static const Engine::SceneRenderingSettings initial = m_ProjectSceneRendering;
+    static const Engine::SceneRenderingSettings edits[] {
+        { 2, SceneEdgeCleanup::Fxaa, true, 2048, 5 },
+        { 1, SceneEdgeCleanup::None, false, 512, 1 },
+        { 1, SceneEdgeCleanup::Cmaa2, true, 4096, 3 },
+        { 8, SceneEdgeCleanup::None, true, 1024, 3 } };
+    constexpr Engine::u32 editCount = static_cast<Engine::u32>(std::size(edits));
+    if (!requested || m_SceneRenderingSmokeStep > 2 * editCount + 1 || m_FrameCounter < 2
+        || ++m_SceneRenderingSmokeFrames < 4)
+        return;
+    m_SceneRenderingSmokeFrames = 0;
+
+    // Steps: apply every edit, undo every edit, then save, reload and reject.
+    const Engine::u32 step = m_SceneRenderingSmokeStep++;
+    const auto expected = [&](Engine::u32 appliedEdits) -> const Engine::SceneRenderingSettings&
+    { return appliedEdits == 0 ? initial : edits[appliedEdits - 1]; };
+    const Engine::u32 applied = step <= editCount ? step : 2 * editCount - step;
+    bool passed = step > 2 * editCount || (m_ProjectSceneRendering == expected(applied)
+        && Engine::Renderer::GetSceneRenderingStatus().Active == expected(applied)
+        && Engine::Renderer::GetSceneRenderingStatus().Fallback.empty());
+    if (!passed)
+        Engine::Log::Error("Scene rendering settings smoke: active settings differ from edit ", applied);
+    else if (step < editCount)
+        passed = ApplyProjectSceneRenderingSettings(edits[step], EditProperty::RenderingMultisampling);
+    else if (step < 2 * editCount)
+        passed = Undo();
+    else if (step == 2 * editCount)
+    {
+        Engine::SceneRenderingSettings invalid = initial;
+        invalid.SampleCount = 3;
+        const bool rejected = !ApplyProjectSceneRenderingSettings(invalid, EditProperty::RenderingMultisampling)
+            && m_ProjectSceneRendering == initial;
+        passed = rejected && ApplyProjectSceneRenderingSettings(edits[0], EditProperty::RenderingEdgeCleanup)
+            && SaveProject() && Undo() && LoadProject() && m_ProjectSceneRendering == edits[0]
+            && Engine::Renderer::GetSceneRenderingSettings() == edits[0];
+        m_ProjectSceneRendering = initial;
+        PublishSceneRenderingSettings();
+        passed = SaveProject() && passed;
+        Engine::Log::Info("SceneRenderingSettingsSmokeV1 live=pass undo=pass invalid=",
+            rejected ? "rejected" : "accepted", " saveReload=", passed ? "pass" : "fail",
+            " result=", passed ? "pass" : "fail");
+        m_SceneRenderingSmokeStep = 2 * editCount + 2;
+    }
+    if (!passed)
+    {
+        Engine::Log::Error("SceneRenderingSettingsSmokeV1 step=", step, " result=fail");
+        m_SceneRenderingSmokeStep = 2 * editCount + 2;
+    }
 }
 
 void EditorLayer::RunColorPipelineSettingsSmoke()
@@ -6824,6 +7003,12 @@ bool EditorLayer::SaveProject()
         m_ConsoleLines.emplace_back("Project save rejected invalid color pipeline settings");
         return false;
     }
+    if (!Engine::IsValidSceneRenderingSettings(m_ProjectSceneRendering))
+    {
+        Engine::Log::Error("Project save rejected invalid scene rendering settings");
+        m_ConsoleLines.emplace_back("Project save rejected invalid scene rendering settings");
+        return false;
+    }
 
     if (!SaveActiveScene())
         return false;
@@ -6839,6 +7024,7 @@ bool EditorLayer::SaveProject()
     // revision of the last project commit this Editor adopted or loaded.
     manifest.FabReceiptsPath = m_FabProject.ReceiptsPath;
     manifest.ProjectRevision = m_FabProject.Revision;
+    manifest.SceneRendering = m_ProjectSceneRendering;
     if (!WriteProjectManifest(m_ProjectPath, manifest) || !RefreshManifestDigest())
     {
         Engine::Log::Error("Project save failed: ", m_ProjectPath);
@@ -6892,6 +7078,8 @@ bool EditorLayer::CreateNewProject(std::string name, const std::filesystem::path
     m_AssetRegistryPath = (projectRoot / "Assets" / "assets.spiralassets").string();
     m_ProjectFramePacingPolicy = {};
     m_ProjectColorPipelineSettings = Engine::NewProjectColorPipelineSettings();
+    m_ProjectSceneRendering = {};
+    PublishSceneRenderingSettings();
     m_AssetRegistry = {};
     m_MaterialLibrary = {};
     m_ActiveScene = Engine::Scene(std::move(name));
@@ -7122,9 +7310,11 @@ bool EditorLayer::LoadProject()
     m_ProjectFramePacingPolicy = manifest.FramePacingPolicy;
     m_ProjectPresentationPolicy = manifest.PresentationPolicy;
     m_ProjectColorPipelineSettings = manifest.ColorPipelineSettings;
+    m_ProjectSceneRendering = manifest.SceneRendering;
     PublishFramePacingPolicy();
     PublishPresentationPolicy();
     PublishColorPipelineSettings();
+    PublishSceneRenderingSettings();
     m_AssetRegistry = std::move(loadedRegistry);
     m_MaterialLibrary = std::move(loadedMaterials);
     Engine::Renderer::PublishArtifactResolvers(m_AssetRegistry, m_MaterialLibrary);

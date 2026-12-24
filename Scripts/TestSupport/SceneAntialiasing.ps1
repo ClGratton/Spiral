@@ -60,7 +60,7 @@ function Assert-SceneAntialiasing([string]$Editor, [string]$Backend, [string]$Ca
         # Four samples is the default, so it is requested by saying nothing.
         $Request = if ($Samples -eq 4) { @() } else { @("--scene-sample-count=$Samples") }
         $Result = & $Invoke $Editor (@("--renderer-$Backend", "--capture-viewport", "--smoke-test",
-            "--scene-viewport-render-graph-smoke") + $Request) "$Name Scene at $Samples samples" $TimeoutSeconds
+            "--scene-viewport-render-graph-smoke", "--scene-edge-cleanup=none") + $Request) "$Name Scene at $Samples samples" $TimeoutSeconds
         $Log = $Result.Output -join "`n"
         if ($Result.TimedOut -or $Result.ExitCode -ne 0 -or !(Test-Path $CapturePath)) {
             throw "$Name Scene capture at $Samples samples failed."
@@ -77,5 +77,30 @@ function Assert-SceneAntialiasing([string]$Editor, [string]$Backend, [string]$Ca
         if ($Edges.Changed -lt 200 -or $Edges.Mixed -lt 0.9 * $Edges.Changed) {
             throw "$Name Scene at $Samples samples did not antialias geometry edges."
         }
+    }
+    # The default is multisampling and CMAA2 together, so it is requested by saying nothing.
+    # Each cleanup is compared with the same multisampled image without it.
+    foreach ($Cleanup in "cmaa2", "fxaa") {
+        Remove-Item -LiteralPath $CapturePath
+        $Request = if ($Cleanup -eq "cmaa2") { @() } else { @("--scene-edge-cleanup=$Cleanup") }
+        $Result = & $Invoke $Editor (@("--renderer-$Backend", "--capture-viewport", "--smoke-test",
+            "--scene-viewport-render-graph-smoke") + $Request) "$Name Scene with $Cleanup" $TimeoutSeconds
+        $Log = $Result.Output -join "`n"
+        if ($Result.TimedOut -or $Result.ExitCode -ne 0 -or !(Test-Path $CapturePath) -or
+            $Log -notmatch "SceneRenderingSettingsV1 backend=$Name samples=4 cleanup=$Cleanup " -or
+            $Log -notmatch "SceneViewportRenderGraphV1 backend=$Name .+tone-map,spatial-antialiasing,.+comparator=exact-byte-pass") {
+            throw "$Name Scene did not run $Cleanup after 4x multisampling."
+        }
+        $Edges = Measure-SceneAntialiasing $Captures[4] (Read-SceneCapture $CapturePath)
+        Write-Host "$Name Scene with $Cleanup after 4 samples: $($Edges.Changed) changed pixels, $($Edges.Mixed) between their neighbors."
+        if ($Edges.Changed -lt 20 -or $Edges.Mixed -lt 0.9 * $Edges.Changed) {
+            throw "$Name Scene edges were not cleaned up by $Cleanup."
+        }
+    }
+
+    $Result = & $Invoke $Editor @("--renderer-$Backend", "--smoke-test", "--scene-rendering-settings-smoke") "$Name rendering settings" $TimeoutSeconds
+    if ($Result.TimedOut -or $Result.ExitCode -ne 0 -or
+        ($Result.Output -join "`n") -notmatch "SceneRenderingSettingsSmokeV1 live=pass undo=pass invalid=rejected saveReload=pass result=pass") {
+        throw "$Name rendering settings did not apply live, undo, save and reload."
     }
 }

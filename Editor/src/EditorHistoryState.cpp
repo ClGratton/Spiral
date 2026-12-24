@@ -187,6 +187,7 @@ Engine::u64 EstimateEditorHistoryStateBytes(const EditorHistoryState& state)
 bool EditorHistoryStatesEqual(const EditorHistoryState& first, const EditorHistoryState& second)
 {
     return first.ProjectColorPipelineSettings == second.ProjectColorPipelineSettings
+        && first.ProjectSceneRendering == second.ProjectSceneRendering
         && SameScene(first.Scene, second.Scene) && SameRegistry(first.AssetRegistry, second.AssetRegistry)
         && SameMaterials(first, second) && SameMaterials(second, first);
 }

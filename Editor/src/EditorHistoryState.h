@@ -6,6 +6,7 @@
 #include "Engine/Assets/MaterialAsset.h"
 #include "Engine/Core/Base.h"
 #include "Engine/Renderer/ColorPipelineSettings.h"
+#include "Engine/Renderer/SceneRenderingSettings.h"
 #include "Engine/Scene/Entity.h"
 #include "Engine/Scene/Scene.h"
 
@@ -27,6 +28,7 @@ struct EditorHistoryState
     float CameraNearClip = 0.1f;
     float CameraFarClip = 100.0f;
     Engine::RendererColorPipelineSettings ProjectColorPipelineSettings;
+    Engine::SceneRenderingSettings ProjectSceneRendering;
     // The Editor's special entities, tracked by stable id and never re-found by
     // their editable name after a restore.
     Engine::Entity PrototypeMeshEntity;
