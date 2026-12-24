@@ -45,6 +45,8 @@ namespace Engine
         // callers deciding whether a worker can take their task promptly.
         size_t GetPendingJobCount() const;
         u32 GetCurrentWorkerIndex() const;
+        // CompletedJobs is counted after a job's work is finished, so it can lag behind
+        // FrameTaskGraph::Execute and other completion signals; call WaitIdle() first for a settled count.
         JobSystemStatistics GetStatistics() const;
 
     private:
