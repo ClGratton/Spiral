@@ -763,10 +763,13 @@ namespace Engine
             height = 1440;
             const auto measure = [&](const std::string& name, const SmokeScene& scene)
             {
-                std::vector<double> costs, frames;
+                std::vector<double> costs, frames, walls;
                 for (int frame = 0; frame < 60 && rendered; ++frame)
                 {
+                    // Recording, waiting and reading back: only the difference between scenes tells something.
+                    const auto start = std::chrono::steady_clock::now();
                     draw(scene);
+                    const double wall = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
                     const RendererGpuTimingPublication& timing = Renderer::GetLastRenderGraphTiming();
                     if (frame < 20 || timing.Status != RendererTimingStatus::Ready)
                         continue;
@@ -776,13 +779,15 @@ namespace Engine
                             cost = pass.GpuMilliseconds;
                     costs.push_back(cost);
                     frames.push_back(timing.GpuMilliseconds);
+                    walls.push_back(wall);
                 }
                 std::sort(costs.begin(), costs.end());
                 std::sort(frames.begin(), frames.end());
+                std::sort(walls.begin(), walls.end());
                 if (!costs.empty())
                     Log::Info("SceneTransparencyCostV1 backend=", backendName, " settings=", settingsName, " scene=", name,
                         " size=2560x1440 frames=", costs.size(), " passMs min=", costs.front(), " median=", costs[costs.size() / 2],
-                        " p90=", costs[costs.size() * 9 / 10], " graphMs median=", frames[frames.size() / 2]);
+                        " p90=", costs[costs.size() * 9 / 10], " graphMs median=", frames[frames.size() / 2], " wallMs median=", walls[walls.size() / 2]);
             };
             for (const auto& [name, rendering] : settings)
             {

@@ -195,11 +195,23 @@ namespace Engine
         if (!inputs.Color || !inputs.Depth || !inputs.Textures || !inputs.ShadowDepth || !inputs.LightPayload
             || !inputs.SkyConstants || !pass.ShadeNearer[0] || !pass.LayerDepth[0] || (layers > 1 && !pass.LayerDepth[1]))
             return false;
-        const auto drawAll = [&](const SceneTransparencyPass::PipelinePair& pipelines, RHI::Texture& sampledDepth, bool shade)
+        // The depth test picks the surfaces of a layer, so only what lies past the last layer needs
+        // the order of the draws. Everything else goes back faces first, to change pipeline once.
+        std::vector<const SceneTransparentDraw*> bySide;
+        for (const bool cullFront : { true, false })
+            for (const SceneTransparentDraw& draw : draws)
+                if (draw.CullFront == cullFront)
+                    bySide.push_back(&draw);
+        std::vector<const SceneTransparentDraw*> farthestFirst;
+        for (const SceneTransparentDraw& draw : draws)
+            farthestFirst.push_back(&draw);
+        const auto drawAll = [&](const SceneTransparencyPass::PipelinePair& pipelines,
+            const std::vector<const SceneTransparentDraw*>& ordered, RHI::Texture& sampledDepth, bool shade)
         {
             const RHI::Pipeline* bound = nullptr;
-            for (const SceneTransparentDraw& draw : draws)
+            for (const SceneTransparentDraw* next : ordered)
             {
+                const SceneTransparentDraw& draw = *next;
                 RHI::Pipeline& pipeline = *pipelines[draw.CullFront ? 1 : 0];
                 if (bound != &pipeline)
                 {
@@ -230,13 +242,13 @@ namespace Engine
             if ((index > 0 && !commands.TransitionTexture(*behind, RHI::ResourceState::ShaderResource))
                 || !commands.TransitionTexture(layer, RHI::ResourceState::DepthWrite)
                 || !commands.BindDepthOutput(layer) || !commands.ClearViewportOutputs(nothingFound)
-                || !drawAll(index == 0 ? pass.PeelFirst : pass.PeelNext, *behind, false)
+                || !drawAll(index == 0 ? pass.PeelFirst : pass.PeelNext, bySide, *behind, false)
                 || !commands.BindViewportOutputs(*inputs.Color, &layer)
-                || !drawAll(pass.ShadeLayer, *inputs.ShadowDepth, true))
+                || !drawAll(pass.ShadeLayer, bySide, *inputs.ShadowDepth, true))
                 return false;
             behind = &layer;
         }
         // The last layer is still bound, and samples without one hold zero, which nothing is nearer than.
-        return possible <= layers || drawAll(pass.ShadeNearer, *inputs.ShadowDepth, true);
+        return possible <= layers || drawAll(pass.ShadeNearer, farthestFirst, *inputs.ShadowDepth, true);
     }
 }
