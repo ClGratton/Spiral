@@ -12,6 +12,19 @@ Small game teams and ambitious independent developers working for long sessions 
 
 Spiral is a modern C++ game engine and editor focused on sharp motion, measured materials, automation, and transparent performance. The editor should make the common scene-authoring loop fast while keeping advanced renderer and profiling controls discoverable but out of the way.
 
+## Ambition
+
+From the user (2026-12-24): Spiral is not meant to be like other engines; if it were, there would be no reason to build it. It is meant to be the best one:
+
+- **Best looking and most true to life:** light, materials, and motion are judged against reality and ground truth.
+- **Best performing:** fast and sharp in motion, with costs measured.
+- **Most intuitive:** the obvious action works the first time, without knowing the engine's internals.
+- **User-driven, and AI-driven when wanted:** everything a user can do by hand, an AI can do for them on request, and the user keeps control.
+- **Integrated:** the parts work as one tool, not as a collection of panels and importers.
+- **Artistic:** it serves the artist's intent, and its defaults already look good.
+
+What other engines do is a source of methods and a minimum to beat. It is never a reason to accept a flaw. A visible flaw, a rough edge, or a wrong first frame means the feature is not finished.
+
 ## Brand Personality
 
 Precise, capable, and calm. The engine should feel technically serious without becoming intimidating or visually theatrical.

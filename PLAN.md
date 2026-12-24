@@ -11,7 +11,7 @@ This roadmap is the working plan for taking the engine from the current buildabl
 
 ## North Star
 
-Build a modern, sharp-in-motion, automation-first engine for small teams and ambitious amateurs:
+Build the best engine, not another one like the rest: best looking, best performing, most true to life, most intuitive, integrated, artistic, user-driven and AI-driven when wanted ([PRODUCT.md, Ambition](PRODUCT.md#ambition)). It is modern, sharp in motion, and automation-first, for small teams and ambitious amateurs:
 
 - no required TAA/temporal upscaling for baseline image quality,
 - measured-material rendering instead of plastic default PBR,
