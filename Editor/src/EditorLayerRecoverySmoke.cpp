@@ -418,11 +418,12 @@ void EditorLayer::RunSaveAsTest(const std::filesystem::path& location)
     writeBin(models);
     write(models / "textures/dot.png", { reinterpret_cast<const char*>(png), sizeof(png) });
     write(models / "triangle.gltf", R"({"asset":{"version":"2.0"},"scene":0,"scenes":[{"nodes":[0]}],"nodes":[{"mesh":0}],"buffers":[{"uri":"triangle.bin","byteLength":36}],
-"bufferViews":[{"buffer":0,"byteLength":36}],
-"accessors":[{"bufferView":0,"componentType":5126,"count":3,"type":"VEC3","min":[0,0,0],"max":[1,1,0]}],
+"bufferViews":[{"buffer":0,"byteLength":36},{"buffer":0,"byteLength":24}],
+"accessors":[{"bufferView":0,"componentType":5126,"count":3,"type":"VEC3","min":[0,0,0],"max":[1,1,0]},
+{"bufferView":1,"componentType":5126,"count":3,"type":"VEC2"}],
 "images":[{"uri":"textures/dot.png"}],"textures":[{"source":0}],
 "materials":[{"pbrMetallicRoughness":{"baseColorTexture":{"index":0}}}],
-"meshes":[{"primitives":[{"attributes":{"POSITION":0},"material":0}]}]})");
+"meshes":[{"primitives":[{"attributes":{"POSITION":0,"TEXCOORD_0":1},"material":0}]}]})");
     expect(ImportGltfAsset(models / "triangle.gltf") && m_LastGltfImport.Note.empty(), "the model did not import");
     const Engine::AssetHandle mesh = m_LastGltfImport.MeshAsset;
     const fs::path cooked = Engine::GetCookedMeshArtifactPath(mesh);
