@@ -450,6 +450,8 @@ namespace Engine
         static const RendererFrameTiming& GetLastCompletedFrameTiming();
         static bool PublishRenderGraphTimestampScopes(
             const std::vector<RenderGraph::RawTimestampScope>& scopes);
+        // The newest finished scene graph, also outside an application frame.
+        static const RendererGpuTimingPublication& GetLastRenderGraphTiming();
         static void SetFramePacingPolicy(const ResolvedFramePacingPolicy& policy);
         static ResolvedFramePacingPolicy GetFramePacingPolicy();
         static void SetPresentationPolicy(PresentationPolicy policy);

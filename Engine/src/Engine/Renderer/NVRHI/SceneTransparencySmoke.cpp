@@ -4,6 +4,7 @@
 #include "Engine/Assets/MaterialAsset.h"
 #include "Engine/Assets/MeshArtifact.h"
 #include "Engine/Assets/TextureArtifact.h"
+#include "Engine/Core/Application.h"
 #include "Engine/Core/Log.h"
 #include "Engine/Renderer/NVRHI/NVRHIVulkanViewportSceneRenderer.h"
 #include "Engine/Renderer/Renderer.h"
@@ -29,6 +30,7 @@ namespace Engine
     namespace
     {
         constexpr u32 kSize = 64;
+        constexpr u32 kLayersInStack = 12;
         using Color = std::array<double, 3>;
 
         Color Mix(const Color& behind, const Color& front, double coverage)
@@ -135,6 +137,80 @@ namespace Engine
                 4 * sizeof(MeshArtifactVertex), mesh.Indices.size() * sizeof(u32), 6 * sizeof(u32), slot });
             for (const u32 corner : facesViewer ? std::array<u32, 6> { 0, 1, 2, 0, 2, 3 } : std::array<u32, 6> { 0, 2, 1, 0, 3, 2 })
                 mesh.Indices.push_back(first + corner);
+        }
+
+        // One see-through or solid mesh with a single part, in view space, and the same triangles
+        // for the ray caster below, which knows nothing of passes, draws or depth buffers.
+        struct Triangle
+        {
+            std::array<Math::DVec3, 3> Corners;
+            Color Light {};
+            double Coverage = 1.0;
+            float U = 0.25f;
+        };
+        using Shape = std::vector<Triangle>;
+
+        Shape Sheet(const std::array<Math::DVec3, 4>& corners, const Color& light, double coverage, float u = 0.25f)
+        {
+            return { { { corners[0], corners[1], corners[2] }, light, coverage, u },
+                { { corners[0], corners[2], corners[3] }, light, coverage, u } };
+        }
+
+        Shape Ball(const Math::DVec3& center, double radius, const Color& light, double coverage)
+        {
+            constexpr int rings = 14, segments = 22;
+            constexpr double pi = 3.14159265358979323846;
+            const auto at = [&](int ring, int segment)
+            {
+                const double polar = pi * ring / rings, around = 2.0 * pi * (segment % segments) / segments + 0.1;
+                return Math::DVec3 { center.X + radius * std::sin(polar) * std::cos(around),
+                    center.Y + radius * std::cos(polar), center.Z + radius * std::sin(polar) * std::sin(around) };
+            };
+            Shape shape;
+            for (int ring = 0; ring < rings; ++ring)
+                for (int segment = 0; segment < segments; ++segment)
+                {
+                    if (ring > 0)
+                        shape.push_back({ { at(ring, segment), at(ring, segment + 1), at(ring + 1, segment) }, light, coverage });
+                    if (ring + 1 < rings)
+                        shape.push_back({ { at(ring, segment + 1), at(ring + 1, segment + 1), at(ring + 1, segment) }, light, coverage });
+                }
+            return shape;
+        }
+
+        // The colour seen through one pixel centre: every surface on the ray, farthest first.
+        Color Trace(const std::vector<Shape>& shapes, double x, double y, const Color& background)
+        {
+            struct Hit { double Depth; size_t Shape; Color Light; double Coverage; };
+            std::vector<Hit> hits;
+            for (size_t index = 0; index < shapes.size(); ++index)
+                for (const Triangle& triangle : shapes[index])
+                {
+                    // The ray is (x, y, 1) * depth. Solve corner0 + s * e1 + t * e2 = ray.
+                    const auto& [a, b, c] = triangle.Corners;
+                    const double e1[3] { b.X - a.X, b.Y - a.Y, b.Z - a.Z }, e2[3] { c.X - a.X, c.Y - a.Y, c.Z - a.Z };
+                    const double normal[3] { e1[1] * e2[2] - e1[2] * e2[1], e1[2] * e2[0] - e1[0] * e2[2], e1[0] * e2[1] - e1[1] * e2[0] };
+                    const double facing = normal[0] * x + normal[1] * y + normal[2];
+                    if (std::abs(facing) < 1.0e-12)
+                        continue;
+                    const double depth = (normal[0] * a.X + normal[1] * a.Y + normal[2] * a.Z) / facing;
+                    const double p[3] { x * depth - a.X, y * depth - a.Y, depth - a.Z };
+                    const auto dot = [](const double (&l)[3], const double (&r)[3]) { return l[0] * r[0] + l[1] * r[1] + l[2] * r[2]; };
+                    const double d11 = dot(e1, e1), d12 = dot(e1, e2), d22 = dot(e2, e2), p1 = dot(p, e1), p2 = dot(p, e2);
+                    const double scale = d11 * d22 - d12 * d12;
+                    const double s = (d22 * p1 - d12 * p2) / scale, t = (d11 * p2 - d12 * p1) / scale;
+                    if (depth <= 0.1 || s < -1.0e-9 || t < -1.0e-9 || s + t > 1.0 + 1.0e-9)
+                        continue;
+                    // A ray through a shared edge hits both triangles of one surface.
+                    if (std::none_of(hits.begin(), hits.end(), [&](const Hit& hit)
+                        { return hit.Shape == index && std::abs(hit.Depth - depth) < 1.0e-7; }))
+                        hits.push_back({ depth, index, triangle.Light, triangle.Coverage });
+                }
+            std::sort(hits.begin(), hits.end(), [](const Hit& left, const Hit& right) { return left.Depth > right.Depth; });
+            Color result = background;
+            for (const Hit& hit : hits)
+                result = Mix(result, hit.Light, hit.Coverage);
+            return result;
         }
     }
 
@@ -259,6 +335,112 @@ namespace Engine
         const AssetHandle oneSided = addMaterial("one-sided", film);
         film.TwoSided = true;
         const AssetHandle twoSided = addMaterial("two-sided", film);
+
+        // Scenes whose layering no order of draws can get right, with the colours a ray caster gives.
+        constexpr Color kPicture { 0.45, 0.4, 0.5 }, kSolid { 0.5, 0.3, 0.1 };
+        const double texelLight = std::pow((180.0 / 255.0 + 0.055) / 1.055, 2.4);
+        const Color kGreen { 0.0, texelLight, 0.0 }, kRed { texelLight, 0.0, 0.0 };
+        const auto bothSides = [&](const char* name, const Color& color, float opacity)
+        {
+            MaterialAsset material = flat(color, opacity < 1.0f ? MaterialAlphaMode::Blend : MaterialAlphaMode::Opaque, opacity);
+            material.TwoSided = true;
+            return addMaterial(name, material);
+        };
+        const AssetHandle picture = bothSides("picture", kPicture, 1.0f), solidPaint = bothSides("solid", kSolid, 1.0f);
+        const AssetHandle farBoth = bothSides("far-both", kFar, 0.25f), nearBoth = bothSides("near-both", kNear, 0.5f);
+        MaterialAsset thin = film;
+        thin.Opacity = 0.15f;
+        const AssetHandle thinSides = addMaterial("thin-sides", thin);
+        struct LayeredScene
+        {
+            std::string Name;
+            SmokeScene Scene;
+            std::vector<Shape> Shapes;
+            std::vector<Color> Expected;
+        };
+        std::vector<LayeredScene> layered;
+        const auto addLayered = [&](const std::string& name, const std::vector<std::pair<Shape, AssetHandle>>& objects)
+        {
+            LayeredScene result;
+            result.Name = name;
+            for (const auto& [shape, material] : objects)
+            {
+                const std::string meshName = name + std::to_string(result.Shapes.size());
+                const AssetHandle handle = addMesh(meshName.c_str(), [&shape](MeshArtifact& mesh)
+                {
+                    for (const Triangle& triangle : shape)
+                        for (const Math::DVec3& corner : triangle.Corners)
+                        {
+                            MeshArtifactVertex vertex;
+                            vertex.Position[0] = static_cast<float>(corner.X);
+                            vertex.Position[1] = static_cast<float>(corner.Y);
+                            vertex.Position[2] = static_cast<float>(corner.Z);
+                            vertex.Normal[0] = vertex.Normal[1] = 0.0f;
+                            vertex.Normal[2] = -1.0f;
+                            vertex.Color[0] = vertex.Color[1] = vertex.Color[2] = 1.0f;
+                            vertex.UV[0] = triangle.U;
+                            vertex.UV[1] = 0.5f;
+                            mesh.Indices.push_back(static_cast<u32>(mesh.Vertices.size()));
+                            mesh.Vertices.push_back(vertex);
+                        }
+                    mesh.Primitives.push_back({ 0, 0, 0, mesh.Vertices.size() * sizeof(MeshArtifactVertex),
+                        0, mesh.Indices.size() * sizeof(u32), 0 });
+                });
+                result.Scene.Parts.push_back({ handle, { material }, {} });
+                result.Shapes.push_back(shape);
+            }
+            const double halfAngle = std::tan(3.14159265358979323846 / 6.0);
+            for (u32 y = 0; y < kSize; ++y)
+                for (u32 x = 0; x < kSize; ++x)
+                    result.Expected.push_back(Trace(result.Shapes, ((x + 0.5) / kSize * 2.0 - 1.0) * halfAngle,
+                        (1.0 - (y + 0.5) / kSize * 2.0) * halfAngle, { 0.0, 0.0, 0.0 }));
+            layered.push_back(std::move(result));
+        };
+        const auto upright = [](double x0, double x1, double y, double z0, double z1) -> std::array<Math::DVec3, 4>
+        { return {{ { x0, -y, z0 }, { x0, y, z0 }, { x1, y, z1 }, { x1, -y, z1 } }}; };
+        const std::pair<Shape, AssetHandle> wallpaper { Sheet(upright(-12.0, 12.0, 12.0, 16.0, 16.0), kPicture, 1.0), picture };
+        for (int step = 0; step < 4; ++step)
+        {
+            // The same pair at four places: a crossing that moves by less than a pixel up to half the view.
+            const double x = step == 0 ? 0.0 : step == 1 ? 0.01 : step == 2 ? 0.3 : 0.9;
+            addLayered("crossing-panes-" + std::to_string(step), {
+                { Sheet(upright(x - 1.6, x + 1.6, 1.5, 3.0, 5.0), kNear, 0.5), nearBoth },
+                { Sheet(upright(x - 1.6, x + 1.6, 1.5, 5.0, 3.0), kFar, 0.25), farBoth }, wallpaper });
+        }
+        addLayered("sphere-inside-a-sphere", { { Ball({ 0.0, 0.0, 4.5 }, 1.7, kNear, 0.5), nearBoth },
+            { Ball({ 0.1, 0.1, 4.5 }, 0.9, kFar, 0.25), farBoth }, wallpaper });
+        addLayered("objects-inside-glass", { { Ball({ 0.0, 0.0, 4.5 }, 1.7, kNear, 0.5), nearBoth },
+            { Ball({ -0.5, 0.0, 4.3 }, 0.6, kSolid, 1.0), solidPaint },
+            { Sheet(upright(0.2, 1.1, 0.7, 4.0, 4.9), kFar, 0.25), farBoth }, wallpaper });
+        // The long pane is centred behind both small ones, and in front of one of them.
+        addLayered("long-tilted-pane", { { Sheet(upright(-1.4, 6.0, 1.6, 2.6, 15.0), kNear, 0.5), nearBoth },
+            { Sheet(upright(-1.7, -0.8, 0.9, 5.0, 5.0), kFar, 0.25), farBoth },
+            { Sheet(upright(0.3, 1.2, 0.9, 3.0, 3.0), kFar, 0.25), farBoth }, wallpaper });
+        {
+            Shape tangled = Sheet(upright(-1.0, 1.0, 1.0, 3.0, 3.0), kGreen, 0.5, 0.25f);
+            for (const Triangle& triangle : Sheet(upright(-2.2, 1.0, 0.8, 5.0, 5.0), kRed, 0.5, 0.75f))
+                tangled.push_back(triangle);
+            for (const Triangle& triangle : Sheet(upright(-0.8, 1.9, 1.2, 4.6, 3.6), kGreen, 0.5, 0.25f))
+                tangled.push_back(triangle);
+            tangled.push_back({ { { { -1.5, -1.0, 2.5 }, { 0.0, 1.4, 6.0 }, { 1.5, -1.0, 3.5 } } }, kRed, 0.5, 0.75f });
+            addLayered("triangles-of-one-mesh", { { tangled, twoSided }, wallpaper });
+        }
+        {
+            // More surfaces than are ordered one by one. As parts they stay right; as one mesh in
+            // the worst order each must still take its share of the light, whatever the order.
+            std::vector<std::pair<Shape, AssetHandle>> stack { wallpaper };
+            Shape block;
+            for (int index = 0; index < static_cast<int>(kLayersInStack); ++index)
+            {
+                const double z = 3.0 + 0.25 * index;
+                const bool green = index % 2 == 0;
+                stack.push_back({ Sheet(upright(-0.8, 0.8, 0.8, z, z), green ? kGreen : kRed, 0.15, green ? 0.25f : 0.75f), thinSides });
+                for (const Triangle& triangle : Sheet(upright(-0.8, 0.8, 0.8, z, z), kGreen, 0.15))
+                    block.push_back(triangle);
+            }
+            addLayered("twelve-panes", stack);
+            addLayered("twelve-sheets-of-one-mesh", { { block, thinSides }, wallpaper });
+        }
         if (!assetsReady)
             return finish(false, "assets: " + error);
         Renderer::PublishArtifactResolvers(registry, materials);
@@ -276,6 +458,7 @@ namespace Engine
         const ClearColor background { 0.0f, 0.0f, 0.0f, 1.0f };
         u64 frameIndex = 0;
         bool rendered = true;
+        u32 width = kSize, height = kSize;
         const auto draw = [&](const SmokeScene& scene)
         {
             Picture picture;
@@ -287,7 +470,8 @@ namespace Engine
             SceneRenderView view;
             view.Camera.Valid = true;
             view.Camera.View = Math::Mat4::Identity();
-            view.Camera.Projection = Math::PerspectiveLH(Math::DegreesToRadians(60.0f), 1.0f, 0.1f, 1000.0f);
+            view.Camera.Projection = Math::PerspectiveLH(Math::DegreesToRadians(60.0f),
+                static_cast<float>(width) / static_cast<float>(height), 0.1f, 1000.0f);
             view.Camera.ViewProjection = view.Camera.Projection;
             snapshot.Views.push_back(view);
             snapshot.Lights = scene.Lights;
@@ -309,17 +493,17 @@ namespace Engine
                 return picture;
             if (vulkan)
             {
-                rendered = vulkanRenderer.RenderCurrentSnapshot(kSize, kSize, background) && vulkanRenderer.ReadbackColor(picture.Data);
+                rendered = vulkanRenderer.RenderCurrentSnapshot(width, height, background) && vulkanRenderer.ReadbackColor(picture.Data);
                 return picture;
             }
 #if defined(_WIN32)
             const u32 samples = ResolveSceneRenderingSettings(device.GetCapabilities()).Active.SampleCount;
-            if (!depth || depth->GetDescription().SampleCount != samples)
+            if (!depth || depth->GetDescription().SampleCount != samples || depth->GetDescription().Extent.Width != width)
             {
                 device.WaitIdle();
                 RHI::TextureDescription description;
                 description.DebugName = "SceneTransparencyReadbackV1 Color";
-                description.Extent = { kSize, kSize };
+                description.Extent = { width, height };
                 description.TextureFormat = RHI::Format::R8G8B8A8Unorm;
                 description.Usage = static_cast<RHI::TextureUsage>(static_cast<u32>(RHI::TextureUsage::ShaderResource)
                     | static_cast<u32>(RHI::TextureUsage::RenderTarget) | static_cast<u32>(RHI::TextureUsage::CopySource)
@@ -340,7 +524,7 @@ namespace Engine
             for (bool ready = false; rendered && !ready;)
             {
                 device.WaitIdle();
-                rendered = Renderer::PrepareCurrentSceneRasterFrame() && d3d12.Render(*color, *depth, kSize, kSize, 0, background);
+                rendered = Renderer::PrepareCurrentSceneRasterFrame() && d3d12.Render(*color, *depth, width, height, 0, background);
                 const std::shared_ptr<const SceneRasterFrame> last = Renderer::GetLastSceneRasterFrame();
                 ready = last && last->RasterAvailability == SceneRasterFrame::Availability::Ready;
                 if (!ready)
@@ -448,6 +632,37 @@ namespace Engine
             oneSidedShell.Materials = { oneSided };
             center("one-sided-front-only", { { oneSidedShell, backdrop } }, Mix(kBack, green, 0.5));
 
+            for (const LayeredScene& scene : layered)
+            {
+                const Picture actual = draw(scene.Scene);
+                std::vector<std::array<int, 3>> wanted;
+                for (const Color& light : scene.Expected)
+                    wanted.push_back(ToDisplay(light));
+                int worst = 0;
+                u32 checked = 0, wrong = 0;
+                std::string first;
+                for (u32 y = 3; y < kSize - 3; ++y)
+                    for (u32 x = 3; x < kSize - 3; ++x)
+                    {
+                        // Edges are averaged after tone mapping, which the ray caster does not model.
+                        const std::array<int, 3>& expected = wanted[y * kSize + x];
+                        bool inside = true;
+                        for (int dy = -2; dy <= 2 && inside; ++dy)
+                            for (int dx = -2; dx <= 2; ++dx)
+                                inside = inside && Difference(expected, wanted[(y + dy) * kSize + x + dx]) <= 1;
+                        if (!inside)
+                            continue;
+                        ++checked;
+                        const int difference = Difference(actual.At(x, y), expected);
+                        if (difference > 2 && ++wrong == 1)
+                            first = " firstWrong=" + std::to_string(x) + "," + std::to_string(y) + " actual="
+                                + text(actual.At(x, y)) + " expected=" + text(expected);
+                        worst = std::max(worst, difference);
+                    }
+                report(scene.Name.c_str(), checked > 1200 ? worst : 255, 2,
+                    " pixels=" + std::to_string(checked) + " wrong=" + std::to_string(wrong) + first);
+            }
+
             const Part wall { quad, { back }, { 0.0, 0.0, 3.0 }, { 1.0f, 1.0f, 1.0f } };
             report("behind-an-opaque-object", Difference(draw({ { wall, farPart } }).At(kSize / 2, kSize / 2), ToDisplay(kBack)), 1, "");
 
@@ -541,6 +756,44 @@ namespace Engine
             withoutOne("shadow-matters", [](SmokeScene& scene) { scene.Parts[1].CastsShadows = false; });
             withoutOne("lamp-matters", [](SmokeScene& scene) { scene.Lights.pop_back(); });
             withoutOne("window-matters", [](SmokeScene& scene) { scene.Parts.pop_back(); });
+        }
+        if (Application::Get().GetSpecification().CommandLineArgs.HasFlag("--scene-transparency-cost"))
+        {
+            width = 2560;
+            height = 1440;
+            const auto measure = [&](const std::string& name, const SmokeScene& scene)
+            {
+                std::vector<double> costs, frames;
+                for (int frame = 0; frame < 60 && rendered; ++frame)
+                {
+                    draw(scene);
+                    const RendererGpuTimingPublication& timing = Renderer::GetLastRenderGraphTiming();
+                    if (frame < 20 || timing.Status != RendererTimingStatus::Ready)
+                        continue;
+                    double cost = 0.0;
+                    for (const RendererPassTiming& pass : timing.Passes)
+                        if (pass.Name == "Scene Viewport Graph Transparency")
+                            cost = pass.GpuMilliseconds;
+                    costs.push_back(cost);
+                    frames.push_back(timing.GpuMilliseconds);
+                }
+                std::sort(costs.begin(), costs.end());
+                std::sort(frames.begin(), frames.end());
+                if (!costs.empty())
+                    Log::Info("SceneTransparencyCostV1 backend=", backendName, " settings=", settingsName, " scene=", name,
+                        " size=2560x1440 frames=", costs.size(), " passMs min=", costs.front(), " median=", costs[costs.size() / 2],
+                        " p90=", costs[costs.size() * 9 / 10], " graphMs median=", frames[frames.size() / 2]);
+            };
+            for (const auto& [name, rendering] : settings)
+            {
+                settingsName = name;
+                Renderer::SetSceneRenderingSettings(rendering);
+                measure("none", { { layered.front().Scene.Parts.back() } });
+                measure("lit-window", { { backdrop, { quad, { litHalf }, { 0.0, 0.0, 3.0 } } }, { headlight } });
+                for (const LayeredScene& scene : layered)
+                    if (!scene.Name.starts_with("crossing-panes") || scene.Name.ends_with("0"))
+                        measure(scene.Name, scene.Scene);
+            }
         }
         device.WaitIdle();
         vulkanRenderer.Shutdown();

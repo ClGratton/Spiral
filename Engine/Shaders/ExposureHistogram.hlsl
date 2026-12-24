@@ -49,20 +49,22 @@ void MeterCS(uint3 id : SV_DispatchThreadID, uint index : SV_GroupIndex)
         const float4 stored = HdrScene.Load(int3(pixel, 0));
 #endif
         const float luminance = dot(stored.rgb, float3(0.2126f, 0.7152f, 0.0722f));
-        // Alpha zero marks a background that is a picked colour, not light.
+        // Alpha is the share of the pixel that is light: zero for a background that is a picked
+        // colour, and in front of it only what a see-through surface itself adds counts.
+        const uint weight = (uint)round(saturate(stored.a) * kWeight);
         if (stored.a > 0.0f && isfinite(luminance))
         {
             const float position = luminance > 0.0f
                 ? (log2(luminance) - kMinimumLog2) * kBinsPerStop : -1.0f;
             if (position < 0.0f)
-                InterlockedAdd(GroupHistogram[kBlack], (uint)kWeight);
+                InterlockedAdd(GroupHistogram[kBlack], weight);
             else
             {
                 const float bounded = min(position, kBins - 1.0f);
                 const uint low = (uint)bounded;
                 const uint high = min(low + 1, kBins - 1);
-                const uint highWeight = (uint)round((bounded - low) * kWeight);
-                InterlockedAdd(GroupHistogram[low], (uint)kWeight - highWeight);
+                const uint highWeight = (uint)round((bounded - low) * weight);
+                InterlockedAdd(GroupHistogram[low], weight - highWeight);
                 InterlockedAdd(GroupHistogram[high], highWeight);
             }
         }

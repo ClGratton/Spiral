@@ -35,6 +35,18 @@ SamplerState ReadOnlySamplers[GE_READ_ONLY_TEXTURE_CAPACITY] : register(s0, spac
 #if GE_SCENE_LIGHT_PAYLOAD
 StructuredBuffer<uint4> SceneLightPayload : register(t0, space3);
 #endif
+// Samples per pixel of the depth that a see-through layer is peeled from; zero without peeling.
+#ifndef GE_SCENE_PEEL_SAMPLES
+#define GE_SCENE_PEEL_SAMPLES 0
+#endif
+#if GE_SCENE_PEEL_SAMPLES > 1
+Texture2DMS<float> PeelDepth : register(t0, space2);
+#elif GE_SCENE_PEEL_SAMPLES
+Texture2D<float> PeelDepth : register(t0, space2);
+#endif
+#if GE_SCENE_PEEL_SAMPLES
+SamplerState PeelDepthSampler : register(s0, space2);
+#endif
 #ifndef GE_SCENE_SHADOW_MAP
 #define GE_SCENE_SHADOW_MAP 0
 #endif
@@ -117,6 +129,70 @@ ShadowVSOutput VSShadowCaster(VSInput input)
     return output;
 }
 
+float SampledAlpha(float2 uv)
+{
+    float alpha = 1.0f;
+    if ((TextureState.x & (1u << 0u)) != 0u)
+        alpha *= ReadOnlyTextures[TextureIndices0.x].Sample(ReadOnlySamplers[TextureIndices0.x], uv).a;
+    if ((TextureState.x & (1u << 4u)) != 0u)
+        alpha *= ReadOnlyTextures[TextureIndices1.x].Sample(ReadOnlySamplers[TextureIndices1.x], uv).x;
+    return alpha;
+}
+
+#if GE_SCENE_PEEL_SAMPLES
+// Depth peeling (Everitt 2001), back to front: with a depth test that keeps the greatest value,
+// this leaves in each sample the farthest see-through surface nearer than `PeelDepth`.
+// The shader runs per sample, so crossing surfaces stay antialiased. The depth needs `sample`:
+// otherwise it is the pixel centre's, and a sloped surface would be found again as its own next layer.
+struct PeelInput
+{
+    sample float4 Position : SV_Position;
+    float3 Color : COLOR0;
+    float2 UV : TEXCOORD0;
+};
+
+// Slang drops `sample` from the position in SPIR-V, so it is stated there directly.
+float SampleDepth(PeelInput input)
+{
+    __target_switch
+    {
+    case spirv:
+        return (spirv_asm
+        {
+            OpDecorate builtin(FragCoord:float4) Sample;
+            result:$$float4 = OpLoad builtin(FragCoord:float4)
+        }).z;
+    default:
+        return input.Position.z;
+    }
+}
+
+void PeelSceneLayer(PeelInput input, uint sampleIndex, bool touching)
+{
+#if GE_SCENE_PEEL_SAMPLES > 1
+    const float behind = PeelDepth.Load(int2(input.Position.xy), sampleIndex);
+#else
+    const float behind = PeelDepth.Load(int3(input.Position.xy, 0));
+#endif
+    const float depth = SampleDepth(input);
+    // A texel with no coverage draws nothing, so it must not use up a layer.
+    const bool empty = TextureState.z == 2u && !(SampledAlpha(input.UV) * BaseColorAndAlphaCutoff.a > 0.0f);
+    if (empty || depth > behind || (!touching && depth == behind))
+        discard;
+}
+
+// Against the opaque depth, which a film lying on a solid surface may equal.
+void PSPeelFirstLayer(PeelInput input, uint sampleIndex : SV_SampleIndex)
+{
+    PeelSceneLayer(input, sampleIndex, true);
+}
+
+void PSPeelNextLayer(PeelInput input, uint sampleIndex : SV_SampleIndex)
+{
+    PeelSceneLayer(input, sampleIndex, false);
+}
+#endif
+
 uint SceneShadowCasterMode()
 {
     return ShadowState.w & 255u;
@@ -126,15 +202,7 @@ void PSShadowCaster(ShadowVSOutput input)
 {
     if (SceneShadowCasterMode() == 1u)
     {
-        const uint declared = TextureState.x;
-        float alpha = 1.0f;
-        if ((declared & (1u << 0u)) != 0u)
-            alpha *= ReadOnlyTextures[TextureIndices0.x]
-                .Sample(ReadOnlySamplers[TextureIndices0.x], input.UV).a;
-        if ((declared & (1u << 4u)) != 0u)
-            alpha *= ReadOnlyTextures[TextureIndices1.x]
-                .Sample(ReadOnlySamplers[TextureIndices1.x], input.UV).x;
-        clip(alpha - BaseColorAndAlphaCutoff.a);
+        clip(SampledAlpha(input.UV) - BaseColorAndAlphaCutoff.a);
     }
     else if (SceneShadowCasterMode() > 2u)
     {

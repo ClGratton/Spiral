@@ -100,6 +100,7 @@ namespace Engine
         bool s_UiViewportsActive = false;
         bool s_HasDeviceCapabilities = false;
         bool s_RendererFrameTimingActive = false;
+        RendererGpuTimingPublication s_LastRenderGraphTiming;
         bool s_FramePacingBenchmarkQpcActive = false;
         Scope<FramePacingBenchmarkCapture> s_FramePacingBenchmark;
         std::optional<OpticalResponseMarker> s_OpticalResponseMarker;
@@ -841,18 +842,24 @@ namespace Engine
         return s_CompletedFrameTimings.empty() ? s_FrameTiming : s_CompletedFrameTimings.back();
     }
 
+    const RendererGpuTimingPublication& Renderer::GetLastRenderGraphTiming()
+    {
+        return s_LastRenderGraphTiming;
+    }
+
     bool Renderer::PublishRenderGraphTimestampScopes(
         const std::vector<RenderGraph::RawTimestampScope>& scopes)
     {
+        RendererGpuTimingPublication publication;
+        std::string error;
+        const bool built = BuildRendererGpuTimingPublication(scopes, publication, &error);
+        s_LastRenderGraphTiming = publication;
         // Backend bootstrap/offscreen qualification can execute the same scene
         // renderer before Application has opened an authoritative timing frame.
         // P3A evidence remains valid there, but P3B must not invent frame state.
         if (!s_RendererFrameTimingActive)
             return true;
-
-        RendererGpuTimingPublication publication;
-        std::string error;
-        if (!BuildRendererGpuTimingPublication(scopes, publication, &error))
+        if (!built)
         {
             Log::Error("Renderer GPU timing conversion failed: ", error);
             return false;

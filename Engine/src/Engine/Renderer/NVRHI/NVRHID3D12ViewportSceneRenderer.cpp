@@ -185,6 +185,7 @@ namespace Engine
                 RHI::ScopedDebugMarker marker(*commands,
                     "Scene Viewport Bootstrap Reference Transparency");
                 if (!m_TextureRuntime || !lightPayload
+                    || !commands->TransitionTexture(depthTexture, RHI::ResourceState::ShaderResource)
                     || !RecordSceneTransparency(*commands, m_Transparency, { &hdrTexture, &depthTexture,
                         m_TextureRuntime->GetBindingTable(), &shadowDepth, lightPayload->Gpu.get(),
                         skyConstants.Buffer.get(), width, height }, transparentDraws))
@@ -725,6 +726,8 @@ namespace Engine
                 return false;
 
             recordStage("D3D12 Viewport Scene Resolve");
+            if (!m_Transparency.PrepareLayers(*m_RHIDevice, CountSceneTransparencyLayers(transparentDraws), width, height))
+            { Log::Error("D3D12 Scene viewport could not allocate its see-through layers"); return false; }
             // Diagnostic views show values as colors, so nothing may blend them.
             const bool diagnosticView = rasterFrame.DebugVisualization.View != SceneDebugView::Lit;
             SpatialAntialiasingPass* const edgeCleanup =
@@ -915,14 +918,14 @@ namespace Engine
                     "Scene Viewport Graph Transparency", RHI::QueueType::Graphics);
                 lastMaterialPass = transparencyPass;
                 graph->AddWrite(transparencyPass, hdrColor, RHI::ResourceState::RenderTarget);
-                graph->AddWrite(transparencyPass, depth, RHI::ResourceState::DepthWrite);
+                graph->AddRead(transparencyPass, depth, RHI::ResourceState::ShaderResource, RHI::ShaderStage::Pixel);
                 graph->AddRead(transparencyPass, lightGpu, RHI::ResourceState::ShaderResource, RHI::ShaderStage::Pixel);
                 graph->AddRead(transparencyPass, shadowDepth, RHI::ResourceState::ShaderResource, RHI::ShaderStage::Pixel);
-                graph->SetPassCallback(transparencyPass, [pipelines = m_Transparency, textureTable, hdrColor, depth,
+                graph->SetPassCallback(transparencyPass, [pass = m_Transparency, textureTable, hdrColor, depth,
                     shadowDepth, lightGpu, width, height, &rasterFrame, skyConstants, transparentDraws](RenderGraph::ExecutionContext& context)
                 {
                     rasterFrame.IssuedDrawCount += static_cast<u32>(transparentDraws.size());
-                    return RecordSceneTransparency(context.GetCommandList(), pipelines, { context.GetTexture(hdrColor),
+                    return RecordSceneTransparency(context.GetCommandList(), pass, { context.GetTexture(hdrColor),
                         context.GetTexture(depth), textureTable, context.GetTexture(shadowDepth), context.GetBuffer(lightGpu),
                         skyConstants->Buffer.get(), width, height }, transparentDraws);
                 });
@@ -1072,10 +1075,7 @@ namespace Engine
                 for (const SceneTransparentDraw& draw : transparentDraws)
                     payloads.emplace_back(std::const_pointer_cast<MeshGpuResourceBundle>(draw.Mesh.Bundle));
                 if (!transparentDraws.empty())
-                {
-                    payloads.emplace_back(m_Transparency.CullBack);
-                    payloads.emplace_back(m_Transparency.CullFront);
-                }
+                    payloads.emplace_back(CreateRef<SceneTransparencyPass>(m_Transparency));
                 std::string retentionError;
                 if (!m_SubmittedGraphFrames.Retain(Application::Get().GetFrameIndex(), std::move(graph), compiled,
                     executed, std::move(payloads), &retentionError))
@@ -1547,7 +1547,7 @@ namespace Engine
             shadowPipelineDesc.SampleCount = 1;
             Scope<RHI::Pipeline> shadowPipeline = m_RHIDevice->CreatePipeline(
                 shadowPipelineDesc);
-            SceneTransparencyPipelines transparency;
+            SceneTransparencyPass transparency;
             if (!shadowPipeline || !transparency.Create(*m_RHIDevice, pipelineDesc))
                 return false;
             // Construct every replacement before publication. Ref ownership lets an
@@ -1683,7 +1683,7 @@ namespace Engine
         u32 m_HdrHeight = 0;
         Ref<RHI::Pipeline> m_Pipeline;
         Ref<RHI::Pipeline> m_ShadowPipeline;
-        SceneTransparencyPipelines m_Transparency;
+        SceneTransparencyPass m_Transparency;
         Ref<RHI::Shader> m_VertexShader;
         Ref<RHI::Shader> m_PixelShader;
         Ref<RHI::Shader> m_ShadowVertexShader;

@@ -272,14 +272,19 @@ namespace Engine::RHI
                     : nvrhi::RasterCullMode::None);
                 pipeline.renderState.depthStencilState.depthTestEnable = m_Description.DepthTestEnable;
                 pipeline.renderState.depthStencilState.depthWriteEnable = m_Description.DepthWriteEnable;
+                pipeline.renderState.depthStencilState.depthFunc =
+                    m_Description.DepthTest == DepthCompare::Less ? nvrhi::ComparisonFunc::Less
+                    : m_Description.DepthTest == DepthCompare::Equal ? nvrhi::ComparisonFunc::Equal
+                    : m_Description.DepthTest == DepthCompare::Greater ? nvrhi::ComparisonFunc::Greater
+                    : nvrhi::ComparisonFunc::LessOrEqual;
                 if (m_Description.AlphaBlendEnable)
                 {
                     pipeline.renderState.blendState.targets[0].setBlendEnable(true)
                         .setSrcBlend(m_Description.PremultipliedAlpha ? nvrhi::BlendFactor::One : nvrhi::BlendFactor::SrcAlpha)
                         .setDestBlend(nvrhi::BlendFactor::InvSrcAlpha)
                         .setBlendOp(nvrhi::BlendOp::Add)
-                        .setSrcBlendAlpha(nvrhi::BlendFactor::Zero)
-                        .setDestBlendAlpha(nvrhi::BlendFactor::One)
+                        .setSrcBlendAlpha(m_Description.PremultipliedAlpha ? nvrhi::BlendFactor::One : nvrhi::BlendFactor::Zero)
+                        .setDestBlendAlpha(m_Description.PremultipliedAlpha ? nvrhi::BlendFactor::InvSrcAlpha : nvrhi::BlendFactor::One)
                         .setBlendOpAlpha(nvrhi::BlendOp::Add);
                 }
                 m_NativePipeline = device->createGraphicsPipeline(pipeline, framebufferInfo);

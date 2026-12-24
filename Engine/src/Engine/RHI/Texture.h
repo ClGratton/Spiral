@@ -105,6 +105,8 @@ namespace Engine::RHI
         u32 MipLevels = 1;
         u32 ArrayLayers = 1;
         u32 SampleCount = 1;
+        // The value a depth target is usually cleared to; other values clear more slowly on D3D12.
+        float ExpectedClearDepth = 1.0f;
     };
 
     // A multisampled texture is a single-mip, single-layer color or depth target.

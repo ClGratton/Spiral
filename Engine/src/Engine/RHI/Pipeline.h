@@ -32,6 +32,15 @@ namespace Engine::RHI
         Back
     };
 
+    // How a fragment's depth must relate to the stored one to pass the depth test.
+    enum class DepthCompare
+    {
+        LessOrEqual,
+        Less,
+        Equal,
+        Greater
+    };
+
     enum class VertexInputRate
     {
         PerVertex,
@@ -267,13 +276,14 @@ namespace Engine::RHI
         u32 SampleCount = 1;
         bool DepthTestEnable = false;
         bool DepthWriteEnable = false;
+        DepthCompare DepthTest = DepthCompare::LessOrEqual;
         // Straight-alpha "over" blend into color target zero:
         // color = source.rgb * source.a + destination.rgb * (1 - source.a).
         // Destination alpha is preserved. Used by post-tone-map overlays that
         // read depth as a sampled texture rather than binding it as an attachment.
         bool AlphaBlendEnable = false;
         // With AlphaBlendEnable, source.rgb is already weighted and is added as it is:
-        // color = source.rgb + destination.rgb * (1 - source.a).
+        // color = source.rgb + destination.rgb * (1 - source.a), and alpha follows the same rule.
         bool PremultipliedAlpha = false;
     };
 

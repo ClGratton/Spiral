@@ -153,6 +153,7 @@ namespace Engine
                 RHI::ScopedDebugMarker marker(*commands,
                     "Scene Viewport Bootstrap Reference Transparency");
                 if (!m_TextureRuntime || !lightPayload
+                    || !commands->TransitionTexture(depthTexture, RHI::ResourceState::ShaderResource)
                     || !RecordSceneTransparency(*commands, m_Transparency, { &hdrTexture, &depthTexture,
                         m_TextureRuntime->GetBindingTable(), &shadowDepth, lightPayload->Gpu.get(),
                         skyConstants.Buffer.get(), width, height }, transparentDraws))
@@ -610,6 +611,8 @@ namespace Engine
             std::vector<SceneTransparentDraw> transparentDraws = TakeSceneTransparentDraws(frame, draws);
             for (SceneTransparentDraw& draw : transparentDraws)
                 draw.Constants = constants[draw.Mesh.ConstantIndex].Buffer.get();
+            if (!m_Transparency.PrepareLayers(*m_Device, CountSceneTransparencyLayers(transparentDraws), width, height))
+            { Log::Error("Vulkan Scene viewport could not allocate its see-through layers"); return false; }
             // Diagnostic views show values as colors, so nothing may blend them.
             const bool diagnosticView = frame.DebugVisualization.View != SceneDebugView::Lit;
             SpatialAntialiasingPass* const edgeCleanup =
@@ -765,14 +768,14 @@ namespace Engine
                     "Scene Viewport Graph Transparency", RHI::QueueType::Graphics);
                 lastMaterialPass = transparencyPass;
                 graph->AddWrite(transparencyPass, hdrColor, RHI::ResourceState::RenderTarget);
-                graph->AddWrite(transparencyPass, depth, RHI::ResourceState::DepthWrite);
+                graph->AddRead(transparencyPass, depth, RHI::ResourceState::ShaderResource, RHI::ShaderStage::Pixel);
                 graph->AddRead(transparencyPass, lightGpu, RHI::ResourceState::ShaderResource, RHI::ShaderStage::Pixel);
                 graph->AddRead(transparencyPass, shadowDepth, RHI::ResourceState::ShaderResource, RHI::ShaderStage::Pixel);
-                graph->SetPassCallback(transparencyPass, [pipelines = m_Transparency, textureTable, hdrColor, depth,
+                graph->SetPassCallback(transparencyPass, [pass = m_Transparency, textureTable, hdrColor, depth,
                     shadowDepth, lightGpu, width, height, &frame, skyConstants, transparentDraws](RenderGraph::ExecutionContext& context)
                 {
                     frame.IssuedDrawCount += static_cast<u32>(transparentDraws.size());
-                    return RecordSceneTransparency(context.GetCommandList(), pipelines, { context.GetTexture(hdrColor),
+                    return RecordSceneTransparency(context.GetCommandList(), pass, { context.GetTexture(hdrColor),
                         context.GetTexture(depth), textureTable, context.GetTexture(shadowDepth), context.GetBuffer(lightGpu),
                         skyConstants->Buffer.get(), width, height }, transparentDraws);
                 });
@@ -1086,7 +1089,7 @@ namespace Engine
         Scope<RHI::Shader> m_VertexShader, m_PixelShader;
         Scope<RHI::Shader> m_ShadowVertexShader, m_ShadowPixelShader;
         Scope<RHI::Pipeline> m_Pipeline, m_ShadowPipeline;
-        SceneTransparencyPipelines m_Transparency;
+        SceneTransparencyPass m_Transparency;
         Scope<RHI::Texture> m_HdrColor, m_Color, m_Depth, m_ShadowDepth;
         SubmittedRenderGraphFrameOwner m_SubmittedGraphFrames;
         SceneLightPayloadPublication m_LightPayloadPublication;

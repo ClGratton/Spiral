@@ -6,6 +6,7 @@
 #include "Engine/RHI/Pipeline.h"
 #include "Engine/Renderer/MeshGpuResourceCache.h"
 
+#include <array>
 #include <cstddef>
 #include <vector>
 
@@ -33,25 +34,39 @@ namespace Engine
     // the view depth of the centre of each part's box. A two-sided part becomes two draws, back
     // faces first; a one-sided part shows its front only, as glTF asks. The diagnostic views show
     // one identifier per pixel, so they leave everything in `draws`.
-    // shortcut: one depth per part. Parts that cross or enclose each other, long parts seen at an
-    // angle, and the triangles inside one part can still blend in the wrong order; upgrade to
-    // order-independent transparency when a real scene needs it.
     std::vector<SceneTransparentDraw> TakeSceneTransparentDraws(
         const SceneRasterFrame& frame, std::vector<SceneMeshDraw>& draws);
 
-    // The opaque Scene pipeline with blending, no depth writes and one culled side.
-    struct SceneTransparencyPipelines
-    {
-        Ref<RHI::Pipeline> CullBack;
-        Ref<RHI::Pipeline> CullFront;
+    // Surfaces ordered exactly in each sample, counted from the farthest. Any nearer ones blend
+    // over them in the order of the draws: nothing disappears, and their order is that of whole parts.
+    inline constexpr u32 kSceneTransparencyLayers = 8;
 
-        // Replaces both or neither.
+    // How many see-through surfaces can lie behind one another: no more than there are triangles.
+    // Stops counting above kSceneTransparencyLayers.
+    u32 CountSceneTransparencyLayers(const std::vector<SceneTransparentDraw>& draws);
+
+    // Depth peeling from the back (Everitt 2001). Each layer finds, per sample, the farthest
+    // surface not drawn yet and then shades just that surface over the result so far. So a
+    // surface always meets the finished picture of everything behind it, which is also what
+    // refraction, tinting and blur need, and each surface is shaded once.
+    struct SceneTransparencyPass
+    {
+        // [0] drops back faces, [1] front faces.
+        using PipelinePair = std::array<Ref<RHI::Pipeline>, 2>;
+        Ref<RHI::Shader> PeelFirstShader, PeelNextShader;
+        PipelinePair PeelFirst, PeelNext, ShadeLayer, ShadeNearer;
+        // The layer being drawn and the one behind it. Absent while the scene has nothing see-through.
+        std::array<Ref<RHI::Texture>, 2> LayerDepth;
+
+        // Replaces every pipeline or none. `opaque` is the Scene pipeline.
         bool Create(RHI::Device& device, const RHI::PipelineDescription& opaque);
+        bool PrepareLayers(RHI::Device& device, u32 layers, u32 width, u32 height);
     };
 
     struct SceneTransparencyInputs
     {
         RHI::Texture* Color = nullptr;
+        // The opaque depth, readable by shaders. It is not written.
         RHI::Texture* Depth = nullptr;
         RHI::TextureBindingTable* Textures = nullptr;
         RHI::Texture* ShadowDepth = nullptr;
@@ -61,6 +76,6 @@ namespace Engine
         u32 Height = 0;
     };
 
-    bool RecordSceneTransparency(RHI::CommandList& commands, const SceneTransparencyPipelines& pipelines,
+    bool RecordSceneTransparency(RHI::CommandList& commands, const SceneTransparencyPass& pass,
         const SceneTransparencyInputs& inputs, const std::vector<SceneTransparentDraw>& draws);
 }
