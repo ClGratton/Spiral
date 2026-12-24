@@ -461,8 +461,8 @@ Required:
 - [ ] Phase 4 image-quality capability group for sample counts, multisampled attachment/storage behavior, alpha-to-coverage, sample-rate interpolation, anisotropy, sampler LOD behavior, and resolve formats, with every selected fallback exercised before its consumer claim.
 - [ ] Pass-level MSAA or analytic/fractional coverage strategy with declared pixel/sample-frequency behavior and resolves that preserve material IDs, normals, roughness, lighting, AO, and edge coverage.
 - [ ] Alpha-to-coverage path for masked materials.
-- [ ] CMAA2 cleanup after MSAA, both on by default, on D3D12 and Vulkan.
-- [ ] Antialiasing settings in the Editor: off, MSAA sample count, CMAA2, FXAA, with the active method and any fallback shown.
+- [x] CMAA2 cleanup after MSAA, both on by default, on D3D12 and Vulkan (Windows; Linux Vulkan not run).
+- [x] Antialiasing settings in the Editor: off, MSAA sample count, CMAA2, FXAA, with the active method shown (the fallback text is unit-tested, not seen on hardware that needs it).
 - [ ] Optional TAA (motion vectors, camera jitter, history rejection), then optional DLAA on supported NVIDIA GPUs. Neither may become a baseline requirement.
 - [ ] Specular antialiasing and roughness remapping.
 - [ ] Correct mip selection and anisotropic filtering.
