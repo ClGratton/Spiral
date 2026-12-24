@@ -255,12 +255,15 @@ private:
     bool SaveProjectAs(const std::string& name, const std::filesystem::path& location, std::string& error);
     void OpenSaveAsDialog(ProjectAction after);
     void DrawSaveAsDialog();
+    std::filesystem::path ResolveAssetSource(std::string_view path) const;
+    void RecookMissingModels(Engine::AssetRegistry& registry);
     // Save, or Save As when the project's own file cannot be read.
     void SaveProjectFromMenu();
     std::vector<ProjectMove> m_ProjectMoves;
     ProjectAction m_AfterSaveAs = ProjectAction::None;
     bool m_ShowSaveAsDialog = false;
     std::string m_SaveAsError;
+    std::string m_SaveAsSummary;
     std::array<char, 128> m_SaveAsName {};
     std::array<char, 512> m_SaveAsLocation {};
 
@@ -280,6 +283,7 @@ private:
     void DrawEditorPreferences();
     void RunRecoverySmoke();
     void RunRecoveryTestFrame();
+    void RunSaveAsTest(const std::filesystem::path& location);
     // False in a run nobody watches: no question, no recovery copy.
     bool m_AttendedRun = false;
     Engine::u32 m_RecoveryIntervalSeconds = 5;

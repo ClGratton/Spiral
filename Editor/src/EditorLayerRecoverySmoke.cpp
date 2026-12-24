@@ -3,10 +3,15 @@
 // Scripts/TestEditorRecovery.ps1 kills and starts again.
 #include "EditorLayer.h"
 
+#include "Engine/Assets/MeshArtifact.h"
 #include "Engine/Core/PathText.h"
 
 #include <imgui.h>
 #include <imgui_internal.h>
+
+#ifdef _WIN32
+#include <share.h>
+#endif
 
 #include <algorithm>
 #include <chrono>
@@ -16,6 +21,7 @@
 #include <map>
 #include <stdexcept>
 #include <string>
+#include <tuple>
 
 namespace
 {
@@ -311,10 +317,130 @@ void EditorLayer::RunRecoverySmoke()
 // Runs inside a real background window. "edit:<entities>" fills the scene, then changes one
 // entity every ten frames until the process is killed; "accept", "decline" and "expect-none"
 // answer the question the next start asks.
+// Save Project As leaves nothing behind. Runs on a copy of a project that already holds an
+// imported package (Scripts/TestEditorSaveAs.ps1): a model with its own buffer and image,
+// an edited material and a file the engine does not know are added, the copy is made, the
+// original is renamed away and the copy is opened, reimported and saved.
+void EditorLayer::RunSaveAsTest(const std::filesystem::path& location)
+{
+    const auto expect = [](bool condition, const std::string& what)
+    {
+        if (!condition)
+            throw std::runtime_error("Save As test failed: " + what);
+    };
+    const auto write = [](const fs::path& path, std::string_view bytes)
+    {
+        fs::create_directories(path.parent_path());
+        std::ofstream(path, std::ios::binary | std::ios::trunc).write(bytes.data(), static_cast<std::streamsize>(bytes.size()));
+    };
+    const fs::path original = m_ProjectRoot;
+    const fs::path models = original / "Models";
+    const unsigned char png[] = { 0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0, 0, 0, 0x0D, 0x49, 0x48, 0x44, 0x52,
+        0, 0, 0, 1, 0, 0, 0, 1, 8, 6, 0, 0, 0, 0x1F, 0x15, 0xC4, 0x89, 0, 0, 0, 0x0A, 0x49, 0x44, 0x41, 0x54, 0x78,
+        0x9C, 0x63, 0, 1, 0, 0, 5, 0, 1, 0x0D, 0x0A, 0x2D, 0xB4, 0, 0, 0, 0, 0x49, 0x45, 0x4E, 0x44, 0xAE, 0x42,
+        0x60, 0x82 };
+    float positions[9] = { 0, 0, 0, 1, 0, 0, 0, 1, 0 };
+    const auto writeBin = [&](const fs::path& folder)
+    {
+        write(folder / "triangle.bin", { reinterpret_cast<const char*>(positions), sizeof(positions) });
+    };
+    writeBin(models);
+    write(models / "textures/dot.png", { reinterpret_cast<const char*>(png), sizeof(png) });
+    write(models / "triangle.gltf", R"({"asset":{"version":"2.0"},"buffers":[{"uri":"triangle.bin","byteLength":36}],
+"bufferViews":[{"buffer":0,"byteLength":36}],
+"accessors":[{"bufferView":0,"componentType":5126,"count":3,"type":"VEC3","min":[0,0,0],"max":[1,1,0]}],
+"images":[{"uri":"textures/dot.png"}],"textures":[{"source":0}],
+"materials":[{"pbrMetallicRoughness":{"baseColorTexture":{"index":0}}}],
+"meshes":[{"primitives":[{"attributes":{"POSITION":0},"material":0}]}]})");
+    expect(ImportGltfAsset(models / "triangle.gltf") && m_LastGltfImport.MaterialNote.empty(), "the model did not import");
+    const Engine::AssetHandle mesh = m_LastGltfImport.MeshAsset;
+    const fs::path cooked = Engine::GetCookedMeshArtifactPath(mesh);
+    const auto materials = FindImportedMaterials(mesh);
+    expect(!materials.empty() && m_MaterialLibrary.Get(materials.front()), "the model has no material");
+    m_MaterialLibrary.Get(materials.front())->Roughness = 0.125f;
+    write(original / "Notes/LICENSE.txt", "licence the engine does not know about");
+    write(original / ".fab-staging/half.bin", "temporary");
+    expect(SaveMaterialAsset(materials.front()) && SaveProject(), "the original did not save");
+
+    // Everything that makes the project look the way it does.
+    const auto describe = [this]
+    {
+        std::map<Engine::AssetHandle, std::string> assets;
+        size_t packaged = 0;
+        for (const Engine::AssetMetadata& asset : m_AssetRegistry.GetAssets())
+        {
+            std::string& text = assets[asset.Handle];
+            text = asset.Name + "|" + asset.CookedRoot;
+            packaged += asset.SourcePolicy == Engine::AssetSourcePolicy::ImmutablePackage;
+            if (const Engine::MaterialAsset* material = m_MaterialLibrary.Get(asset.Handle))
+                text += "|roughness=" + std::to_string(material->Roughness)
+                    + "|base=" + std::to_string(material->Textures.BaseColor);
+            if (asset.SourcePolicy == Engine::AssetSourcePolicy::ImmutablePackage)
+            {
+                const fs::path package = m_AssetRegistry.GetCookedArtifactBasePath() / asset.CookedRoot;
+                for (const auto& [name, bytes] : ReadTree(package))
+                    text += "|" + name + ":" + std::to_string(std::hash<std::string> {}(bytes));
+            }
+        }
+        std::string entities;
+        for (const Engine::SceneEntity& entity : m_ActiveScene.GetEntities())
+            entities += entity.Name + ";";
+        return std::tuple { assets, entities, packaged };
+    };
+    const auto before = describe();
+    expect(std::get<2>(before) > 0, "the project holds no imported package");
+    const std::string cookedMesh = ReadAll(cooked);
+    const auto originalFiles = ReadTree(original);
+    std::string error;
+    expect(SaveProjectAs("Copy", location, error), "Save As failed: " + error);
+    const fs::path copy = m_ProjectRoot;
+    expect(ReadTree(original) == originalFiles, "Save As changed the original");
+    for (const char* name : { "Models/triangle.gltf", "Models/triangle.bin", "Models/textures/dot.png", "Notes/LICENSE.txt" })
+        expect(fs::is_regular_file(copy / name) && ReadAll(copy / name) == ReadAll(original / name),
+            std::string("left behind: ") + name);
+    expect(!fs::exists(copy / ".fab-staging") && !fs::exists(copy / ".spiral-commit.lock"), "temporary files were copied");
+
+#ifdef _WIN32
+    {
+        // A file that cannot be read stops the copy, and nothing changes.
+        const auto copyFiles = ReadTree(copy);
+        std::FILE* held = _wfsopen((copy / "Notes/LICENSE.txt").c_str(), L"rb", _SH_DENYRW);
+        const bool saved = SaveProjectAs("Second", location, error);
+        std::fclose(held);
+        size_t left = 0;
+        for (const fs::directory_entry& entry : fs::directory_iterator(location))
+            left += entry.path().filename().string().find("Second") != std::string::npos;
+        expect(!saved && !error.empty() && left == 0 && m_ProjectRoot == copy && ReadTree(copy) == copyFiles,
+            "a failed copy left something behind: " + error);
+    }
+#endif
+    fs::path away = original;
+    away += ".moved";
+    fs::rename(original, away);
+    // Cooked files are outside the project; a copy taken to another machine has none.
+    fs::remove(cooked);
+    expect(LoadProject(), "the copy does not open");
+    expect(describe() == before, "the copy does not look like the original");
+    expect(ReadAll(cooked) == cookedMesh, "the model was not cooked again from the copy's files");
+
+    positions[3] = 2.0f;
+    writeBin(copy / "Models");
+    const size_t assetCount = m_AssetRegistry.GetAssets().size();
+    expect(ImportGltfAsset(copy / "Models/triangle.gltf"), "reimport in the copy failed");
+    expect(m_LastGltfImport.MeshAsset == mesh && m_AssetRegistry.GetAssets().size() == assetCount
+        && ReadAll(cooked) != cookedMesh, "reimport did not update the same model");
+    expect(m_MaterialLibrary.Get(materials.front())->Roughness == 0.125f, "reimport lost the material edit");
+    expect(SaveProject() && LoadProject(), "the copy does not save");
+    expect(!fs::exists(original), "something was written where the original was");
+    Engine::Log::Info("SaveAsTestV1 result=pass");
+}
+
 void EditorLayer::RunRecoveryTestFrame()
 {
     if (m_RecoveryTest.empty() || m_FrameCounter < 5)
         return;
+    if (m_RecoveryTest.starts_with("save-as:"))
+        return; // runs from OnUpdate
     const auto now = std::chrono::steady_clock::now();
     const double frameMs = m_RecoveryTestFrame.time_since_epoch().count() == 0 ? 0.0
         : std::chrono::duration<double, std::milli>(now - m_RecoveryTestFrame).count();

@@ -640,6 +640,14 @@ void EditorLayer::OnUpdate(Engine::Timestep timestep)
     RunViewportClickSmoke();
     AdvanceSceneOriginRasterSmoke();
     HandleAssetWatchEvents();
+    // Not with the other frame tests: this one also runs headless, where nothing is drawn.
+    if (m_RecoveryTest.starts_with("save-as:") && m_FrameCounter >= 5)
+    {
+        RunSaveAsTest(std::filesystem::path(m_RecoveryTest.substr(8)));
+        m_RecoveryTest.clear();
+        m_DiscardOnExit = true;
+        Engine::Application::Get().Close();
+    }
     AdvanceFocusAnimation(timestep);
     UpdateViewportNavigation(timestep);
 
