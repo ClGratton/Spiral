@@ -379,6 +379,11 @@ namespace Engine::RHI
         return binding.Kind == 'u' && binding.ResourceKind.find("Texture") != std::string::npos;
     }
 
+    inline bool IsMultisampledTextureBinding(const ShaderReflectionBinding& binding)
+    {
+        return binding.Kind == 't' && binding.ResourceKind.find("Texture2DMS") != std::string::npos;
+    }
+
     // Compute layouts come from reflection: single resources in space zero, with
     // consecutive t and u registers from zero, and no constant buffers or samplers.
     inline bool IsValidComputePipeline(const PipelineDescription& description)

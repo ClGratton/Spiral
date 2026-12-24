@@ -78,10 +78,15 @@ namespace Engine::RHI
             || dispatch.Storage.size() != CountComputeBindings(shader, 'u'))
             return false;
         const auto has = [](auto usage, auto flag) { return (static_cast<u32>(usage) & static_cast<u32>(flag)) != 0; };
-        for (const Texture* texture : dispatch.SampledTextures)
-            if (!texture || texture->GetDescription().SampleCount != 1
+        for (size_t index = 0; index < dispatch.SampledTextures.size(); ++index)
+        {
+            const Texture* texture = dispatch.SampledTextures[index];
+            const bool wantsSamples = IsMultisampledTextureBinding(
+                *FindComputeBinding(shader, 't', static_cast<u32>(index)));
+            if (!texture || (texture->GetDescription().SampleCount > 1) != wantsSamples
                 || !has(texture->GetDescription().Usage, TextureUsage::ShaderResource))
                 return false;
+        }
         for (size_t index = 0; index < dispatch.Storage.size(); ++index)
         {
             const ComputeStorageBinding& binding = dispatch.Storage[index];
