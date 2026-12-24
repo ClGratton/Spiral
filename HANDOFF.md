@@ -8,8 +8,9 @@ Goal: a demo scene in the Editor that looks like a real lit 3D scene, then real 
 
 - Done: this PC was moved to `origin/main` (`1e86b9c`), which was 50 commits ahead. Debug builds; automated windows stay unfocused and off screen; the default scene is lit on D3D12 and Vulkan (`7ad532a`, `a320c56`, `a017004`); `Scripts/VirtualDisplay.ps1` runs a command on a temporary Parsec monitor. Findings are in `Docs/Architecture/RHI_AND_LIGHTING_DECISIONS.md`.
 - Green on Windows at `8a116bd` (pushed): EngineTests 309 passed, 15 skipped (14 Linux-only Fab import, 1 POSIX file names), 0 failed; `TestVulkan.ps1` and `TestRender.ps1` each pass twice in a row. Logs: `output/windows-green/suite3.log`, `output/windows-bringup/final-*.log`.
-- In progress: an Opus agent is building the Windows ZIP staging and project commit, so a downloaded package can be imported on this PC. Its commits stay local until the coordinator checks them.
-- Next, in order: check and push that; import a real asset (the user signs in to Fab and downloads it personally); improve the default scene's look; connect `VirtualDisplay.ps1` to the test launcher.
+- Done after that: Windows package import (`f0c0544`, `73fcc5e`); tests 323 passed, 1 skipped, 0 failed. Pushed so that hosted CI compiles the shared Linux code, which was not built locally. Check that run once.
+- In progress: one agent makes import work in the unmodified Windows Editor (notice and mailbox permission checks, `Zone.Identifier` folders); a second, read-only agent audits the new Windows file-security code. Fix what the audit confirms.
+- Next, in order: import a real asset (the user signs in to Fab and downloads it personally); improve the default scene's look; connect `VirtualDisplay.ps1` to the test launcher.
 - Known gaps: Vulkan's 7-pass worker checks are met by fixture frames, not Editor frames. The cursor is clipped during some runs while a game is in front; the engine is probably not the cause, unproven. The superseded surface-basis work is on branch `windows-surface-basis-20261224`; the old stash is untouched.
 - User constraints: the user works on this PC, so nothing may take focus or appear on the real monitors. Agents may not edit project documents. Research is never deleted.
 
