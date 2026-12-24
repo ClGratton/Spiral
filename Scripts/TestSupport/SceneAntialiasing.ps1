@@ -12,6 +12,25 @@ function Read-SceneCapture([string]$Path) {
     }
 }
 
+# Pixels of a smoothed capture that are neither a color the single-sampled mesh shows nor
+# what the same pixel shows without any mesh.
+function Measure-SceneBlendedPixels($Single, $Smoothed, $Background) {
+    $O = $Single.Offset; $End = $O + $Single.Width * $Single.Height * 4
+    $S = $Single.Bytes; $M = $Smoothed.Bytes; $B = $Background.Bytes
+    $MeshColors = @{}
+    for ($I = $O; $I -lt $End; $I += 4) {
+        if ([Math]::Abs($S[$I] - $B[$I]) -gt 1 -or [Math]::Abs($S[$I + 1] - $B[$I + 1]) -gt 1 -or
+            [Math]::Abs($S[$I + 2] - $B[$I + 2]) -gt 1) { $MeshColors[[BitConverter]::ToInt32($S, $I)] = $true }
+    }
+    $Blended = 0
+    for ($I = $O; $I -lt $End; $I += 4) {
+        if (([Math]::Abs($M[$I] - $B[$I]) -gt 1 -or [Math]::Abs($M[$I + 1] - $B[$I + 1]) -gt 1 -or
+            [Math]::Abs($M[$I + 2] - $B[$I + 2]) -gt 1) -and
+            !$MeshColors.ContainsKey([BitConverter]::ToInt32($M, $I))) { ++$Blended }
+    }
+    return [PSCustomObject]@{ MeshColors = $MeshColors.Count; Blended = $Blended }
+}
+
 function Measure-SceneAntialiasing($Single, $Multi) {
     if ($Single.Width -ne $Multi.Width -or $Single.Height -ne $Multi.Height) {
         throw "Scene captures at different sample counts do not have the same size."
@@ -119,6 +138,33 @@ function Assert-SceneAntialiasing([string]$Editor, [string]$Backend, [string]$Ca
         Write-Host "$Name Scene with $Cleanup after 4 samples: $($Edges.Changed) changed pixels, $($Edges.Mixed) between their neighbors."
         if (!(Test-SceneAntialiasing $Edges $EdgePixels $(if ($Cleanup -eq "cmaa2") { 0.05 } else { 0.035 }))) {
             throw "$Name Scene edges were not cleaned up by $Cleanup."
+        }
+    }
+
+    # A diagnostic view's colors are identifiers: multisampling and edge cleanup may move an
+    # edge, but must not mix colors. The lit view does, which shows that the check can fail.
+    $WithMeshes = [System.IO.File]::ReadAllText($Scene)
+    $WithoutMeshes = [regex]::Replace($WithMeshes, '(?m)^MeshRenderer .*\n', '')
+    if ($WithoutMeshes -eq $WithMeshes) { throw "The antialiasing scene has no mesh to remove." }
+    $Plain = @("--scene-sample-count=1", "--scene-edge-cleanup=none")
+    foreach ($View in "lit", "material-id", "geometric-normal", "shadow-caster") {
+        $Request = if ($View -eq "lit") { @() } else { @("--scene-debug-view=$View") }
+        $Images = foreach ($Shot in @{ Text = $WithoutMeshes; Extra = $Plain },
+            @{ Text = $WithMeshes; Extra = $Plain }, @{ Text = $WithMeshes; Extra = @() }) {
+            [System.IO.File]::WriteAllText($Scene, $Shot.Text)
+            if (Test-Path $CapturePath) { Remove-Item -LiteralPath $CapturePath }
+            $Result = & $Invoke $Editor (@("--renderer-$Backend", "--capture-viewport", "--smoke-test") + $Request + $Shot.Extra) "$Name Scene $View view" $TimeoutSeconds
+            if ($Result.TimedOut -or $Result.ExitCode -ne 0 -or !(Test-Path $CapturePath)) {
+                throw "$Name Scene $View view capture failed."
+            }
+            Read-SceneCapture $CapturePath
+        }
+        $Mix = Measure-SceneBlendedPixels $Images[1] $Images[2] $Images[0]
+        Write-Host "$Name $View view: $($Mix.MeshColors) mesh colors, $($Mix.Blended) blended pixels with default antialiasing."
+        if ($View -eq "lit") {
+            if ($Mix.Blended -eq 0) { throw "$Name lit view shows no blended color, so the diagnostic check proves nothing." }
+        } elseif ($Mix.MeshColors -eq 0 -or $Mix.Blended -ne 0) {
+            throw "$Name $View view is empty or contains blended colors."
         }
     }
 

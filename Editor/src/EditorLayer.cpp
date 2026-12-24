@@ -421,6 +421,19 @@ void EditorLayer::OnAttach()
     else if (!presentationOverride.empty())
         throw std::runtime_error("Invalid --presentation-policy; expected synchronized or tearing-allowed");
     LoadEditorSettings();
+    // Starts in a diagnostic view, for captures that check its pixels.
+    if (const std::string_view debugView = args.GetOptionValue("--scene-debug-view"); !debugView.empty())
+    {
+        if (debugView == "material-id")
+            m_SceneDebugView = Engine::SceneDebugView::MaterialId;
+        else if (debugView == "geometric-normal")
+            m_SceneDebugView = Engine::SceneDebugView::GeometricNormal;
+        else if (debugView == "shadow-caster")
+            m_SceneDebugView = Engine::SceneDebugView::ShadowCaster;
+        else
+            throw std::runtime_error("Invalid --scene-debug-view; expected material-id, geometric-normal or shadow-caster");
+        m_ShowSelectedBounds = false;
+    }
     m_RendererCapabilitySmokeRequested = args.HasFlag("--renderer-capability-smoke");
     LoadPanelVisibility();
     const Engine::RHI::DeviceCapabilities* deviceCapabilities = Engine::Renderer::GetDeviceCapabilities();
