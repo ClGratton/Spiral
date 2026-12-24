@@ -28,7 +28,8 @@ namespace Engine
                 const MeshArtifactPrimitive& r = right.Primitives[index];
                 if (l.SourceMeshIndex != r.SourceMeshIndex || l.SourcePrimitiveIndex != r.SourcePrimitiveIndex
                     || l.VertexByteOffset != r.VertexByteOffset || l.VertexByteSize != r.VertexByteSize
-                    || l.IndexByteOffset != r.IndexByteOffset || l.IndexByteSize != r.IndexByteSize)
+                    || l.IndexByteOffset != r.IndexByteOffset || l.IndexByteSize != r.IndexByteSize
+                    || l.MaterialSlot != r.MaterialSlot)
                     return false;
             }
             for (size_t index = 0; index < left.Vertices.size(); ++index)
@@ -71,6 +72,7 @@ namespace Engine
                 MeshGpuPrimitiveRange range;
                 range.SourceMeshIndex = primitive.SourceMeshIndex;
                 range.SourcePrimitiveIndex = primitive.SourcePrimitiveIndex;
+                range.MaterialSlot = primitive.MaterialSlot;
                 if (!ToU32(primitive.VertexByteOffset / sizeof(MeshArtifactVertex), range.FirstVertex)
                     || !ToU32(primitive.VertexByteSize / sizeof(MeshArtifactVertex), range.VertexCount)
                     || !ToU32(primitive.IndexByteOffset / sizeof(u32), range.FirstIndex)

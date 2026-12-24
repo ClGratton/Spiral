@@ -124,17 +124,25 @@ namespace FabEditor
             error = "the result changed nothing to adopt";
             return false;
         }
-        const Engine::AssetMetadata* material = result.Registry.GetAsset(result.MaterialHandle);
-        if (!material || !Engine::IsImmutableMaterialAsset(*material))
+        std::vector<Engine::AssetHandle> handles { result.MaterialHandle };
+        handles.insert(handles.end(), result.ExtraMaterialHandles.begin(), result.ExtraMaterialHandles.end());
+        bool immutable = handles.size() == result.Materials.size();
+        for (const Engine::AssetHandle handle : handles)
         {
-            error = "the committed material is not an immutable package material";
+            const Engine::AssetMetadata* material = result.Registry.GetAsset(handle);
+            immutable = immutable && material && Engine::IsImmutableMaterialAsset(*material);
+        }
+        if (!immutable)
+        {
+            error = "a committed material is not an immutable package material";
             return false;
         }
-        if (!targets.Materials.Set(result.MaterialHandle, result.Material))
-        {
-            error = "the committed material could not be added to the material library";
-            return false;
-        }
+        for (size_t slot = 0; slot < handles.size(); ++slot)
+            if (!targets.Materials.Set(handles[slot], result.Materials[slot]))
+            {
+                error = "a committed material could not be added to the material library";
+                return false;
+            }
         targets.Registry = result.Registry;
         targets.FabProject.Receipts = result.Receipts;
         targets.FabProject.ReceiptsPath = result.Manifest.FabReceiptsPath;

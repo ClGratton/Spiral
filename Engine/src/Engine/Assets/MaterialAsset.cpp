@@ -187,6 +187,16 @@ namespace Engine
         return true;
     }
 
+    std::string DescribeBlendDrawnOpaque(const std::vector<MaterialAsset>& materials)
+    {
+        std::string names;
+        for (const MaterialAsset& material : materials)
+            if (material.AlphaMode == MaterialAlphaMode::Blend)
+                names += (names.empty() ? "\"" : ", \"") + material.Name + "\"";
+        return names.empty() ? names
+            : "transparency is not supported yet, so these materials are drawn opaque for now: " + names;
+    }
+
     bool IsValidMaterialAssetValues(const MaterialAsset& material)
     {
         const auto finiteRange = [](float value, float minimum, float maximum)

@@ -6,7 +6,6 @@
 
 #include <cstddef>
 #include <filesystem>
-#include <optional>
 #include <string>
 #include <vector>
 
@@ -31,11 +30,11 @@ namespace Engine
         std::string SourcePath;
         std::filesystem::path CookedPath;
         std::vector<GltfMeshImportInfo> Meshes;
-        // The one material shared by every imported primitive, with its textures already
-        // registered and cooked. Empty when the file has none or several. The caller owns
-        // where it is stored, so an existing edited material is never overwritten here.
-        std::optional<MaterialAsset> Material;
-        // What could not be brought over from the material; the mesh is imported regardless.
+        // Materials[i] dresses mesh material slot i, with its textures already registered and
+        // cooked. Empty when the file has no material at all. The caller owns where they are
+        // stored, so an existing edited material is never overwritten here.
+        std::vector<MaterialAsset> Materials;
+        // What could not be brought over from the materials; the mesh is imported regardless.
         std::string MaterialNote;
         std::string Error;
     };

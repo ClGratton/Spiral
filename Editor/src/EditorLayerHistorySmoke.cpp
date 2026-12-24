@@ -15,6 +15,8 @@
 // - Special entities lost on rename, duplicate names, undo and redo.
 #include "EditorLayer.h"
 
+#include "Engine/Assets/MeshArtifact.h"
+
 #include <imgui.h>
 #include <imgui_internal.h>
 
@@ -148,11 +150,13 @@ bool EditorLayer::RunEditorHistorySmoke()
             for (int index = 0; index < frames; ++index)
                 frame(Pointer {}, {}, false, drawHistoryPanel);
         };
+        size_t widgetsToSkip = 0;
         const auto find = [&](EditProperty property) -> std::optional<WidgetRect>
         {
+            size_t skip = widgetsToSkip;
             for (const WidgetRect& widget : widgets)
             {
-                if (widget.Property == property)
+                if (widget.Property == property && skip-- == 0)
                     return widget;
             }
             return std::nullopt;
@@ -380,6 +384,36 @@ bool EditorLayer::RunEditorHistorySmoke()
             m_ActiveScene.TryGetMeshRendererComponent(m_PrototypeMeshEntity)->MaterialAsset)->Name, "7");
         typed(EditProperty::MeshRendererMaterialAsset, prototype, "5");
         typed(EditProperty::MeshRendererMeshAsset, prototype, "3");
+
+        // A mesh with two materials shows one control per part; editing the second leaves the first alone.
+        {
+            Engine::MeshArtifact parts;
+            parts.SourcePath = "Engine/Generated/HistorySmokeParts.gltf";
+            parts.Asset = m_AssetRegistry.RegisterAsset(Engine::AssetType::Mesh, parts.SourcePath, "History Smoke Parts");
+            parts.Vertices.resize(3);
+            for (size_t corner = 0; corner < 3; ++corner)
+            {
+                parts.Vertices[corner].Position[0] = corner == 1 ? 1.0f : 0.0f;
+                parts.Vertices[corner].Position[1] = corner == 2 ? 1.0f : 0.0f;
+                parts.Vertices[corner].Normal[2] = parts.Vertices[corner].Tangent[0] = parts.Vertices[corner].Tangent[3] = 1.0f;
+            }
+            parts.Indices = { 0, 1, 2, 0, 1, 2 };
+            const Engine::u64 vertexBytes = 3 * sizeof(Engine::MeshArtifactVertex);
+            parts.Primitives = { { 0, 0, 0, vertexBytes, 0, 12, 0 }, { 0, 1, 0, vertexBytes, 12, 12, 1 } };
+            std::string error;
+            failures.Expect(Engine::StoreMeshArtifact(Engine::GetCookedMeshArtifactPath(parts.Asset), parts, error), "two-part mesh: " + error);
+            Engine::Renderer::PublishArtifactResolvers(m_AssetRegistry, m_MaterialLibrary);
+            Engine::MeshRendererComponent* renderer = m_ActiveScene.TryGetMeshRendererComponent(m_PrototypeMeshEntity);
+            renderer->MeshAsset = parts.Asset;
+            const Engine::AssetHandle first = renderer->MaterialAsset;
+            settle(3);
+            widgetsToSkip = 1;
+            typed(EditProperty::MeshRendererMaterialAsset, prototype, "7");
+            widgetsToSkip = 0;
+            renderer = m_ActiveScene.TryGetMeshRendererComponent(m_PrototypeMeshEntity);
+            failures.Expect(renderer->MaterialAsset == first && renderer->ExtraMaterialAssets.size() == 1
+                && renderer->ExtraMaterialAssets[0] != first, "the second part's control changes only the second part");
+        }
 
         // ---- directional light ----
         m_SelectedEntity = m_DirectionalLightEntity;

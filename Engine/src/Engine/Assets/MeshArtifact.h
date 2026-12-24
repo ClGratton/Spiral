@@ -26,6 +26,9 @@ namespace Engine
         float Tangent[4] {};
     };
 
+    // Most materials one mesh can use. Every slot is a separate scene instance and draw.
+    inline constexpr u32 kMaxMeshMaterialSlots = 256;
+
     struct MeshArtifactPrimitive
     {
         u32 SourceMeshIndex = 0;
@@ -34,6 +37,8 @@ namespace Engine
         u64 VertexByteSize = 0;
         u64 IndexByteOffset = 0;
         u64 IndexByteSize = 0;
+        // Which of the mesh renderer's materials this primitive wears; slot 0 is its main one.
+        u32 MaterialSlot = 0;
     };
 
     struct MeshArtifact
@@ -66,6 +71,8 @@ namespace Engine
         std::shared_ptr<const AssetRegistry> m_Registry;
     };
 
+    // Highest material slot used plus one; 1 for an ordinary single-material mesh.
+    u32 GetMeshMaterialSlotCount(const MeshArtifact& artifact);
     std::filesystem::path GetCookedMeshArtifactPath(AssetHandle asset);
     // A nonempty cooked root selects one immutable generation. Empty retains
     // the legacy mutable import location used by existing cookers.

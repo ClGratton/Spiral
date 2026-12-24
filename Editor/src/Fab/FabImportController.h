@@ -181,7 +181,10 @@ namespace Fab
         Engine::u32 VertexCount = 0;
         Engine::u32 TriangleCount = 0;
         Engine::u32 PrimitiveInstanceCount = 0;
+        // The name, or "3 materials: A, B, C" for a model with several.
         std::string MaterialName;
+        // What will not look like the source; empty when nothing is worth saying.
+        std::string MaterialNote;
         std::vector<FabImportTextureSummary> Textures;
     };
 
@@ -250,10 +253,12 @@ namespace Fab
         Engine::FabReceiptCollection Receipts;
         std::string SceneBytes;
         Engine::FabImportReceipt Receipt;
-        // The new immutable material for the Editor's MaterialLibrary.
-        Engine::MaterialAsset Material;
+        // The new immutable materials for the Editor's MaterialLibrary, one per mesh material
+        // slot: Materials[0] is MaterialHandle and Materials[i] is ExtraMaterialHandles[i - 1].
+        std::vector<Engine::MaterialAsset> Materials;
         Engine::AssetHandle MeshAsset = Engine::kInvalidAssetHandle;
         Engine::AssetHandle MaterialHandle = Engine::kInvalidAssetHandle;
+        std::vector<Engine::AssetHandle> ExtraMaterialHandles;
         std::vector<Engine::AssetHandle> TextureAssets;
     };
 

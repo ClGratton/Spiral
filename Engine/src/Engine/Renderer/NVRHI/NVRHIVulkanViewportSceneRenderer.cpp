@@ -539,7 +539,9 @@ namespace Engine
                     { mesh.BoundsMaximum[0], mesh.BoundsMaximum[1], mesh.BoundsMaximum[2] } });
                 Ref<const MeshGpuResourceBundle> bundle;
                 if (!m_MeshResourceCache.Acquire(*m_Device, mesh.Artifact, bundle, meshError)) { Log::Error("Vulkan Scene viewport could not acquire snapshot mesh GPU resources: ", meshError); return false; }
-                for (const MeshGpuPrimitiveRange& primitive : bundle->Primitives) draws.push_back({ bundle, primitive, index });
+                for (const MeshGpuPrimitiveRange& primitive : bundle->Primitives)
+                    if (frame.Instances[index].DrawsMaterialSlot(primitive.MaterialSlot))
+                        draws.push_back({ bundle, primitive, index });
             }
             SceneDebugOverlayFrame debugOverlayFrame;
             std::string debugOverlayError;

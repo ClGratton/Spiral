@@ -4,6 +4,7 @@
 #include "Engine/Assets/MeshArtifact.h"
 #include "Engine/Assets/TextureArtifact.h"
 #include "Engine/Core/Log.h"
+#include "Engine/Renderer/MeshGpuResourceCache.h"
 #include "Engine/Renderer/Renderer.h"
 #include "Engine/Renderer/SceneRasterPreparation.h"
 #include "Engine/Renderer/SceneSurfaceConstants.h"
@@ -27,6 +28,11 @@ namespace Engine
         constexpr u32 kTableCapacity = 8;
         constexpr std::array<u8, 4> kNormalTexel { 190, 96, 224, 255 };
         constexpr float kAlbedo = 0.5f;
+
+        // One mesh, three materials: an opaque part, a cut-out part whose left half is
+        // transparent, and a two-sided normal-mapped part seen from behind.
+        constexpr u32 kParts = 3;
+        constexpr std::array<std::array<float, 3>, kParts> kPartGlow {{ { 0.2f, 0, 0 }, { 0, 0.2f, 0 }, { 0, 0, 0.2f } }};
 
         enum class NormalMap { None, Tilted, Broken };
 
@@ -145,6 +151,25 @@ namespace Engine
                 shading = Unit(Add(Add(Mul(alongU, tx), Mul(alongV, -ty * bitangentSign)), Mul(normal, tz)));
             }
             return DirectBrdf(Mul(shading, side), view, Unit({ 0.96, 0.0, -0.28 }));
+        }
+    }
+
+    namespace
+    {
+        // Moves a 12x12 case quad into the unit cell of one part; `back` turns it about Y.
+        MeshArtifact MakePart(const SurfaceCase& surface, u32 part, bool back)
+        {
+            MeshArtifact mesh = MakeQuad(surface);
+            const float turn = back ? -1.0f : 1.0f;
+            for (MeshArtifactVertex& vertex : mesh.Vertices)
+            {
+                vertex.Position[0] = vertex.Position[0] * turn / 6.0f + 2.0f * static_cast<float>(part) - 2.0f;
+                vertex.Position[1] /= 6.0f;
+                vertex.Position[2] *= turn / 6.0f;
+                vertex.Normal[0] *= turn;
+                vertex.Normal[2] *= turn;
+            }
+            return mesh;
         }
     }
 
@@ -284,6 +309,47 @@ namespace Engine
             if (!materials.Set(materialHandles.back(), material))
                 return fail("material");
         }
+        const std::array<SurfaceCase, kParts> parts {{ { .Name = "part-opaque", .Map = NormalMap::None },
+            { .Name = "part-cut-out", .Map = NormalMap::None }, { .Name = "part-two-sided-mapped", .TwoSided = true } }};
+        TextureArtifact cutOutTexture;
+        NormalizedTextureSource cutOut;
+        cutOut.SourcePath = "Engine/Generated/MaterialSlotSmoke.rgba8";
+        cutOut.Role = TextureRole::BaseColor;
+        cutOut.ColorSpace = TextureColorSpace::Srgb;
+        cutOut.Width = 2;
+        cutOut.Height = 1;
+        cutOut.Mips = {{ 255, 255, 255, 0, 255, 255, 255, 255 }, { 255, 255, 255, 255 }};
+        if (!TextureImporter::CookNormalizedRgba8(cutOut, registry, TextureTargetProfile::RGBAFallback, cutOutTexture, error))
+            return fail("cut-out texture: " + error);
+        SceneRenderMesh partMesh;
+        partMesh.SourceEntity = 1;
+        partMesh.MeshAsset = 1;
+        for (u32 part = 0; part < kParts; ++part)
+        {
+            MaterialAsset material;
+            material.Name = parts[part].Name;
+            material.BaseColor = { kAlbedo, kAlbedo, kAlbedo };
+            material.Roughness = 1.0f;
+            material.EmissiveColor = { kPartGlow[part][0], kPartGlow[part][1], kPartGlow[part][2] };
+            material.EmissiveStrength = 1.0f;
+            material.TwoSided = parts[part].TwoSided;
+            if (part == 1)
+            {
+                material.AlphaMode = MaterialAlphaMode::Mask;
+                material.Textures.BaseColor = cutOutTexture.Asset;
+                material.Samplers.BaseColor = MaterialTextureSampler::PointClamp;
+            }
+            if (part == 2)
+                material.Textures.Normal = normalTexture.Asset;
+            const AssetHandle handle = registry.RegisterAsset(AssetType::Material,
+                std::string("Engine/Generated/MaterialSlotSmoke-") + parts[part].Name + ".spiralmat", parts[part].Name);
+            if (!materials.Set(handle, material))
+                return fail("part material");
+            if (part == 0)
+                partMesh.MaterialAsset = handle;
+            else
+                partMesh.ExtraMaterialAssets.push_back(handle);
+        }
         Renderer::PublishArtifactResolvers(registry, materials);
         const Scope<TextureRuntimePublication> runtime = TextureRuntimePublication::Create(
             device, TextureTargetProfile::RGBAFallback, 5, kTableCapacity);
@@ -340,9 +406,59 @@ namespace Engine
             draws.push_back(std::move(draw));
         }
 
+        // The parts go through the same preparation, mesh upload and slot test as a real scene.
+        std::array<MeshArtifact, kParts> partMeshes;
+        MeshArtifact combined;
+        combined.Asset = 1;
+        combined.SourcePath = "Engine/Generated/MaterialSlotSmoke.mesh";
+        for (u32 part = 0; part < kParts; ++part)
+        {
+            partMeshes[part] = MakePart(parts[part], part, part == 2);
+            const u32 firstVertex = static_cast<u32>(combined.Vertices.size());
+            combined.Primitives.push_back({ 0, part, firstVertex * sizeof(MeshArtifactVertex), 4 * sizeof(MeshArtifactVertex),
+                combined.Indices.size() * sizeof(u32), 6 * sizeof(u32), part });
+            combined.Vertices.insert(combined.Vertices.end(), partMeshes[part].Vertices.begin(), partMeshes[part].Vertices.end());
+            for (const u32 index : partMeshes[part].Indices)
+                combined.Indices.push_back(firstVertex + index);
+        }
+        SceneRenderSnapshot snapshot;
+        SceneRenderView view;
+        view.Camera.Valid = true;
+        view.Camera.View = Math::Mat4::Identity();
+        view.Camera.Projection = Math::Mat4::Identity();
+        // Three unit cells side by side fill the strip.
+        view.Camera.Projection.Values[0] = 1.0f / static_cast<float>(kParts);
+        view.Camera.Projection.Values[10] = 0.02f;
+        view.Camera.Projection.Values[14] = 0.5f;
+        view.Camera.ViewProjection = view.Camera.Projection;
+        snapshot.Views.push_back(view);
+        if (!Math::TryDecomposeWorldPosition({ 0.0, 0.0, 2.0 }, snapshot.WorldGridPolicy, partMesh.Transform.Position))
+            return fail("part position");
+        snapshot.Meshes.push_back(partMesh);
+        const SceneRasterFrame partFrame = PrepareSceneRasterFrame(snapshot);
+        MeshGpuResourceCache meshCache(1);
+        Ref<const MeshGpuResourceBundle> partBundle;
+        if (!EnsureMeshArtifactTangents(combined, error) || !meshCache.Acquire(device, combined, partBundle, error))
+            return fail("part mesh: " + error);
+        struct PartDraw { MeshGpuPrimitiveRange Range; Scope<RHI::Buffer> Constants; };
+        std::vector<PartDraw> partDraws;
+        for (const SceneRasterInstance& instance : partFrame.Instances)
+        {
+            MaterialTextureBindingSet bindings;
+            SceneSurfaceConstants constants;
+            if (!runtime->ResolveMaterialTextures(instance.MaterialAsset, bindings, error)
+                || !TryBuildSceneSurfaceConstants(instance, bindings, false, constants))
+                return fail("part constants: " + error);
+            for (const MeshGpuPrimitiveRange& range : partBundle->Primitives)
+                if (instance.DrawsMaterialSlot(range.MaterialSlot))
+                    partDraws.push_back({ range, upload("MaterialSlotSmoke Constants", &constants, sizeof(constants), 0, RHI::BufferUsage::Constant) });
+        }
+        if (partDraws.size() != kParts || !std::all_of(partDraws.begin(), partDraws.end(), [](const PartDraw& draw) { return draw.Constants != nullptr; }))
+            return fail("part draws");
+
         RHI::TextureDescription colorDescription;
         colorDescription.DebugName = "SceneNormalMapReadbackV1 Color";
-        colorDescription.Extent = { kCell * static_cast<u32>(cases.size()), kCell };
+        colorDescription.Extent = { kCell * (static_cast<u32>(cases.size()) + kParts), kCell };
         colorDescription.TextureFormat = RHI::Format::R8G8B8A8Unorm;
         colorDescription.Usage = static_cast<RHI::TextureUsage>(static_cast<u32>(RHI::TextureUsage::RenderTarget)
             | static_cast<u32>(RHI::TextureUsage::CopySource));
@@ -376,6 +492,16 @@ namespace Engine
             list->SetGraphicsConstantBuffer(0, *draws[index].Constants);
             list->DrawIndexed(6, 1, 0, 0, 0);
         }
+        const u32 partsLeft = kCell * static_cast<u32>(cases.size());
+        list->SetViewport({ static_cast<float>(partsLeft), 0.0f, static_cast<float>(kCell * kParts), static_cast<float>(kCell), 0.0f, 1.0f });
+        list->SetScissorRect({ static_cast<int>(partsLeft), 0, static_cast<int>(partsLeft + kCell * kParts), static_cast<int>(kCell) });
+        list->SetVertexBuffer(0, *partBundle->VertexBuffer);
+        list->SetIndexBuffer(*partBundle->IndexBuffer, RHI::IndexFormat::Uint32);
+        for (const PartDraw& draw : partDraws)
+        {
+            list->SetGraphicsConstantBuffer(0, *draw.Constants);
+            list->DrawIndexed(draw.Range.IndexCount, 1, draw.Range.FirstIndex, draw.Range.BaseVertex, 0);
+        }
         RHI::TextureReadback readback;
         if (!list->TransitionTexture(*color, RHI::ResourceState::CopySource) || !list->End()
             || !device.SubmitAndWait(*list) || !device.ReadbackTexture(*color, readback))
@@ -395,14 +521,43 @@ namespace Engine
             Log::Info("SceneNormalMapCaseV1 backend=", backendName, " case=", cases[index].Name, " actual=", actual,
                 " expected=", expected, " wrongHandedness=", wrong, " result=", matches ? "pass" : "fail");
         }
+        bool partsPassed = true;
+        Math::Mat4 partView = Math::Translation({ 0.0f, 0.0f, 2.0f });
+        // Texel columns 2 and 5 of a cell lie in the left and right half of its quad.
+        for (u32 part = 0; part < kParts; ++part)
+            for (const u32 column : { 2u, 5u })
+            {
+                const u32 x = part * kCell + column;
+                const size_t offset = (kCell / 2) * static_cast<size_t>(readback.RowPitchBytes) + static_cast<size_t>(partsLeft + x) * 4;
+                const double worldX = ((x + 0.5) / (kCell * kParts) * 2.0 - 1.0) * kParts;
+                const double radiance = ExpectedRadiance(parts[part], partMeshes[part], partView, worldX, -(1.0 / kCell), 1.0);
+                const bool hole = part == 1 && column == 2;
+                std::array<int, 3> actual { -1, -1, -1 }, expected {};
+                for (size_t channel = 0; channel < 3; ++channel)
+                {
+                    if (offset + channel < readback.Data.size())
+                        actual[channel] = readback.Data[offset + channel];
+                    // The clear color is white, which no part reaches.
+                    expected[channel] = hole ? 255 : static_cast<int>(std::lround((radiance + kPartGlow[part][channel]) * 255.0));
+                    partsPassed = partsPassed && std::abs(actual[channel] - expected[channel]) <= 2 && (hole || expected[channel] < 250)
+                        && (hole || radiance > 0.05);
+                }
+                Log::Info("SceneMaterialSlotCaseV1 backend=", backendName, " part=", parts[part].Name, " column=", column,
+                    " actual=", actual[0], ",", actual[1], ",", actual[2], " expected=", expected[0], ",", expected[1], ",", expected[2]);
+            }
+        passed = passed && partsPassed;
         device.WaitIdle();
+        partDraws.clear();
+        partBundle.reset();
         runtime->ReleaseAfterDeviceIdle();
         Renderer::ClearArtifactResolvers();
         std::error_code ignored;
-        for (const AssetHandle texture : { normalTexture.Asset, wrongRoleTexture.Asset })
+        for (const AssetHandle texture : { normalTexture.Asset, wrongRoleTexture.Asset, cutOutTexture.Asset })
             std::filesystem::remove(GetCookedTextureArtifactPath(texture, TextureTargetProfile::RGBAFallback), ignored);
         Log::Info("SceneNormalMapReadbackV1 backend=", backendName, " cases=", cases.size(),
             " oracle=positions-and-uvs result=", passed ? "pass" : "fail");
+        Log::Info("SceneMaterialSlotReadbackV1 backend=", backendName, " mesh=one materials=opaque,cut-out,two-sided-mapped result=",
+            partsPassed ? "pass" : "fail");
         return passed;
     }
 }

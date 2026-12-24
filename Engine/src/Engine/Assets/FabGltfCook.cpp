@@ -14,9 +14,11 @@
 #include <fstream>
 #include <limits>
 #include <locale>
+#include <map>
 #include <memory>
 #include <span>
 #include <system_error>
+#include <tuple>
 #include <unordered_map>
 #include <utility>
 
@@ -118,6 +120,7 @@ namespace Engine
             const cgltf_accessor* Indices = nullptr;
             u32 VertexCount = 0;
             u32 IndexCount = 0;
+            u32 MaterialSlot = 0;
         };
 
         struct ViewInfo
@@ -125,6 +128,26 @@ namespace Engine
             const cgltf_image* Image = nullptr;
             MaterialTextureSampler Sampler = MaterialTextureSampler::LinearWrap;
         };
+
+        // One material slot; no source means the glTF default material.
+        struct MaterialSlotSource
+        {
+            const cgltf_material* Source = nullptr;
+            ViewInfo BaseColor, Emissive, Normal, MetallicRoughness, Occlusion;
+            bool Textured = false;
+        };
+
+        // "material.main" is slot 0 and "material.slot-2" slot 2, so a package with one
+        // material keeps the roles and handles it always had.
+        std::string RoleForSlot(std::string_view mainRole, u32 slot)
+        {
+            const size_t dot = mainRole.find('.');
+            std::string role(mainRole);
+            if (slot != 0)
+                role = std::string(mainRole.substr(0, dot + 1)) + "slot-" + std::to_string(slot)
+                    + (mainRole == kMaterialRole ? "" : std::string(mainRole.substr(dot)));
+            return role;
+        }
 
         bool IsNearestFilterFamily(cgltf_filter_type filter)
         {
@@ -199,12 +222,12 @@ namespace Engine
                 if (!CheckDeclaration() || !ReadRoot() || !Checkpoint(FabGltfStage::RootRead, {})
                     || !Parse() || !Checkpoint(FabGltfStage::Parsed, {})
                     || !AttachBuffers() || !Checkpoint(FabGltfStage::BuffersLoaded, {})
-                    || !CheckDocumentPolicy() || !CollectInstances() || !ResolveMaterial() || !ValidateInstances())
+                    || !CheckDocumentPolicy() || !CollectInstances() || !ResolveMaterials() || !ValidateInstances())
                     return false;
 
                 FabGltfPreparedPackage local;
                 if (!BakeGeometry(local.Mesh) || !Checkpoint(FabGltfStage::GeometryBaked, {})
-                    || !BuildTextures(local) || !BuildMaterial(local) || !Checkpoint(FabGltfStage::MaterialBuilt, {})
+                    || !BuildMaterials(local) || !Checkpoint(FabGltfStage::MaterialBuilt, {})
                     || !AssembleAssets(local))
                     return false;
                 local.VertexCount = static_cast<u32>(local.Mesh.Vertices.size());
@@ -549,26 +572,35 @@ namespace Engine
                 return true;
             }
 
-            bool ResolveMaterial()
+            bool ResolveMaterials()
             {
-                const cgltf_data& data = *m_Data;
-                bool anyNull = false;
-                for (const PrimitiveInstance& instance : m_Instances)
+                for (PrimitiveInstance& instance : m_Instances)
                 {
-                    const cgltf_material* material = data.meshes[instance.MeshIndex].primitives[instance.PrimitiveIndex].material;
-                    if (!material)
-                        anyNull = true;
-                    else if (!m_GltfMaterial)
-                        m_GltfMaterial = material;
-                    else if (m_GltfMaterial != material)
-                        return Fail("multiple materials are not supported");
+                    const cgltf_material* material =
+                        m_Data->meshes[instance.MeshIndex].primitives[instance.PrimitiveIndex].material;
+                    const auto known = std::find_if(m_Materials.begin(), m_Materials.end(),
+                        [material](const MaterialSlotSource& slot) { return slot.Source == material; });
+                    instance.MaterialSlot = static_cast<u32>(known - m_Materials.begin());
+                    if (known != m_Materials.end())
+                        continue;
+                    if (m_Materials.size() >= kMaxMeshMaterialSlots)
+                        return Fail("the model uses more than " + std::to_string(kMaxMeshMaterialSlots) + " materials");
+                    m_Materials.push_back({ material });
                 }
-                if (anyNull && m_GltfMaterial)
-                    return Fail("multiple materials are not supported (mixed assigned and default materials)");
-                if (!m_GltfMaterial)
-                    return true;
+                for (MaterialSlotSource& slot : m_Materials)
+                    if (slot.Source && !ResolveMaterial(slot))
+                    {
+                        if (m_Materials.size() > 1)
+                            m_Error = "material \"" + SanitizeName(slot.Source->name ? slot.Source->name : "", "unnamed")
+                                + "\": " + m_Error;
+                        return false;
+                    }
+                return true;
+            }
 
-                const cgltf_material& material = *m_GltfMaterial;
+            bool ResolveMaterial(MaterialSlotSource& slot)
+            {
+                const cgltf_material& material = *slot.Source;
                 if (material.has_pbr_specular_glossiness) return Fail("unsupported material extension: KHR_materials_pbrSpecularGlossiness");
                 if (material.has_clearcoat) return Fail("unsupported material extension: KHR_materials_clearcoat");
                 if (material.has_transmission) return Fail("unsupported material extension: KHR_materials_transmission");
@@ -582,23 +614,21 @@ namespace Engine
                 if (material.has_anisotropy) return Fail("unsupported material extension: KHR_materials_anisotropy");
                 if (material.has_dispersion) return Fail("unsupported material extension: KHR_materials_dispersion");
                 if (material.unlit) return Fail("unsupported material extension: KHR_materials_unlit");
-                if (material.alpha_mode != cgltf_alpha_mode_opaque)
-                    return Fail("only OPAQUE alpha mode is supported");
 
                 if (material.pbr_metallic_roughness.base_color_texture.texture
-                    && !ReadView(material.pbr_metallic_roughness.base_color_texture, "base color", m_BaseColorView))
+                    && !ReadView(material.pbr_metallic_roughness.base_color_texture, "base color", slot.BaseColor))
                     return false;
-                if (material.emissive_texture.texture && !ReadView(material.emissive_texture, "emissive", m_EmissiveView))
+                if (material.emissive_texture.texture && !ReadView(material.emissive_texture, "emissive", slot.Emissive))
                     return false;
-                if (material.normal_texture.texture && !ReadView(material.normal_texture, "normal", m_NormalView))
+                if (material.normal_texture.texture && !ReadView(material.normal_texture, "normal", slot.Normal))
                     return false;
                 if (material.pbr_metallic_roughness.metallic_roughness_texture.texture
-                    && !ReadView(material.pbr_metallic_roughness.metallic_roughness_texture, "metallic-roughness", m_MetallicRoughnessView))
+                    && !ReadView(material.pbr_metallic_roughness.metallic_roughness_texture, "metallic-roughness", slot.MetallicRoughness))
                     return false;
-                if (material.occlusion_texture.texture && !ReadView(material.occlusion_texture, "occlusion", m_OcclusionView))
+                if (material.occlusion_texture.texture && !ReadView(material.occlusion_texture, "occlusion", slot.Occlusion))
                     return false;
-                m_Textured = m_BaseColorView.Image || m_EmissiveView.Image || m_NormalView.Image
-                    || m_MetallicRoughnessView.Image || m_OcclusionView.Image;
+                slot.Textured = slot.BaseColor.Image || slot.Emissive.Image || slot.Normal.Image
+                    || slot.MetallicRoughness.Image || slot.Occlusion.Image;
                 return true;
             }
 
@@ -669,7 +699,7 @@ namespace Engine
                         if (uv.type != cgltf_type_vec2 || !(IsFloatVec(uv, cgltf_type_vec2) || normalizedInteger))
                             return Fail("primitive TEXCOORD_0 must be a VEC2 FLOAT or normalized unsigned accessor");
                     }
-                    else if (m_Textured)
+                    else if (m_Materials[instance.MaterialSlot].Textured)
                         return Fail("textured material requires TEXCOORD_0");
                     if (instance.Color)
                     {
@@ -868,6 +898,7 @@ namespace Engine
                     record.VertexByteSize = static_cast<u64>(vertexCount) * sizeof(MeshArtifactVertex);
                     record.IndexByteOffset = static_cast<u64>(firstIndex) * sizeof(u32);
                     record.IndexByteSize = static_cast<u64>(indexCount) * sizeof(u32);
+                    record.MaterialSlot = instance.MaterialSlot;
                     local.Primitives.push_back(record);
                     firstVertex += vertexCount;
                     firstIndex += indexCount;
@@ -948,11 +979,27 @@ namespace Engine
                 return true;
             }
 
-            bool AddTexture(FabGltfPreparedPackage& package, const TextureRoleSpec& spec, u32 width, u32 height,
+            // Materials that sample the same image in the same role share one cooked texture.
+            using TextureKey = std::tuple<TextureRole, const cgltf_image*, const cgltf_image*, bool>;
+
+            bool ReuseTexture(FabGltfPreparedPackage& package, u32 slot, const TextureKey& key, MaterialTextureSampler sampler) const
+            {
+                const auto cooked = m_CookedTextures.find(key);
+                if (cooked == m_CookedTextures.end())
+                    return false;
+                const TextureRoleSpec& spec = GetRoleSpec(std::get<0>(key));
+                package.Materials[slot].GetTexture(spec.Slot) = cooked->second;
+                package.Materials[slot].GetSampler(spec.Slot) = sampler;
+                return true;
+            }
+
+            bool AddTexture(FabGltfPreparedPackage& package, u32 slot, const TextureKey& key, u32 width, u32 height,
                 std::vector<u8>&& rgba, MaterialTextureSampler sampler)
             {
+                const TextureRoleSpec& spec = GetRoleSpec(std::get<0>(key));
+                const std::string semanticRole = RoleForSlot(spec.SemanticRole, slot);
                 NormalizedTextureSource source;
-                source.SourcePath = "fab:" + m_StreamId + "/" + LogicalPathForRole(spec.SemanticRole);
+                source.SourcePath = "fab:" + m_StreamId + "/" + LogicalPathForRole(semanticRole);
                 source.Role = spec.Role;
                 source.ColorSpace = spec.ColorSpace;
                 source.Width = width;
@@ -964,9 +1011,11 @@ namespace Engine
                 if (!TextureImporter::BuildNormalizedRgba8Artifact(source, source.SourcePath,
                     TextureTargetProfile::RGBAFallback, false, artifact, buildError))
                     return Fail(std::string(spec.Label) + " texture could not be cooked: " + buildError);
-                artifact.Asset = ComputeFabStableAssetHandle(m_StreamId, AssetType::Texture, spec.SemanticRole);
-                package.Material.GetTexture(spec.Slot) = artifact.Asset;
-                package.Material.GetSampler(spec.Slot) = sampler;
+                artifact.Asset = ComputeFabStableAssetHandle(m_StreamId, AssetType::Texture, semanticRole);
+                package.Materials[slot].GetTexture(spec.Slot) = artifact.Asset;
+                package.Materials[slot].GetSampler(spec.Slot) = sampler;
+                m_CookedTextures.emplace(key, artifact.Asset);
+                m_TextureSlots.push_back(slot);
                 package.Textures.push_back(std::move(artifact));
                 return Checkpoint(FabGltfStage::TextureCooked, spec.Label);
             }
@@ -979,27 +1028,46 @@ namespace Engine
                 return pixels;
             }
 
-            bool BuildTextures(FabGltfPreparedPackage& package)
+            bool BuildMaterials(FabGltfPreparedPackage& package)
             {
-                const DecodedCommonImage* decoded = nullptr;
-                if (m_BaseColorView.Image)
+                package.Materials.resize(m_Materials.size());
+                for (u32 slot = 0; slot < m_Materials.size(); ++slot)
                 {
-                    if (!DecodeImage(m_BaseColorView.Image, "base color", decoded)
-                        || !AddTexture(package, GetRoleSpec(TextureRole::BaseColor), decoded->Width, decoded->Height,
-                            OpaqueCopy(*decoded), m_BaseColorView.Sampler))
+                    if (!BuildTextures(package, slot) || !BuildMaterial(package.Materials[slot], slot))
+                        return false;
+                    m_Decoded.clear();
+                }
+                return true;
+            }
+
+            bool BuildTextures(FabGltfPreparedPackage& package, u32 slotIndex)
+            {
+                const MaterialSlotSource& slot = m_Materials[slotIndex];
+                const bool opaque = !slot.Source || slot.Source->alpha_mode == cgltf_alpha_mode_opaque;
+                const DecodedCommonImage* decoded = nullptr;
+                if (const TextureKey key { TextureRole::BaseColor, slot.BaseColor.Image, nullptr, opaque };
+                    slot.BaseColor.Image && !ReuseTexture(package, slotIndex, key, slot.BaseColor.Sampler))
+                {
+                    if (!DecodeImage(slot.BaseColor.Image, "base color", decoded)
+                        || !AddTexture(package, slotIndex, key, decoded->Width, decoded->Height,
+                            opaque ? OpaqueCopy(*decoded) : std::vector<u8>(decoded->Rgba8), slot.BaseColor.Sampler))
                         return false;
                 }
-                if (m_MetallicRoughnessView.Image || m_OcclusionView.Image)
+                if (slot.MetallicRoughness.Image && slot.Occlusion.Image
+                    && slot.MetallicRoughness.Sampler != slot.Occlusion.Sampler)
+                    return Fail("metallic-roughness and occlusion textures use different samplers");
+                const MaterialTextureSampler ormSampler = slot.MetallicRoughness.Image
+                    ? slot.MetallicRoughness.Sampler : slot.Occlusion.Sampler;
+                if (const TextureKey key { TextureRole::Orm, slot.MetallicRoughness.Image, slot.Occlusion.Image, true };
+                    (slot.MetallicRoughness.Image || slot.Occlusion.Image)
+                    && !ReuseTexture(package, slotIndex, key, ormSampler))
                 {
                     const DecodedCommonImage* metallicRoughness = nullptr;
                     const DecodedCommonImage* occlusion = nullptr;
-                    if (m_MetallicRoughnessView.Image && m_OcclusionView.Image
-                        && m_MetallicRoughnessView.Sampler != m_OcclusionView.Sampler)
-                        return Fail("metallic-roughness and occlusion textures use different samplers");
-                    if (m_MetallicRoughnessView.Image
-                        && !DecodeImage(m_MetallicRoughnessView.Image, "metallic-roughness", metallicRoughness))
+                    if (slot.MetallicRoughness.Image
+                        && !DecodeImage(slot.MetallicRoughness.Image, "metallic-roughness", metallicRoughness))
                         return false;
-                    if (m_OcclusionView.Image && !DecodeImage(m_OcclusionView.Image, "occlusion", occlusion))
+                    if (slot.Occlusion.Image && !DecodeImage(slot.Occlusion.Image, "occlusion", occlusion))
                         return false;
                     const DecodedCommonImage& shape = metallicRoughness ? *metallicRoughness : *occlusion;
                     if (metallicRoughness && occlusion && metallicRoughness != occlusion
@@ -1025,35 +1093,37 @@ namespace Engine
                             pixels[offset + 2] = 255;
                         }
                     }
-                    const MaterialTextureSampler sampler = metallicRoughness
-                        ? m_MetallicRoughnessView.Sampler : m_OcclusionView.Sampler;
-                    if (!AddTexture(package, GetRoleSpec(TextureRole::Orm), shape.Width, shape.Height,
-                        std::move(pixels), sampler))
+                    if (!AddTexture(package, slotIndex, key, shape.Width, shape.Height,
+                        std::move(pixels), ormSampler))
                         return false;
                 }
-                if (m_NormalView.Image)
+                if (const TextureKey key { TextureRole::Normal, slot.Normal.Image, nullptr, true };
+                    slot.Normal.Image && !ReuseTexture(package, slotIndex, key, slot.Normal.Sampler))
                 {
-                    if (!DecodeImage(m_NormalView.Image, "normal", decoded)
-                        || !AddTexture(package, GetRoleSpec(TextureRole::Normal), decoded->Width, decoded->Height,
-                            OpaqueCopy(*decoded), m_NormalView.Sampler))
+                    if (!DecodeImage(slot.Normal.Image, "normal", decoded)
+                        || !AddTexture(package, slotIndex, key, decoded->Width, decoded->Height,
+                            OpaqueCopy(*decoded), slot.Normal.Sampler))
                         return false;
                 }
-                if (m_EmissiveView.Image)
+                if (const TextureKey key { TextureRole::Emissive, slot.Emissive.Image, nullptr, true };
+                    slot.Emissive.Image && !ReuseTexture(package, slotIndex, key, slot.Emissive.Sampler))
                 {
-                    if (!DecodeImage(m_EmissiveView.Image, "emissive", decoded)
-                        || !AddTexture(package, GetRoleSpec(TextureRole::Emissive), decoded->Width, decoded->Height,
-                            OpaqueCopy(*decoded), m_EmissiveView.Sampler))
+                    if (!DecodeImage(slot.Emissive.Image, "emissive", decoded)
+                        || !AddTexture(package, slotIndex, key, decoded->Width, decoded->Height,
+                            OpaqueCopy(*decoded), slot.Emissive.Sampler))
                         return false;
                 }
                 return true;
             }
 
-            bool BuildMaterial(FabGltfPreparedPackage& package)
+            bool BuildMaterial(MaterialAsset& material, u32 slot)
             {
-                MaterialAsset& material = package.Material;
-                const std::string fallbackName = SanitizeName(m_Declaration.ProductName, "Fab Material");
-                material.Name = m_GltfMaterial && m_GltfMaterial->name
-                    ? SanitizeName(m_GltfMaterial->name, fallbackName) : fallbackName;
+                const cgltf_material* gltfMaterial = m_Materials[slot].Source;
+                std::string fallbackName = SanitizeName(m_Declaration.ProductName, "Fab Material");
+                if (m_Materials.size() > 1)
+                    fallbackName = gltfMaterial ? fallbackName + " " + std::to_string(slot + 1) : "Default";
+                material.Name = gltfMaterial && gltfMaterial->name
+                    ? SanitizeName(gltfMaterial->name, fallbackName) : fallbackName;
                 material.ShadingModel = MaterialShadingModel::Standard;
                 material.AlphaMode = MaterialAlphaMode::Opaque;
                 material.EmissiveStrength = 1.0f;
@@ -1063,10 +1133,12 @@ namespace Engine
                 float normalScale = 1.0f;
                 float occlusionStrength = 1.0f;
                 float emissive[3] { 0.0f, 0.0f, 0.0f };
-                if (m_GltfMaterial)
+                if (gltfMaterial)
                 {
-                    const cgltf_material& source = *m_GltfMaterial;
+                    const cgltf_material& source = *gltfMaterial;
                     material.TwoSided = source.double_sided != 0;
+                    ReadGltfAlpha(source, material);
+                    material.AlphaCutoff = QuantizeToMaterialPrecision(material.AlphaCutoff);
                     std::copy(std::begin(source.pbr_metallic_roughness.base_color_factor),
                         std::begin(source.pbr_metallic_roughness.base_color_factor) + 3, baseColor);
                     metallic = source.pbr_metallic_roughness.metallic_factor;
@@ -1107,12 +1179,16 @@ namespace Engine
                 };
                 const std::string productName = SanitizeName(m_Declaration.ProductName, "Fab Asset");
                 package.Assets.push_back(describe(AssetType::Mesh, kMeshRole, productName));
-                package.Assets.push_back(describe(AssetType::Material, kMaterialRole, package.Material.Name));
-                for (const TextureArtifact& texture : package.Textures)
+                for (u32 slot = 0; slot < package.Materials.size(); ++slot)
+                    package.Assets.push_back(describe(AssetType::Material, RoleForSlot(kMaterialRole, slot),
+                        package.Materials[slot].Name));
+                for (size_t index = 0; index < package.Textures.size(); ++index)
                 {
-                    const TextureRoleSpec& spec = GetRoleSpec(texture.Role);
-                    package.Assets.push_back(describe(AssetType::Texture, spec.SemanticRole,
-                        productName + " " + std::string(spec.Label)));
+                    const TextureRoleSpec& spec = GetRoleSpec(package.Textures[index].Role);
+                    const u32 slot = m_TextureSlots[index];
+                    package.Assets.push_back(describe(AssetType::Texture, RoleForSlot(spec.SemanticRole, slot),
+                        (slot == 0 ? productName : SanitizeName(package.Materials[slot].Name, productName))
+                            + " " + std::string(spec.Label)));
                 }
                 if (package.Assets.front().Handle == kInvalidAssetHandle)
                     return Fail("stable asset handle could not be derived");
@@ -1156,9 +1232,10 @@ namespace Engine
             std::unique_ptr<cgltf_data, decltype(&cgltf_free)> m_Data;
             std::vector<PrimitiveInstance> m_Instances;
             std::vector<std::array<double, 16>> m_NodeWorld;
-            const cgltf_material* m_GltfMaterial = nullptr;
-            ViewInfo m_BaseColorView, m_EmissiveView, m_NormalView, m_MetallicRoughnessView, m_OcclusionView;
-            bool m_Textured = false;
+            std::vector<MaterialSlotSource> m_Materials;
+            std::map<TextureKey, AssetHandle> m_CookedTextures;
+            // Material slot each prepared texture was cooked for.
+            std::vector<u32> m_TextureSlots;
             bool m_DeriveNormals = false;
             u64 m_TotalVertices = 0;
             u64 m_TotalIndices = 0;
@@ -1252,7 +1329,8 @@ namespace Engine
                 const MeshArtifactPrimitive& b = right.Primitives[index];
                 if (a.SourceMeshIndex != b.SourceMeshIndex || a.SourcePrimitiveIndex != b.SourcePrimitiveIndex
                     || a.VertexByteOffset != b.VertexByteOffset || a.VertexByteSize != b.VertexByteSize
-                    || a.IndexByteOffset != b.IndexByteOffset || a.IndexByteSize != b.IndexByteSize)
+                    || a.IndexByteOffset != b.IndexByteOffset || a.IndexByteSize != b.IndexByteSize
+                    || a.MaterialSlot != b.MaterialSlot)
                     return false;
             }
             return std::memcmp(left.Vertices.data(), right.Vertices.data(),
@@ -1305,7 +1383,9 @@ namespace Engine
         try
         {
             const std::string cookedRoot = GetFabCookedRoot(prepared.ReceiptDraft.GenerationId);
-            if (cookedRoot.empty() || prepared.Assets.size() < 2 || prepared.Assets.size() != 2 + prepared.Textures.size()
+            const size_t firstTexture = 1 + prepared.Materials.size();
+            if (cookedRoot.empty() || prepared.Materials.empty()
+                || prepared.Assets.size() != firstTexture + prepared.Textures.size()
                 || prepared.ReceiptDraft.Assets.size() != prepared.Assets.size()
                 || prepared.Mesh.Asset != prepared.Assets[0].Handle)
                 return fail("prepared Fab package is incomplete");
@@ -1313,7 +1393,7 @@ namespace Engine
                 if (prepared.ReceiptDraft.Assets[index].Handle != prepared.Assets[index].Handle
                     || prepared.ReceiptDraft.Assets[index].GenerationRelativeCookedPath
                         != prepared.Assets[index].GenerationRelativeCookedPath
-                    || (index >= 2 && prepared.Textures[index - 2].Asset != prepared.Assets[index].Handle))
+                    || (index >= firstTexture && prepared.Textures[index - firstTexture].Asset != prepared.Assets[index].Handle))
                     return fail("prepared Fab package is incomplete");
             if (std::locale() != std::locale::classic())
                 return fail("cooked artifacts require the classic global C++ locale");
@@ -1392,27 +1472,32 @@ namespace Engine
                         if (!SameMesh(loaded, prepared.Mesh))
                             e = "mesh differs after reload";
                         return e.empty();
-                    })
-                || !stageArtifact(1,
-                    [&](const std::filesystem::path& path, std::string& e)
-                    {
-                        if (prepared.Material.SaveToFile(path))
-                            return true;
-                        e = "material file could not be saved";
-                        return false;
-                    },
-                    [&](const std::filesystem::path& path, std::string& e)
-                    {
-                        MaterialAsset loaded;
-                        if (!MaterialAsset::LoadFromFile(path, loaded) || !SameMaterial(loaded, prepared.Material))
-                            e = "material differs after reload";
-                        return e.empty();
                     }))
                 return false;
+            for (size_t slot = 0; slot < prepared.Materials.size(); ++slot)
+            {
+                const MaterialAsset& material = prepared.Materials[slot];
+                if (!stageArtifact(1 + slot,
+                        [&](const std::filesystem::path& path, std::string& e)
+                        {
+                            if (material.SaveToFile(path))
+                                return true;
+                            e = "material file could not be saved";
+                            return false;
+                        },
+                        [&](const std::filesystem::path& path, std::string& e)
+                        {
+                            MaterialAsset loaded;
+                            if (!MaterialAsset::LoadFromFile(path, loaded) || !SameMaterial(loaded, material))
+                                e = "material differs after reload";
+                            return e.empty();
+                        }))
+                    return false;
+            }
             for (size_t index = 0; index < prepared.Textures.size(); ++index)
             {
                 const TextureArtifact& texture = prepared.Textures[index];
-                if (!stageArtifact(2 + index,
+                if (!stageArtifact(firstTexture + index,
                         [&](const std::filesystem::path& path, std::string& e) { return StoreTextureArtifact(path, texture, e); },
                         [&](const std::filesystem::path& path, std::string& e)
                         {
@@ -1457,7 +1542,7 @@ namespace Engine
             FabImportReceipt receipt = staged.Receipt;
             const std::string cookedRoot = GetFabCookedRoot(receipt.GenerationId);
             if (cookedRoot.empty() || cookedRoot != staged.CookedRoot || prepared.Assets.size() != receipt.Assets.size()
-                || prepared.Assets.size() != 2 + prepared.Textures.size())
+                || prepared.Assets.size() != 1 + prepared.Materials.size() + prepared.Textures.size())
             {
                 error = "staged Fab generation does not match the prepared package";
                 return false;
@@ -1518,7 +1603,7 @@ namespace Engine
             FabGltfCandidate candidate;
             candidate.Decision = decision;
             candidate.Receipts = priorReceipts;
-            candidate.Material = prepared.Material;
+            candidate.Materials = prepared.Materials;
             candidate.Receipt = receipt;
             if (decision.Kind == FabReceiptDecisionKind::ExactReuse)
             {

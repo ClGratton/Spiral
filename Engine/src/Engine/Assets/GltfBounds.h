@@ -1,5 +1,7 @@
 #pragma once
 
+#include "Engine/Assets/MaterialAsset.h"
+
 #include "cgltf.h"
 
 #include <string>
@@ -25,4 +27,8 @@ namespace Engine
     // walking every node's whole ancestor chain, so a small hostile file with one deep chain
     // costs quadratic time. Call this instead of cgltf_validate. `data` is left unchanged.
     cgltf_result ValidateGltfStructure(cgltf_data& data);
+
+    // Alpha mode and cutoff of a glTF material. The engine material has no alpha factor, so a
+    // MASK material's factor is folded into its cutoff: a * factor >= cutoff <=> a >= cutoff / factor.
+    void ReadGltfAlpha(const cgltf_material& source, MaterialAsset& material);
 }

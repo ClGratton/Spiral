@@ -19,6 +19,8 @@ namespace Engine
 {
     class ArtifactResolverSnapshot;
 
+    // One material slot of one scene mesh: a mesh with several materials is several instances
+    // that share the transform and draw disjoint primitives.
     struct SceneRasterInstance
     {
         EntityId SourceEntity = kInvalidEntityId;
@@ -37,6 +39,14 @@ namespace Engine
         // Frame-local row zero is always the default/error material and never
         // aliases a persistent asset, entity, or future visibility ID.
         u32 MaterialId = 0;
+        u32 MaterialSlot = 0;
+        u32 MaterialSlotCount = 1;
+
+        // Slot 0 also draws every primitive whose slot has no material of its own.
+        bool DrawsMaterialSlot(u32 primitiveSlot) const
+        {
+            return primitiveSlot == MaterialSlot || (MaterialSlot == 0 && primitiveSlot >= MaterialSlotCount);
+        }
     };
 
     struct SceneMaterialRow
