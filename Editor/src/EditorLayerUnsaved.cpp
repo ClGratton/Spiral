@@ -6,8 +6,13 @@
 
 #include <imgui.h>
 
+#if defined(_WIN32)
+#include <windows.h>
+#endif
+
 #include <chrono>
 #include <filesystem>
+#include <fstream>
 #include <stdexcept>
 #include <string>
 
@@ -42,7 +47,7 @@ void EditorLayer::UpdateWindowTitle()
 void EditorLayer::RequestProjectAction(ProjectAction action)
 {
     // A half-finished Inspector edit counts.
-    FlushEditGesture();
+    CommitPendingEdits();
     if (!HasUnsavedChanges())
     {
         PerformProjectAction(action);
@@ -52,6 +57,13 @@ void EditorLayer::RequestProjectAction(ProjectAction action)
     m_OpenUnsavedPrompt = m_PendingAction == ProjectAction::None;
     m_PendingAction = action;
     m_UnsavedPromptError.clear();
+}
+
+void EditorLayer::CommitPendingEdits()
+{
+    // The gesture first: a held value cannot be recorded while its own widget's gesture is open.
+    FlushEditGesture();
+    CommitHeldEnvironment();
 }
 
 void EditorLayer::PerformProjectAction(ProjectAction action)
@@ -223,8 +235,165 @@ void EditorLayer::RunUnsavedChangesSmoke()
     press(ImGuiKey_Enter);
     expect(application.GetWindow().ShouldClose(), "Don't Save did not close");
 
+    // Edits still in progress when the window is closed or the project saved.
+    expect(SaveProject(), "could not save before the in-progress cases");
+    Engine::Entity sky;
+    for (const Engine::SceneEntity& entity : m_ActiveScene.GetEntities())
+        if (entity.Environment)
+            sky = entity.EntityHandle;
+    expect(static_cast<bool>(sky), "the default scene has no environment");
+    const auto holdTurbidity = [&]
+    {
+        Engine::SceneEnvironmentComponent environment = *m_ActiveScene.TryGetEntity(sky)->Environment;
+        environment.Turbidity += 1.0f;
+        m_HeldEnvironment = environment;
+        m_HeldEnvironmentEntity = sky;
+        m_HeldEnvironmentProperty = EditorHistory::EditProperty::EnvironmentTurbidity;
+        return environment.Turbidity;
+    };
+    const auto turbidity = [&] { return m_ActiveScene.TryGetEntity(sky)->Environment->Turbidity; };
+
+    float held = holdTurbidity();
+    closeWindow();
+    expect(!application.GetWindow().ShouldClose() && m_PendingAction == ProjectAction::Exit && turbidity() == held,
+        "a held slider value did not ask");
+    press(ImGuiKey_Escape);
+
+    held = holdTurbidity();
+    Engine::Scene saved;
+    expect(SaveProject() && Engine::Scene::LoadFromFile(ResolveProjectPath(m_ScenePath, false), saved),
+        "could not save with a held value");
+    bool inFile = false;
+    for (const Engine::SceneEntity& entity : saved.GetEntities())
+        inFile |= entity.Environment && entity.Environment->Turbidity == held;
+    expect(inFile && !HasUnsavedChanges(), "a held slider value is not in the saved file");
+
+    EditorHistory::EditItemFrame drag;
+    drag.Key = { 1, sky.Id, 1 };
+    drag.Activated = true;
+    drag.Edited = true;
+    m_EditGestureTracker.OnItem(drag);
+    m_EditGestureBefore = CaptureHistorySnapshot();
+    History().BeginGesture(drag.Key,
+        EditorHistory::MakeHistoryLabel("Move", "Unsaved", EditorHistory::HistorySource::User), m_EditGestureBefore);
+    expect(static_cast<bool>(m_ActiveScene.CreateEntity("Dragged")), "could not edit inside the drag");
+    closeWindow();
+    expect(!application.GetWindow().ShouldClose() && m_PendingAction == ProjectAction::Exit,
+        "a drag that was not released did not ask");
+    press(ImGuiKey_Escape);
+
+    const size_t editedEntities = m_ActiveScene.GetEntities().size();
+    const FabImportPanel::CommitReport refused = m_FabImport.Commit(std::nullopt);
+    expect(!refused.Ok && refused.Error.rfind("save the project first", 0) == 0
+            && m_ActiveScene.GetEntities().size() == editedEntities && HasUnsavedChanges(),
+        "a Fab commit was not held back by unsaved changes");
+
+    // Started on a manifest that cannot be read: the stand-in scene must not replace it.
+    std::ofstream(m_ProjectPath, std::ios::trunc) << "damaged";
+    OpenStartupProject();
+    std::string kept;
+    const bool saveRefused = !SaveProject() && !SaveAssetRegistry();
+    std::getline(std::ifstream(m_ProjectPath), kept);
+    expect(saveRefused && kept == "damaged", "a project that could not be opened was saved over");
+    m_UnreadableProjectPath.clear();
+
     std::error_code ignored;
     std::filesystem::remove_all(fixture, ignored);
     Engine::Log::Info("UnsavedChangesSmokeV1 close=asked escape=kept failedSave=held save=continued"
-        " dontSave=reopened-and-closed result=pass");
+        " dontSave=reopened-and-closed pendingEdits=asked-and-saved fabCommit=held unreadable=kept result=pass");
+}
+
+// Real window messages to the Editor's own background window, one case every eight
+// frames: post on the first, check the question and press Escape, check nothing changed.
+void EditorLayer::RunCloseSmokeFrame()
+{
+#if defined(_WIN32)
+    if (!m_CloseSmokeRequested || m_FrameCounter < 3)
+        return;
+    const auto expect = [](bool condition, const char* what)
+    {
+        if (!condition)
+            throw std::runtime_error(std::string("Editor close smoke failed: ") + what);
+    };
+    Engine::Application& application = Engine::Application::Get();
+    const HWND window = static_cast<HWND>(ImGui::GetMainViewport()->PlatformHandleRaw);
+    expect(window && GetForegroundWindow() != window, "no background window to send to");
+
+    constexpr int kFrames = 8;
+    const int step = m_CloseSmokeFrame / kFrames;
+    const int phase = m_CloseSmokeFrame % kFrames;
+    ++m_CloseSmokeFrame;
+    const auto blockReason = [window]
+    {
+        DWORD length = 0;
+        return ShutdownBlockReasonQuery(window, nullptr, &length) && length > 1;
+    };
+
+    if (step == 0)
+    {
+        if (phase != 0)
+            return;
+        expect(!HasUnsavedChanges(), "the untouched startup scene counts as changed");
+        expect(SendMessageW(window, WM_QUERYENDSESSION, 0, ENDSESSION_LOGOFF) == TRUE && !blockReason()
+                && m_PendingAction == ProjectAction::None && !application.GetWindow().ShouldClose(),
+            "a session end with nothing unsaved was refused or closed the window");
+        SendMessageW(window, WM_ENDSESSION, FALSE, ENDSESSION_LOGOFF);
+        DiscreteEdit(EditorHistory::MakeHistoryLabel("Create", "Unsaved", EditorHistory::HistorySource::User),
+            [this] { return static_cast<bool>(m_ActiveScene.CreateEntity("Unsaved")); });
+        return;
+    }
+    if (step > 3)
+    {
+        Engine::Log::Info("EditorCloseSmokeV1 sessionEnd=blocked-with-reason systemClose=asked"
+            " minimized=restored-and-asked cancel=unchanged result=pass");
+        application.Close();
+        return;
+    }
+
+    if (phase == 0)
+    {
+        m_CloseSmokeRevision = History().HeadRevision();
+        switch (step)
+        {
+        case 1:
+            expect(SendMessageW(window, WM_QUERYENDSESSION, 0, ENDSESSION_LOGOFF) == FALSE && blockReason(),
+                "a session end with unsaved changes was not blocked with a reason");
+            // What Windows sends when the person cancels the shutdown.
+            SendMessageW(window, WM_ENDSESSION, FALSE, ENDSESSION_LOGOFF);
+            expect(!blockReason(), "the block reason outlived the cancelled shutdown");
+            break;
+        case 2:
+            // What the taskbar's Close window sends, and what Windows turns Alt+F4 into. The
+            // Alt+F4 key itself cannot be posted: Windows converts it for the active window
+            // only, and this window never takes focus.
+            PostMessageW(window, WM_SYSCOMMAND, SC_CLOSE, 0);
+            break;
+        case 3:
+            ShowWindow(window, SW_SHOWMINNOACTIVE);
+            expect(IsIconic(window), "the window did not minimize");
+            // Sent, and checked at once: no frame runs while the window stays minimized.
+            SendMessageW(window, WM_CLOSE, 0, 0);
+            expect(!IsIconic(window), "a close while minimized did not bring the window back");
+            break;
+        }
+    }
+    else if (phase == 3)
+    {
+        expect(!IsIconic(window) && !application.GetWindow().ShouldClose() && m_PendingAction == ProjectAction::Exit
+                && ImGui::IsPopupOpen("Unsaved Changes", ImGuiPopupFlags_AnyPopupId),
+            "the close message did not ask");
+        ImGui::GetIO().AddKeyEvent(ImGuiKey_Escape, true);
+    }
+    else if (phase == 4)
+        ImGui::GetIO().AddKeyEvent(ImGuiKey_Escape, false);
+    else if (phase == kFrames - 1)
+    {
+        expect(m_PendingAction == ProjectAction::None && HasUnsavedChanges() && !application.GetWindow().ShouldClose()
+                && History().HeadRevision() == m_CloseSmokeRevision,
+            "Cancel did not leave everything as it was");
+    }
+#else
+    if (m_CloseSmokeRequested)
+        throw std::runtime_error("--editor-close-smoke needs Windows window messages");
+#endif
 }

@@ -811,6 +811,9 @@ namespace Engine
             else
                 dispatcher.Dispatch<WindowCloseEvent>(GE_BIND_EVENT_FN(Application::OnWindowClose));
         }
+        // A refused session end brings the window up so its question can be answered.
+        if (event.GetEventType() == EventType::SessionEndQuery && event.Handled)
+            m_Window->CancelClose();
     }
 
     Layer* Application::PushLayer(Scope<Layer> layer)

@@ -38,6 +38,7 @@ public:
         // The selected entity's current mesh/material as an assignment candidate.
         std::function<std::optional<Fab::FabAssignmentTarget>()> SelectedAssignment;
         std::function<void(const std::string&)> Log;
+        std::function<bool()> HasUnsavedChanges;
     };
 
     struct CommitReport

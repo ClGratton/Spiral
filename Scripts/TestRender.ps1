@@ -412,6 +412,11 @@ Assert-SceneAntialiasing $Editor "d3d12" (Join-Path $Root "output/captures/edito
 $PanelSmoke = Invoke-BoundedProcess -FilePath $Editor -Arguments @("--headless", "--editor-panel-ui-smoke") `
     -Label "panel and environment UI smoke" -TimeoutSeconds $ChildTimeoutSeconds
 if ($PanelSmoke.TimedOut -or $PanelSmoke.ExitCode -ne 0) { throw "The panel and environment UI smoke failed." }
+$CloseSmoke = Invoke-BoundedProcess -FilePath $Editor -Arguments @("--editor-close-smoke") `
+    -Label "window close and session end smoke" -TimeoutSeconds $ChildTimeoutSeconds
+# A close that does not ask ends the Editor with exit code 0, so the marker is required.
+if ($CloseSmoke.TimedOut -or $CloseSmoke.ExitCode -ne 0 -or
+    ($CloseSmoke.Output -join "`n") -notmatch "EditorCloseSmokeV1 .*result=pass") { throw "The window close smoke failed." }
 . (Join-Path $PSScriptRoot "TestSupport/SceneEnvironment.ps1")
 Assert-SceneEnvironment $Editor "d3d12" (Join-Path $Root "output/captures/editor-viewport.bmp") $ChildTimeoutSeconds {
     param($FilePath, $Arguments, $Label, $Timeout)

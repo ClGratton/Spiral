@@ -463,9 +463,8 @@ void EditorLayer::OnAttach()
         throw std::runtime_error("Renderer capability diagnostics smoke requires a native renderer device");
     }
     RefreshProjectLocation();
-    if (!OpenCommandLineProject(args)
-        && (!std::filesystem::exists(m_ProjectPath) || !LoadProject()))
-        EnsureDefaultSceneEntities();
+    if (!OpenCommandLineProject(args))
+        OpenStartupProject();
     MarkProjectSaved();
     // Capture aid: one unsaved change, so that closing this window shows the question.
     m_UnsavedPromptPreview = args.HasFlag("--editor-unsaved-preview");
@@ -511,6 +510,7 @@ void EditorLayer::OnAttach()
         args.HasFlag("--editor-control-viewport-picking-helper-smoke");
     m_EditorHistorySmokeRequested = args.HasFlag("--editor-history-smoke");
     m_EditorHistoryBenchmarkRequested = args.HasFlag("--editor-history-benchmark");
+    m_CloseSmokeRequested = args.HasFlag("--editor-close-smoke");
     m_PanelUiSmokeRequested = args.HasFlag("--editor-panel-ui-smoke");
     if (m_PanelUiSmokeRequested && !Engine::Application::Get().GetSpecification().Window.Headless)
         throw std::runtime_error("--editor-panel-ui-smoke requires --headless");
@@ -3106,6 +3106,7 @@ void EditorLayer::OnUiRender()
     DrawFabIntegration();
     CommitAbandonedEnvironmentEdit();
     EndOfFrameEditGestureFlush();
+    RunCloseSmokeFrame();
     PersistPanelVisibilityIfChanged();
 
     if (m_CaptureViewportRequested && !m_CaptureViewportComplete && m_FrameCounter >= m_CaptureViewportFrame)
@@ -3146,11 +3147,16 @@ void EditorLayer::OnEvent(Engine::Event& event)
     }
     // The page gets first refusal: it consumes events only while it owns keyboard
     // focus or pointer capture, and then no Editor shortcut or navigation sees them.
-    // Window close button and Alt+F4. Without a UI there is nothing to ask with.
-    if (event.GetEventType() == Engine::EventType::WindowClose && ImGui::GetCurrentContext() && HasUnsavedChanges())
+    // Window close button, Alt+F4, sign-out and shutdown. Without a UI there is nothing to ask with.
+    if ((event.GetEventType() == Engine::EventType::WindowClose
+            || event.GetEventType() == Engine::EventType::SessionEndQuery) && ImGui::GetCurrentContext())
     {
-        RequestProjectAction(ProjectAction::Exit);
-        event.Handled = true;
+        CommitPendingEdits();
+        if (HasUnsavedChanges())
+        {
+            RequestProjectAction(ProjectAction::Exit);
+            event.Handled = true;
+        }
         return;
     }
     if (m_FabBrowser.OnEvent(event))
@@ -4339,7 +4345,13 @@ void EditorLayer::DrawEnvironmentControls(Engine::Entity entity, const std::stri
 // that stops being drawn (the selection changed mid-edit) cannot, so it is stored here.
 void EditorLayer::CommitAbandonedEnvironmentEdit()
 {
-    if (!m_HeldEnvironment || (ImGui::IsAnyItemActive() && m_SelectedEntity == m_HeldEnvironmentEntity))
+    if (!ImGui::IsAnyItemActive() || m_SelectedEntity != m_HeldEnvironmentEntity)
+        CommitHeldEnvironment();
+}
+
+void EditorLayer::CommitHeldEnvironment()
+{
+    if (!m_HeldEnvironment)
         return;
     const Engine::SceneEnvironmentComponent environment = *m_HeldEnvironment;
     m_HeldEnvironment.reset();
@@ -7596,6 +7608,7 @@ bool EditorLayer::LoadProject()
     SyncEditorCameraStateFromMainCamera(true);
     ResetFusionNavigationPivotFromSelectionOrScene();
 
+    m_UnreadableProjectPath.clear();
     MarkProjectSaved();
     Engine::Log::Info("Project loaded: ", m_ProjectPath);
     Engine::Log::Info("Frame pacing policy loaded: ",
@@ -7605,9 +7618,31 @@ bool EditorLayer::LoadProject()
     return true;
 }
 
+void EditorLayer::OpenStartupProject()
+{
+    const bool exists = std::filesystem::exists(m_ProjectPath);
+    if (exists && LoadProject())
+        return;
+    EnsureDefaultSceneEntities();
+    // The default scene stands in; saving it over the project would destroy it.
+    if (exists)
+        m_UnreadableProjectPath = m_ProjectPath;
+}
+
+bool EditorLayer::RefuseSaveOverUnreadableProject()
+{
+    if (m_UnreadableProjectPath != m_ProjectPath)
+        return false;
+    const std::string message = "Not saved: " + m_ProjectPath + " could not be opened and saving would replace it";
+    Engine::Log::Error(message);
+    m_ConsoleLines.emplace_back(message);
+    return true;
+}
+
 bool EditorLayer::SaveActiveScene()
 {
-    if (!SaveMaterialAssets())
+    CommitPendingEdits();
+    if (RefuseSaveOverUnreadableProject() || !SaveMaterialAssets())
         return false;
 
     if (!SaveAssetRegistry())
@@ -7636,6 +7671,8 @@ bool EditorLayer::SaveActiveScene()
 
 bool EditorLayer::SaveAssetRegistry()
 {
+    if (RefuseSaveOverUnreadableProject())
+        return false;
     const std::filesystem::path registryPath = ResolveProjectPath(m_AssetRegistryPath, false);
     const bool saved = m_AssetRegistry.SaveToFile(registryPath);
     if (saved)
@@ -7660,7 +7697,7 @@ bool EditorLayer::SaveAssetRegistry()
 bool EditorLayer::SaveMaterialAsset(Engine::AssetHandle handle)
 {
     const Engine::AssetMetadata* metadata = m_AssetRegistry.GetAsset(handle);
-    if (!metadata || metadata->Type != Engine::AssetType::Material)
+    if (!metadata || metadata->Type != Engine::AssetType::Material || RefuseSaveOverUnreadableProject())
         return false;
     if (Engine::IsImmutableMaterialAsset(*metadata))
     {

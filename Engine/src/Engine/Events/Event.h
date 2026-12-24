@@ -26,7 +26,8 @@ namespace Engine
         MouseScrolled,
         CharTyped,
         CursorEnter,
-        WindowContentScale
+        WindowContentScale,
+        SessionEndQuery
     };
 
     enum EventCategory : u32

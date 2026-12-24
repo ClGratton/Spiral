@@ -329,6 +329,13 @@ void FabImportPanel::AcknowledgeNoAiNotice()
 FabImportPanel::CommitReport FabImportPanel::Commit(std::optional<Fab::FabAssignmentTarget> assignment)
 {
     CommitReport report;
+    // A commit that fails after the manifest is written reloads the project from disk.
+    if (m_Host.HasUnsavedChanges && m_Host.HasUnsavedChanges())
+    {
+        report.Error = "save the project first: a failed import reloads it from disk";
+        AddMessage(report.Error);
+        return report;
+    }
     Fab::FabImportProjectContext context;
     if (!m_Host.BuildContext || !m_Host.BuildContext(std::move(assignment), context, report.Error))
     {

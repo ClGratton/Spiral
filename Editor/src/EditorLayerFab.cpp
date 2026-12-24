@@ -223,6 +223,11 @@ void EditorLayer::InitializeFabIntegration()
         return BuildFabImportProjectContext(std::move(assignment), context, error);
     };
     host.AdoptCommit = [this](std::string& error) { return AdoptFabImportCommit(error); };
+    host.HasUnsavedChanges = [this]
+    {
+        CommitPendingEdits();
+        return HasUnsavedChanges();
+    };
     host.SelectedAssignment = [this]() { return GetFabAssignmentCandidate(); };
     host.Log = [this](const std::string& message)
     {

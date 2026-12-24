@@ -45,6 +45,17 @@ namespace Engine
         u32 GetCategoryFlags() const override { return EventCategoryApplication; }
     };
 
+    // The operating system asks whether the session may end (sign-out, shutdown).
+    // Setting Handled refuses; nothing is closed either way.
+    class SessionEndQueryEvent final : public Event
+    {
+    public:
+        static EventType GetStaticType() { return EventType::SessionEndQuery; }
+        EventType GetEventType() const override { return GetStaticType(); }
+        std::string_view GetName() const override { return "SessionEndQuery"; }
+        u32 GetCategoryFlags() const override { return EventCategoryApplication; }
+    };
+
     class WindowFocusEvent final : public Event
     {
     public:
