@@ -364,7 +364,7 @@ bool EditorLayer::RunEditorHistorySmoke()
             EditProperty::MaterialEmissiveColor, EditProperty::MaterialEmissiveStrength,
             EditProperty::MaterialDiffuseFresnel, EditProperty::MaterialRetroreflection,
             EditProperty::MaterialDiffuseFalloff, EditProperty::MaterialRetroreflectionFalloff,
-            EditProperty::MaterialSmoothTerminator
+            EditProperty::MaterialSmoothTerminator, EditProperty::MaterialTransmission
         };
         for (const EditProperty property : materialDrags)
             drag(property, materialName);
@@ -373,6 +373,17 @@ bool EditorLayer::RunEditorHistorySmoke()
         clicked(EditProperty::MaterialTwoSided, materialName);
         chosen(EditProperty::MaterialShadingModel, materialName);
         chosen(EditProperty::MaterialAlphaMode, materialName);
+        {
+            // The opacity control exists only while the material blends.
+            const Engine::AssetHandle handle = m_ActiveScene.TryGetMeshRendererComponent(m_PrototypeMeshEntity)->MaterialAsset;
+            const Engine::MaterialAsset previous = *m_MaterialLibrary.Get(handle);
+            m_MaterialLibrary.Get(handle)->AlphaMode = Engine::MaterialAlphaMode::Blend;
+            m_MaterialLibrary.Get(handle)->Opacity = 0.5f; // room to drag both ways
+            settle(3);
+            drag(EditProperty::MaterialOpacity, materialName);
+            *m_MaterialLibrary.Get(handle) = previous;
+            settle(3);
+        }
         chosen(EditProperty::MaterialSamplerBaseColor, materialName);
 
         // Text values: a rename, typed in several keystrokes, is one entry.

@@ -48,6 +48,8 @@ namespace EditorHistory
             /* MaterialEmissiveColor */ { "Material", "Emissive Color" },
             /* MaterialEmissiveStrength */ { "Material", "Emissive Strength" },
             /* MaterialAlphaCutoff */ { "Material", "Alpha Cutoff" },
+            /* MaterialOpacity */ { "Material", "Opacity" },
+            /* MaterialTransmission */ { "Material", "Glass (Transmission)" },
             /* MaterialTextureBaseColor */ { "Material", "Base Color Texture" },
             /* MaterialTextureNormal */ { "Material", "Normal Texture" },
             /* MaterialTextureOrm */ { "Material", "Orm Texture" },
