@@ -3,6 +3,7 @@
 #include "Engine/Assets/NativeFile.h"
 #include "Engine/Assets/ProjectManifest.h"
 #include "Engine/Core/AtomicFile.h"
+#include "Engine/Core/PathText.h"
 #include "Engine/Core/Sha256.h"
 
 #include <algorithm>
@@ -81,22 +82,23 @@ namespace Engine
             {
                 const auto [path, prefix] = pending.back();
                 pending.pop_back();
-                std::filesystem::directory_iterator iterator(path, filesystemError);
-                if (filesystemError)
-                    return mismatch("could not enumerate the generation directory");
-                for (const std::filesystem::directory_entry& entry : iterator)
+                std::filesystem::directory_iterator entry(path, filesystemError);
+                for (const std::filesystem::directory_iterator end; !filesystemError && entry != end;
+                    entry.increment(filesystemError))
                 {
-                    const std::string relative = prefix + entry.path().filename().generic_string();
-                    const std::filesystem::file_status status = entry.symlink_status(filesystemError);
+                    const std::string relative = prefix + PathToUtf8(entry->path().filename());
+                    const std::filesystem::file_status status = entry->symlink_status(filesystemError);
                     if (filesystemError)
                         return mismatch("could not inspect a generation entry");
                     if (std::filesystem::is_directory(status) && expectedDirectories.contains(relative))
-                        pending.emplace_back(entry.path(), relative + "/");
+                        pending.emplace_back(entry->path(), relative + "/");
                     else if (std::filesystem::is_regular_file(status) && expectedFiles.contains(relative))
                         found.insert(relative);
                     else
                         return mismatch("the generation holds an unexpected entry: " + relative);
                 }
+                if (filesystemError)
+                    return mismatch("could not enumerate the generation directory");
             }
             for (const auto& [relative, expectedHash] : expectedFiles)
             {
@@ -240,8 +242,9 @@ namespace Engine
                 if (!Step(ProjectCommitHook::Begin, {}))
                     return Abort();
                 if (!TryLockDirectory(m_Root, m_Lock))
-                    return Abort(ProjectCommitError::LockUnavailable,
-                        "another project commit holds the project lock");
+                    return m_Lock.Error() == NativeFileError::Other
+                        ? Abort(ProjectCommitError::IoFailure, "could not create the project lock file in the project folder")
+                        : Abort(ProjectCommitError::LockUnavailable, "another project commit holds the project lock");
                 if (!Step(ProjectCommitHook::Locked, {}) || !VerifyBase()
                     || !Step(ProjectCommitHook::BaseVerified, {}))
                     return Abort();
@@ -257,6 +260,8 @@ namespace Engine
                     || !CheckNotCancelled())
                     return Abort();
 
+                if (!HoldManifestDirectory())
+                    return Abort();
                 bool directoryDurable = false;
                 std::string writeError;
                 if (!WriteFileAtomically(m_Request.ProjectRoot / std::filesystem::path(m_Request.ManifestRelativePath),
@@ -293,6 +298,7 @@ namespace Engine
             {
                 if (error != ProjectCommitError::None)
                     Record(error, std::move(message));
+                m_ManifestHold.Close();
                 if (!m_Crashed)
                     RemoveCreatedEntries();
                 m_Result.Outcome = m_Result.Error == ProjectCommitError::Cancelled
@@ -383,6 +389,32 @@ namespace Engine
                 }
                 m_ManifestSegments = SplitSegments(m_Request.ManifestRelativePath);
                 return true;
+            }
+
+            // The generation move and the manifest replacement resolve their directory by path. Windows
+            // turns an empty directory into a junction even while it is pinned, so an entry held inside
+            // keeps it real until the move is done. The project root already holds the project lock.
+            bool HoldRealDirectory(const NativeFile& directory, const std::vector<std::string>& segments, NativeFile& hold)
+            {
+#if defined(GE_PLATFORM_WINDOWS)
+                return segments.size() == 1 || TryLockDirectory(directory, hold)
+                    || Record(ProjectCommitError::PathEscape, "a project directory was replaced or cannot be written during the commit");
+#else
+                (void)directory;
+                (void)segments;
+                (void)hold;
+                return true;
+#endif
+            }
+
+            bool HoldManifestDirectory()
+            {
+#if defined(GE_PLATFORM_WINDOWS)
+                m_ManifestParent = OpenChain(m_Root, m_ManifestSegments, m_ManifestSegments.size() - 1, true, &m_Created);
+                if (!m_ManifestParent.IsOpen())
+                    return Record(ChainError(m_ManifestParent.Error()), "the manifest directory is not a real directory chain");
+#endif
+                return HoldRealDirectory(m_ManifestParent, m_ManifestSegments, m_ManifestHold);
             }
 
             bool VerifyBase()
@@ -485,6 +517,12 @@ namespace Engine
                     const NativeFile ensured = OpenChain(m_Root, segments, segments.size() - 1, true, &m_Created);
                     if (!ensured.IsOpen())
                         return Record(ChainError(ensured.Error()), "the generation parent is not a real directory chain");
+                    NativeFile hold;
+                    if (!HoldRealDirectory(ensured, segments, hold))
+                        return false;
+
+                    if (!Step(ProjectCommitHook::BeforeGenerationMove, {}))
+                        return false;
 
                     std::string publishError;
                     switch (PublishDirectoryNoReplace(generation.StagedDirectory, finalPath, publishError))
@@ -572,6 +610,7 @@ namespace Engine
             NativeFile m_Root;
             NativeFile m_Lock;
             NativeFile m_ManifestParent;
+            NativeFile m_ManifestHold;
             std::vector<CreatedEntry> m_Created;
             u64 m_PreviousRevision = 0;
             bool m_Crashed = false;

@@ -10,6 +10,7 @@ namespace SpiralTests
     bool TestProjectCommitRejectsEscapesStaleBasesAndLockContention();
     bool TestProjectCommitConcurrentWritersAreExcluded();
     bool TestFabProjectStateDetectsTamperAndOrphans();
+    bool TestFabProjectValidatorAlwaysFinishes();
     bool TestFabImmutableMaterialLoad();
 
     // Measurement helper, not a registered test: commits one synthetic generation

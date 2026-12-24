@@ -36,6 +36,7 @@ namespace Engine
         Locked,
         BaseVerified,
         GenerationVerified,   // before the no-replace publish (or adoption) is attempted
+        BeforeGenerationMove, // the generation's parent is open; only the no-replace move remains
         GenerationPublished,  // generation directory is final and verified
         BeforeRevisionFile,   // detail: the file's relative path
         RevisionFileWritten,  // detail: the file's relative path

@@ -1,6 +1,7 @@
 #include "Engine/Assets/NativeFile.h"
 
 #include "Engine/Assets/WindowsFile.h"
+#include "Engine/Core/PathText.h"
 
 #include <algorithm>
 #include <cerrno>
@@ -623,24 +624,20 @@ namespace Engine
 
     bool TryLockDirectory(const NativeFile& directory, NativeFile& lock)
     {
-        NativeFileStatus status;
-        if (!directory.GetStatus(status))
-            return false;
-        // NTFS cannot lock a directory. The existence of a kernel object named after its identity is the
-        // lock: it covers every path alias and session on this machine and dies with its last handle.
-        // shortcut: writers on different machines sharing a network folder are not excluded, only the
-        // manifest hash check protects them; use a lock file in the project if that becomes supported.
-        wchar_t name[96] {};
-        std::swprintf(name, std::size(name), L"Global\\SpiralProjectCommit-%016llx-%016llx%016llx",
-            static_cast<unsigned long long>(status.Identity.Volume),
-            static_cast<unsigned long long>(status.Identity.File[1]),
-            static_cast<unsigned long long>(status.Identity.File[0]));
-        ::SetLastError(ERROR_SUCCESS);
-        WindowsHandle created(::CreateMutexW(nullptr, FALSE, name));
-        if (!created || ::GetLastError() == ERROR_ALREADY_EXISTS)
-            return false;
-        lock = Opened(std::move(created));
-        return true;
+        // NTFS cannot lock a directory, so the lock is a file inside it that nobody else can open. Only
+        // accounts that can write to the project can take it, unlike a kernel object with a known name.
+        // It is deleted with its handle, also when the process dies; one left by a power loss is reused.
+        WindowsHandle file = OpenAt(directory, ".spiral-commit.lock", DELETE | FILE_READ_ATTRIBUTES, FILE_OPEN_IF,
+            WindowsChildKind::File, 0);
+        if (file && MarkWindowsHandleForDeletion(file.Get()))
+        {
+            lock = Opened(std::move(file));
+            return true;
+        }
+        const DWORD error = ::GetLastError();
+        const bool held = error == ERROR_SHARING_VIOLATION || error == ERROR_DELETE_PENDING;
+        lock = NativeFile(held ? NativeFileError::Exists : NativeFileError::Other);
+        return false;
     }
 
     bool FlushTree(const std::filesystem::path& directory, std::string& error)
@@ -650,7 +647,8 @@ namespace Engine
         for (const std::filesystem::recursive_directory_iterator end; !filesystemError && iterator != end;
             iterator.increment(filesystemError))
         {
-            if (iterator->is_directory(filesystemError))
+            // Not is_directory() on the entry, which follows a junction and would skip it.
+            if (std::filesystem::is_directory(iterator->symlink_status(filesystemError)))
                 continue;
             const WindowsHandle file = OpenWindowsPath(iterator->path(), GENERIC_READ | GENERIC_WRITE, OPEN_EXISTING,
                 FILE_FLAG_OPEN_REPARSE_POINT);
@@ -709,8 +707,7 @@ namespace Engine
 
         std::string LeafName(const std::filesystem::path& path)
         {
-            const std::u8string leaf = path.filename().u8string();
-            return { leaf.begin(), leaf.end() };
+            return PathToUtf8(path.filename());
         }
     }
 

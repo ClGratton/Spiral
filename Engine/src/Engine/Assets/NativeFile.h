@@ -142,7 +142,8 @@ namespace Engine
     bool HasExactName(const NativeFile& file, const std::string& name);
 
     // Non-blocking exclusive lock on the directory's identity. It is released when `directory` and
-    // `lock` close, including when the process dies.
+    // `lock` close, including when the process dies. On Windows it is a file inside the directory; on
+    // failure `lock` carries Exists when another holder has it.
     bool TryLockDirectory(const NativeFile& directory, NativeFile& lock);
 
     // Flushes a private, finished tree. Windows also refuses hard links and alternate data streams,

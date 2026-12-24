@@ -5,19 +5,26 @@
 #include "Engine/Assets/FabImportReceipt.h"
 #include "Engine/Assets/FabProjectState.h"
 #include "Engine/Assets/MaterialAsset.h"
+#include "Engine/Assets/NativeFile.h"
 #include "Engine/Assets/ProjectCommit.h"
 #include "Engine/Assets/ProjectManifest.h"
+#include "Engine/Core/PathText.h"
 #include "Engine/Core/Sha256.h"
+#include "Engine/Jobs/JobSystem.h"
 #include "Engine/Scene/Scene.h"
+#include "FabEditorAdoption.h"
 
 #include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <filesystem>
+#include <functional>
 #include <fstream>
 #include <iostream>
 #include <iterator>
 #include <map>
+#include <memory>
+#include <stdexcept>
 #include <string>
 #include <string_view>
 #include <system_error>
@@ -36,6 +43,7 @@
         #define WIN32_LEAN_AND_MEAN
     #endif
     #include <Windows.h>
+    #undef GetMessage
 #endif
 
 namespace
@@ -143,7 +151,7 @@ namespace
             return snapshot;
         for (fs::recursive_directory_iterator iterator(root, error), end; !error && iterator != end; iterator.increment(error))
         {
-            const std::string relative = LogicalPath(fs::relative(iterator->path(), root, error).generic_string());
+            const std::string relative = LogicalPath(PathToUtf8(fs::relative(iterator->path(), root, error)));
             if (!skipPrefix.empty() && (relative == skipPrefix || relative.starts_with(std::string(skipPrefix) + "/")))
                 continue;
             const fs::file_status status = iterator->symlink_status(error);
@@ -467,6 +475,44 @@ namespace
         return VerifyGenerationDirectory(directory, generation.Generation.Artifacts, true, {}, verifyError);
     }
 
+#if defined(_WIN32)
+    constexpr const wchar_t* kLockChildVariable = L"SPIRAL_TEST_COMMIT_LOCK_ROOT";
+
+    // Runs the concurrent-writers test of this executable as a windowless child. STILL_ACTIVE means it did not finish.
+    DWORD RunLockChild(const fs::path& root)
+    {
+        wchar_t executable[1024] {};
+        ::GetModuleFileNameW(nullptr, executable, static_cast<DWORD>(std::size(executable)));
+        std::wstring command = L"\"" + std::wstring(executable) + L"\" --test \"Project commit excludes concurrent writers\"";
+        STARTUPINFOW startup { sizeof(startup) };
+        PROCESS_INFORMATION process {};
+        ::SetEnvironmentVariableW(kLockChildVariable, root.c_str());
+        const BOOL started = ::CreateProcessW(executable, command.data(), nullptr, nullptr, FALSE, CREATE_NO_WINDOW,
+            nullptr, nullptr, &startup, &process);
+        ::SetEnvironmentVariableW(kLockChildVariable, nullptr);
+        DWORD code = STILL_ACTIVE;
+        if (!started)
+            return code;
+        if (::WaitForSingleObject(process.hProcess, 30000) == WAIT_OBJECT_0)
+            ::GetExitCodeProcess(process.hProcess, &code);
+        else
+            ::TerminateProcess(process.hProcess, 1);
+        ::CloseHandle(process.hThread);
+        ::CloseHandle(process.hProcess);
+        return code;
+    }
+
+    void ReplaceByJunction(const Workspace& workspace, const fs::path& relative)
+    {
+        std::error_code error;
+        fs::rename(workspace.Project() / relative, workspace.Base() / "moved", error);
+        SpiralTests::CreateTestJunction(workspace.Project() / relative, workspace.Base() / "moved");
+    }
+#endif
+
+    // Outside every single-byte Windows code page.
+    const fs::path kForeignName(u8"\u65e5\u672c.txt");
+
     struct Checker
     {
         bool Passed = true;
@@ -672,7 +718,7 @@ namespace SpiralTests
         }
         const std::vector<ProjectCommitHook> expectedTable = {
             ProjectCommitHook::Begin, ProjectCommitHook::Locked, ProjectCommitHook::BaseVerified,
-            ProjectCommitHook::GenerationVerified, ProjectCommitHook::GenerationPublished,
+            ProjectCommitHook::GenerationVerified, ProjectCommitHook::BeforeGenerationMove, ProjectCommitHook::GenerationPublished,
             ProjectCommitHook::BeforeRevisionFile, ProjectCommitHook::RevisionFileWritten,
             ProjectCommitHook::BeforeRevisionFile, ProjectCommitHook::RevisionFileWritten,
             ProjectCommitHook::BeforeRevisionFile, ProjectCommitHook::RevisionFileWritten,
@@ -731,7 +777,7 @@ namespace SpiralTests
                 check(GenerationIsAbsentOrComplete(workspace, generation), label + ": no partially visible generation");
 
                 const bool published = fs::exists(workspace.Project() / fs::path(generation.RelativeRoot));
-                const bool publishedByHookPoint = ordinalToInject >= 4;
+                const bool publishedByHookPoint = ordinalToInject >= 5;
                 check(published == publishedByHookPoint, label + ": the generation exists exactly after the publish point");
                 if (!published)
                     check(TakeSnapshot(workspace.Staging()) == stagingBefore, label + ": the staged directory is untouched before publish");
@@ -1381,6 +1427,85 @@ namespace SpiralTests
                 "the lock is released afterwards and the late writer sees the changed base");
         }
         {
+            // Another program turns the still empty generation parent into a junction just before the move.
+            Fixture fixture;
+            check(fixture.Prepare() && fixture.Finish(), "fixture for a swapped generation parent");
+            const fs::path outside = fixture.Space.Base() / "outside";
+            bool swapped = false;
+            fixture.Next.Request.TestHook = [&](ProjectCommitHook point, std::string_view)
+            {
+                if (point == ProjectCommitHook::BeforeGenerationMove)
+                    swapped = SpiralTests::CreateTestJunction(fixture.Space.Project() / "Assets" / "fab", outside);
+                return ProjectCommitHookAction::Continue;
+            };
+            const ProjectCommitResult result = CommitProjectRevision(fixture.Next.Request);
+            std::error_code e;
+            std::string error;
+            check(!swapped, "the generation parent cannot become a junction while a commit runs");
+            check(fs::is_empty(outside, e), "a swapped generation parent sends nothing outside the project");
+            check(IsCommitted(result.Outcome) && ProjectLoads(fixture.Space, FabProjectValidationLevel::FullHash, error),
+                "the commit completes inside the project: " + result.Message + error);
+        }
+        for (const bool parentExists : { true, false })
+        {
+            // The same for the directory of a first manifest, whether it is empty or not made yet.
+            const std::string label = parentExists ? "empty manifest directory" : "missing manifest directory";
+            for (const bool swap : { true, false })
+            {
+                Fixture fixture;
+                check(fixture.Prepare() && fixture.Finish(), "fixture for " + label);
+                const fs::path outside = fixture.Space.Base() / "outside";
+                const fs::path directory = fixture.Space.Project() / "sub";
+                std::error_code e;
+                if (parentExists)
+                    fs::create_directory(directory, e);
+                fixture.Next.Request.ManifestRelativePath = std::string("sub/") + kManifestName;
+                fixture.Next.Request.ExpectedManifestSha256.clear();
+                bool swapped = false;
+                fixture.Next.Request.TestHook = [&](ProjectCommitHook point, std::string_view)
+                {
+                    if (point == ProjectCommitHook::BeforePointer && swap)
+                        swapped = SpiralTests::CreateTestJunction(directory, outside);
+                    return ProjectCommitHookAction::Continue;
+                };
+                const ProjectCommitResult result = CommitProjectRevision(fixture.Next.Request);
+                check(fs::is_empty(outside, e), label + ": the manifest is never written outside the project");
+                if (swap)
+                    check(swapped && result.Outcome == ProjectCommitOutcome::NotCommitted && result.Error == ProjectCommitError::PathEscape,
+                        label + ": a junction there refuses the commit (" + result.Message + ")");
+                else
+                    check(IsCommitted(result.Outcome) && ReadAll(directory / kManifestName) == fixture.Next.ManifestBytes
+                            && std::distance(fs::directory_iterator(directory, e), {}) == 1,
+                        label + ": an ordinary first commit writes only the manifest there (" + result.Message + ")");
+            }
+        }
+        {
+            // Any account may create a named kernel object. One that guesses a name must not block commits.
+            Fixture fixture;
+            check(fixture.Prepare() && fixture.Finish(), "fixture for a foreign kernel object");
+            NativeFileStatus status;
+            check(OpenDirectoryPath(fixture.Space.Project(), true, NativeShare::AllowRename).GetStatus(status), "the project identity is read");
+            wchar_t name[96] {};
+            std::swprintf(name, std::size(name), L"Global\\SpiralProjectCommit-%016llx-%016llx%016llx",
+                static_cast<unsigned long long>(status.Identity.Volume), static_cast<unsigned long long>(status.Identity.File[1]),
+                static_cast<unsigned long long>(status.Identity.File[0]));
+            const HANDLE foreign = ::CreateMutexW(nullptr, FALSE, name);
+            check(foreign != nullptr, "the foreign object is created");
+            const ProjectCommitResult result = CommitProjectRevision(fixture.Next.Request);
+            check(IsCommitted(result.Outcome), "a foreign kernel object does not block the commit (" + result.Message + ")");
+            if (foreign)
+                ::CloseHandle(foreign);
+        }
+        {
+            // A power loss can leave the lock file behind.
+            Fixture fixture;
+            check(fixture.Prepare() && fixture.Finish(), "fixture for a leftover lock file");
+            const fs::path leftover = fixture.Space.Project() / ".spiral-commit.lock";
+            WriteAll(leftover, "");
+            const ProjectCommitResult result = CommitProjectRevision(fixture.Next.Request);
+            check(IsCommitted(result.Outcome) && !fs::exists(leftover), "a leftover lock file is taken over and removed (" + result.Message + ")");
+        }
+        {
             // A program that holds the manifest without delete sharing blocks the pointer replacement.
             Fixture fixture;
             check(fixture.Prepare() && fixture.Finish(), "fixture for a held manifest");
@@ -1399,6 +1524,16 @@ namespace SpiralTests
     bool TestProjectCommitConcurrentWritersAreExcluded()
     {
         Checker check { true, "Project commit concurrency test failed" };
+#if defined(_WIN32)
+        // The child process of the check at the end of this test: passes when the lock is refused.
+        wchar_t lockedRoot[1024] {};
+        if (::GetEnvironmentVariableW(kLockChildVariable, lockedRoot, static_cast<DWORD>(std::size(lockedRoot))) != 0)
+        {
+            const NativeFile directory = OpenDirectoryPath(lockedRoot, true, NativeShare::Pinned);
+            NativeFile lock;
+            return directory.IsOpen() && !TryLockDirectory(directory, lock);
+        }
+#endif
         if (!IsProjectCommitSupported())
         {
             SpiralTests::ReportSkipped("project commit is not implemented on this platform");
@@ -1474,6 +1609,27 @@ namespace SpiralTests
                     && orphans.UnreferencedGenerations.empty() && orphans.TemporaryFiles.empty(),
                 "no orphans or temporaries remain after the race");
         }
+
+#if defined(_WIN32)
+        {
+            Workspace workspace;
+            BuiltGeneration generation;
+            Candidate candidate;
+            check(workspace.IsReady() && CreateBaseProject(workspace) && BuildGeneration(workspace, "alpha", "a", 4096, generation)
+                    && BuildCandidate(workspace, generation, "t1", candidate), "the two-process fixture builds");
+            DWORD whileLocked = STILL_ACTIVE;
+            candidate.Request.TestHook = [&](ProjectCommitHook point, std::string_view)
+            {
+                if (point == ProjectCommitHook::Locked)
+                    whileLocked = RunLockChild(workspace.Project());
+                return ProjectCommitHookAction::Continue;
+            };
+            check(IsCommitted(CommitProjectRevision(candidate.Request).Outcome), "the commit completes beside a second process");
+            check(whileLocked == 0, "a second process is refused the lock while the first commits");
+            const DWORD afterwards = RunLockChild(workspace.Project());
+            check(afterwards != 0 && afterwards != STILL_ACTIVE, "a second process gets the lock afterwards");
+        }
+#endif
         return check.Passed;
     }
 
@@ -1525,6 +1681,25 @@ namespace SpiralTests
                     const fs::path directory = w.Project() / fs::path(g.RelativeRoot);
                     fs::rename(directory, w.Base() / "moved-generation", e);
                     fs::create_directory_symlink(w.Base() / "moved-generation", directory, e);
+                } },
+#if defined(_WIN32)
+            { "generation directory replaced by a junction", false, false,
+                [](const Workspace& w, const BuiltGeneration& g, const Candidate&) { ReplaceByJunction(w, g.RelativeRoot); } },
+            { "fab directory replaced by a junction", false, false,
+                [](const Workspace& w, const BuiltGeneration&, const Candidate&) { ReplaceByJunction(w, "Assets/fab"); } },
+            { "Assets directory replaced by a junction", false, false,
+                [](const Workspace& w, const BuiltGeneration&, const Candidate&) { ReplaceByJunction(w, "Assets"); } },
+            { "Scenes directory replaced by a junction", false, false,
+                [](const Workspace& w, const BuiltGeneration&, const Candidate&) { ReplaceByJunction(w, "Scenes"); } },
+#endif
+            { "foreign-named file in the generation", false, false,
+                [](const Workspace& w, const BuiltGeneration& g, const Candidate&)
+                { WriteAll(w.Project() / fs::path(g.RelativeRoot) / kForeignName, "x"); } },
+            { "foreign-named files beside the manifest and the generation", true, true,
+                [](const Workspace& w, const BuiltGeneration&, const Candidate&)
+                {
+                    WriteAll(w.Project() / kForeignName, "x");
+                    WriteAll(w.Project() / "Assets" / "fab" / kForeignName, "x");
                 } },
             { "material artifact is garbage", false, false,
                 [](const Workspace& w, const BuiltGeneration& g, const Candidate&)
@@ -1672,6 +1847,7 @@ namespace SpiralTests
             fs::create_directories(workspace.Project() / "Assets" / "fab", e);
             fs::copy(orphan.StagedDirectory, workspace.Project() / fs::path(orphan.RelativeRoot), fs::copy_options::recursive, e);
             WriteAll(workspace.Project() / (std::string(".") + kManifestName + ".tmp.123.4"), "partial");
+            WriteAll(workspace.Project() / kForeignName, "x");
             const Snapshot before = TakeSnapshot(workspace.Project());
             FabProjectState state;
             FabProjectOrphanReport report;
@@ -1685,6 +1861,61 @@ namespace SpiralTests
             check(TakeSnapshot(workspace.Project()) == before, "the orphan scan deletes nothing");
             check(ProjectLoads(workspace, FabProjectValidationLevel::FullHash, error), "orphans do not invalidate the project: " + error);
         }
+        return check.Passed;
+    }
+
+    bool TestFabProjectValidatorAlwaysFinishes()
+    {
+        Checker check { true, "Fab project validator test failed" };
+        if (!IsProjectCommitSupported())
+        {
+            SpiralTests::ReportSkipped("project commit is not implemented on this platform");
+            return true;
+        }
+        Workspace workspace;
+        BuiltGeneration generation;
+        Candidate candidate;
+        check(workspace.IsReady() && CreateBaseProject(workspace) && BuildGeneration(workspace, "alpha", "a", 4096, generation)
+                && BuildCandidate(workspace, generation, "t1", candidate) && IsCommitted(CommitProjectRevision(candidate.Request).Outcome)
+                && WriteAll(workspace.Project() / kForeignName, "x")
+                && WriteAll(workspace.Project() / "Assets" / "fab" / kForeignName, "x"),
+            "the committed fixture with foreign-named files builds");
+        if (!check.Passed)
+            return false;
+
+        JobSystem::Get().Initialize(2);
+        const FabEditor::ProjectLocation location { workspace.Project(), kManifestName };
+        using State = FabEditor::ProjectValidator::State;
+        const auto run = [&](const std::string& label, std::function<void()> hook, State expected, std::string_view text)
+        {
+            auto validator = std::make_unique<FabEditor::ProjectValidator>();
+            std::string error;
+            check(validator->Start(location, error, std::move(hook)), label + ": starts: " + error);
+            const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(20);
+            while (validator->GetState() == State::Running && std::chrono::steady_clock::now() < deadline)
+            {
+                validator->Poll();
+                std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            }
+            check(validator->GetState() == expected && validator->GetMessage().find(text) != std::string::npos,
+                label + ": got " + FabEditor::ProjectValidator::ToString(validator->GetState()) + ", " + validator->GetMessage());
+            if (validator->GetState() == State::Running)
+                (void)validator.release();  // its destructor would wait forever
+        };
+        run("foreign-named files", {}, State::Passed, "1 unreferenced generation(s)");
+        run("a standard exception", [] { throw std::runtime_error("injected worker failure"); }, State::Failed, "injected worker failure");
+        run("any other exception", [] { throw 42; }, State::Failed, "could not be validated");
+        if (check.Passed)
+        {
+            // Closing the Editor before the failure was ever polled.
+            FabEditor::ProjectValidator validator;
+            std::string error;
+            check(validator.Start(location, error, [] { throw std::runtime_error("injected worker failure"); }), "starts: " + error);
+            validator.Shutdown();
+            check(validator.GetState() == State::Failed, "shutdown returns after a worker exception");
+            check(validator.Start(location, error), "a new validation starts after a shutdown: " + error);
+        }
+        JobSystem::Get().Shutdown();
         return check.Passed;
     }
 

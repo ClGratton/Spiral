@@ -13637,6 +13637,7 @@ int main(int argc, char** argv)
         INTEGRATION_TEST("Project commit rejects path escapes stale bases and lock contention", SpiralTests::TestProjectCommitRejectsEscapesStaleBasesAndLockContention),
         INTEGRATION_TEST("Project commit excludes concurrent writers", SpiralTests::TestProjectCommitConcurrentWritersAreExcluded),
         INTEGRATION_TEST("Fab project state detects tamper and orphans", SpiralTests::TestFabProjectStateDetectsTamperAndOrphans),
+        INTEGRATION_TEST("Fab project validation always finishes with a result", SpiralTests::TestFabProjectValidatorAlwaysFinishes),
         INTEGRATION_TEST("Fab immutable materials load from their generation root", SpiralTests::TestFabImmutableMaterialLoad),
         INTEGRATION_TEST("Fab ZIP staging sink writes owner-only exact trees and removes only what it owns", SpiralTests::TestFabZipStagingSinkWritesOwnerOnlyExactTrees),
         INTEGRATION_TEST("Fab import controller imports folder ZIP and bare GLB packages end to end", SpiralTests::TestFabImportControllerImportsFolderZipAndGlbPackages),

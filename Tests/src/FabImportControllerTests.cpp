@@ -1831,8 +1831,8 @@ namespace SpiralTests
             { SweepKind::Controller, "controller hook", 11 },
             { SweepKind::Snapshot, "snapshot hook", 12 },
             { SweepKind::Cook, "cook hook", 20 },
-            { SweepKind::CommitCancel, "commit cancel", 13 },
-            { SweepKind::CommitFail, "commit failure", 13 },
+            { SweepKind::CommitCancel, "commit cancel", 14 },
+            { SweepKind::CommitFail, "commit failure", 14 },
         };
         for (const auto& sweep : sweeps)
         {
@@ -1859,7 +1859,7 @@ namespace SpiralTests
                     break;
                 }
                 const bool afterPointer = (sweep.Kind == SweepKind::CommitCancel || sweep.Kind == SweepKind::CommitFail)
-                    && ordinal + 1 == result.HooksSeen && ordinal >= 12;
+                    && ordinal + 1 == result.HooksSeen && ordinal >= 13;
                 if (afterPointer)
                 {
                     check(result.Final == FabImportState::Done, label + ": cancel or failure at the post-pointer hook is ignored: the commit stands");
