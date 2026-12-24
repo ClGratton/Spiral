@@ -29,7 +29,7 @@ namespace Engine
         // corrected afterwards whatever its first light is.
         constexpr double kFirstLightStorageEV100 = 4.0;
         constexpr u64 kFirstLightBytes = 256;
-        constexpr u64 kShownOffset = 11 * sizeof(float);
+        constexpr u64 kShownOffset = 15 * sizeof(float);
         static_assert(sizeof(SceneExposureHistogram) == kHistogramBytes);
     }
 
@@ -164,10 +164,11 @@ namespace Engine
     }
 
     SceneExposurePass::FirstLightConstants SceneExposurePass::MakeFirstLightConstants(
-        const RendererColorPipelineSettings& project, double storedEV100, double blackEV100)
+        const RendererColorPipelineSettings& project, double storedEV100, double blackEV100, const Math::Vec3& background)
     {
-        // The first four are what ToneMapPass gives a lit view.
+        // The first eight are what ToneMapPass gives a lit view.
         return { 0.0f, 1.0f, static_cast<float>(project.PostToneMapSaturation), static_cast<float>(project.PostToneMapContrast),
+            background.X, background.Y, background.Z, 0.0f,
             static_cast<float>(storedEV100), static_cast<float>(blackEV100),
             static_cast<float>(project.AutomaticMinimumEV100), static_cast<float>(project.AutomaticMaximumEV100),
             static_cast<float>(project.ExposureCompensation), static_cast<float>(kMinimumManualExposureEV100),
@@ -262,11 +263,12 @@ namespace Engine
 
     RendererColorPipelineSettings SceneExposurePass::BeginFrame(RHI::Device& device,
         const RendererColorPipelineSettings& project, const SceneRenderSnapshot* snapshot,
-        const SceneRasterFrame* prepared, u32 sampleCount, bool surfaces)
+        const SceneRasterFrame* prepared, const Math::Vec3& background, u32 sampleCount, bool surfaces)
     {
         m_Recording = nullptr;
         m_Correcting = false;
         m_Corrected = nullptr;
+        m_Background = {};
         Collect(device);
         const bool again = std::exchange(m_Again, false);
         if (project.ExposureMode != RendererExposureMode::Automatic)
@@ -334,12 +336,14 @@ namespace Engine
                     free->Readback = CreateReadback(device);
                 if (free->Readback)
                 {
+                    if (snapshot && !snapshot->Environment.SkyEnabled)
+                        m_Background = background;
                     if (!m_Settling && m_Exposure.AwaitsFirst())
                     {
                         if (!free->Upload)
                             free->Upload = CreateFirstLightUpload(device);
                         m_Correcting = free->Upload && Write(*free->Upload,
-                            MakeFirstLightConstants(project, kFirstLightStorageEV100, m_FrameEV100));
+                            MakeFirstLightConstants(project, kFirstLightStorageEV100, m_FrameEV100, m_Background));
                     }
                     if (m_Correcting)
                     {

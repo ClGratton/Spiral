@@ -862,6 +862,11 @@ namespace Engine::RHI
             deviceInfo.pQueueCreateInfos = queueInfos.data();
             deviceInfo.enabledExtensionCount = static_cast<u32>(m_DeviceExtensions.size());
             deviceInfo.ppEnabledExtensionNames = m_DeviceExtensions.data();
+            // See-through layers are found per sample.
+            VkPhysicalDeviceFeatures supported {}, enabled {};
+            VULKAN_HPP_DEFAULT_DISPATCHER.vkGetPhysicalDeviceFeatures(m_PhysicalDevice, &supported);
+            enabled.sampleRateShading = supported.sampleRateShading;
+            deviceInfo.pEnabledFeatures = &enabled;
 
             const VkResult result = VULKAN_HPP_DEFAULT_DISPATCHER.vkCreateDevice(m_PhysicalDevice, &deviceInfo, nullptr, &m_Device);
             if (result != VK_SUCCESS)

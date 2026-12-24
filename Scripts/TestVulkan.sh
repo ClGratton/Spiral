@@ -244,6 +244,44 @@ for ((ATTEMPT = 1; ATTEMPT <= ITERATIONS; ++ATTEMPT)); do
         exit 1
     fi
 
+    TRANSPARENCY_LOG="$LOG_BASE-transparency-attempt-$ATTEMPT.log"
+    set +e
+    (cd "$ROOT" && perl -e '
+        my $timeout = shift;
+        my $child = fork();
+        die "fork failed: $!\n" unless defined $child;
+        if ($child == 0) {
+            setpgrp(0, 0) or die "setpgrp failed: $!\n";
+            exec @ARGV or die "exec failed: $!\n";
+        }
+        $SIG{ALRM} = sub {
+            warn "Vulkan transparency child timed out after ${timeout}s; terminating process group\n";
+            kill "TERM", -$child;
+            sleep 1;
+            kill "KILL", -$child;
+            waitpid($child, 0);
+            exit 124;
+        };
+        alarm $timeout;
+        waitpid($child, 0);
+        alarm 0;
+        my $status = $?;
+        exit(128 + ($status & 127)) if $status & 127;
+        exit($status >> 8);
+    ' "$CHILD_TIMEOUT_SECONDS" "$EDITOR" --vulkan-render-smoke --scene-transparency-smoke --scene-viewport-render-graph-smoke) 2>&1 | tee "$TRANSPARENCY_LOG"
+    TRANSPARENCY_STATUS=${PIPESTATUS[0]}
+    set -e
+    if [[ $TRANSPARENCY_STATUS -ne 0 ]]; then
+        print_crash_reports
+        echo "Dedicated Vulkan transparency smoke failed with exit code $TRANSPARENCY_STATUS on attempt $ATTEMPT/$ITERATIONS." >&2
+        exit "$TRANSPARENCY_STATUS"
+    fi
+    if ! grep -Fq 'SceneTransparencyReadbackV1 backend=Vulkan settings=msaa4-cmaa2,fxaa,none oracle=hand-computed-and-opaque-renders result=pass' "$TRANSPARENCY_LOG" \
+        || ! grep -Eq 'SceneViewportRenderGraphV1 backend=Vulkan .+raster,transparency,tone-map,.+comparator=exact-byte-pass' "$TRANSPARENCY_LOG"; then
+        echo "Dedicated Vulkan transparency smoke did not prove the see-through colours and the graph/reference match." >&2
+        exit 1
+    fi
+
     PBR_LOG="$LOG_BASE-basic-pbr-attempt-$ATTEMPT.log"
     set +e
     (cd "$ROOT" && perl -e '

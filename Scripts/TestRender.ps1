@@ -82,6 +82,15 @@ foreach ($TargetChange in @(@{ Name = "below"; NewTarget = 10 }, @{ Name = "abov
     }
 }
 
+# Every see-through frame of this run is also compared with the direct reference recording.
+$TransparencyResult = Invoke-BoundedProcess -FilePath $Editor -Arguments @($NewProject, "--smoke-test", "--scene-transparency-smoke", "--scene-viewport-render-graph-smoke") -Label "Editor D3D12 transparency smoke" -TimeoutSeconds $ChildTimeoutSeconds
+$TransparencyLog = $TransparencyResult.Output -join "`n"
+if ($TransparencyResult.TimedOut -or $TransparencyResult.ExitCode -ne 0 `
+    -or $TransparencyLog -notmatch 'SceneTransparencyReadbackV1 backend=D3D12 settings=msaa4-cmaa2,fxaa,none oracle=hand-computed-and-opaque-renders result=pass' `
+    -or $TransparencyLog -notmatch 'SceneViewportRenderGraphV1 backend=D3D12 .+raster,transparency,tone-map,.+comparator=exact-byte-pass') {
+    throw "D3D12 transparency smoke failed with exit code $($TransparencyResult.ExitCode)."
+}
+
 $InlineRecordingResult = Invoke-BoundedProcess -FilePath $Editor -Arguments @($NewProject, "--smoke-test", "--scene-raster-preparation-smoke", "--scene-viewport-render-graph-smoke", "--frame-task-single-thread") -Label "Editor render graph inline recording smoke" -TimeoutSeconds $ChildTimeoutSeconds
 $InlineRecordingLog = $InlineRecordingResult.Output
 if ($InlineRecordingResult.TimedOut) {

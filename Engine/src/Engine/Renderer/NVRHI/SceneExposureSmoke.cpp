@@ -112,15 +112,16 @@ namespace Engine
             }
         }
 
-        // Stripes along x. Read columns are 0, 2, ..: 6 of 19 at 0.2, 12 at 0.8 and
-        // one invisible. The middle 80% of 18 holds 4.2 dark and 10.2 light parts.
+        // Stripes along x. Read columns are 0, 2, ..: 6 of 19 at 0.2, 12 at 0.8, the last of them
+        // half there like glass in front of nothing, and one invisible. The middle 80% of 17.5
+        // holds 4.25 dark and 9.75 light parts.
         std::vector<u8> bytes(static_cast<size_t>(kExtent.Width) * kExtent.Height * 4);
         for (u32 y = 0; y < kExtent.Height; ++y)
             for (u32 x = 0; x < kExtent.Width; ++x)
             {
                 const size_t offset = (static_cast<size_t>(y) * kExtent.Width + x) * 4;
                 bytes[offset] = bytes[offset + 1] = bytes[offset + 2] = x < 12 ? 51 : 204;
-                bytes[offset + 3] = x == 36 ? 0 : 255;
+                bytes[offset + 3] = x == 36 ? 0 : x == 34 ? 128 : 255;
             }
         RHI::TextureDescription description;
         description.DebugName = "SceneExposureReadbackV1 Stripes";
@@ -138,10 +139,10 @@ namespace Engine
         SceneExposureHistogram histogram;
         if (!stripes || !device.UploadTexture(*stripes, upload) || !meter(*stripes, nullptr, 0.0, histogram))
             return fail("stripes");
-        const double expected = (4.2 * std::log2(0.2) + 10.2 * std::log2(0.8)) / 14.4 - std::log2(0.18);
+        const double expected = (4.25 * std::log2(0.2) + 9.75 * std::log2(0.8)) / 14.0 - std::log2(0.18);
         const SceneExposureMeasurement measured = MeterSceneExposure(histogram, 0.0);
         passed &= measured.Result == Kind::Light && std::abs(measured.EV100 - expected) <= kToleranceStops
-            && countOf(histogram) == 18 * 11 * 32 && firstLightMatches(measured);
+            && countOf(histogram) == 35 * 11 * 16 && firstLightMatches(measured);
         Log::Info("SceneExposureReadbackV1 backend=", backendName, " samples=4,1 flats=", flats.size(),
             " stripesEV100=", measured.EV100, " expectedEV100=", expected,
             " gpuShownEV100=", shownEV100, " oracle=log2-luminance-over-grey", passed ? " result=pass" : " result=fail");

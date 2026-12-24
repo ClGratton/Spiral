@@ -32,6 +32,15 @@ namespace Engine::RHI
         Back
     };
 
+    // How a fragment's depth must relate to the stored one to pass the depth test.
+    enum class DepthCompare
+    {
+        LessOrEqual,
+        Less,
+        Equal,
+        Greater
+    };
+
     enum class VertexInputRate
     {
         PerVertex,
@@ -269,13 +278,20 @@ namespace Engine::RHI
         Format DepthFormat = Format::Unknown;
         // Must equal the sample count of the bound color and depth targets.
         u32 SampleCount = 1;
+        // Runs the pixel shader once per sample with that sample's position and depth. The shader
+        // must also read SV_SampleIndex: D3D12 decides by the shader, Vulkan needs both.
+        bool PerSampleShading = false;
         bool DepthTestEnable = false;
         bool DepthWriteEnable = false;
+        DepthCompare DepthTest = DepthCompare::LessOrEqual;
         // Straight-alpha "over" blend into color target zero:
         // color = source.rgb * source.a + destination.rgb * (1 - source.a).
         // Destination alpha is preserved. Used by post-tone-map overlays that
         // read depth as a sampled texture rather than binding it as an attachment.
         bool AlphaBlendEnable = false;
+        // With AlphaBlendEnable, source.rgb is already weighted and is added as it is:
+        // color = source.rgb + destination.rgb * (1 - source.a), and alpha follows the same rule.
+        bool PremultipliedAlpha = false;
     };
 
     inline bool TryGetVertexInputFormatWidth(Format format, u32& widthBytes)

@@ -55,6 +55,8 @@ namespace EditorHistory
         MaterialEmissiveColor,
         MaterialEmissiveStrength,
         MaterialAlphaCutoff,
+        MaterialOpacity,
+        MaterialTransmission,
         // Six texture slots in MaterialTextureSlot order, then their samplers.
         MaterialTextureBaseColor,
         MaterialTextureNormal,

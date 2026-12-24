@@ -4464,8 +4464,14 @@ bool EditorLayer::DrawMaterialAssetControls(Engine::AssetHandle handle)
         ImGui::EndCombo();
     }
     discreteEdit(EditProperty::MaterialAlphaMode, alphaModeChanged);
+    // The texture list below has an "Opacity" row too, so this one needs its own ID.
     if (material.AlphaMode == Engine::MaterialAlphaMode::Blend)
-        ImGui::TextDisabled("Transparency is not supported yet: drawn opaque for now");
+        trackedEdit(EditProperty::MaterialOpacity, ImGui::DragFloat("Opacity##Surface", &material.Opacity, 0.01f, 0.0f, 1.0f));
+    if (material.ShadingModel == Engine::MaterialShadingModel::Standard)
+        trackedEdit(EditProperty::MaterialTransmission,
+            ImGui::DragFloat("Glass (Transmission)", &material.Transmission, 0.01f, 0.0f, 1.0f));
+    if (Engine::IsTransparentMaterial(material))
+        ImGui::TextDisabled("See-through parts cast no shadow");
 
     discreteEdit(EditProperty::MaterialTwoSided, ImGui::Checkbox("Two Sided", &material.TwoSided));
     trackedEdit(EditProperty::MaterialBaseColor, ImGui::ColorEdit3("Base Color", &material.BaseColor.X));

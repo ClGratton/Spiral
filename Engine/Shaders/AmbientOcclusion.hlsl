@@ -83,8 +83,8 @@ float2 PSMain(VSOutput input) : SV_Target0
     normal = size > 0.0f ? normal / sqrt(size) : -normalize(input.ViewPosition);
     if (dot(normal, input.ViewPosition) > 0.0f)
         normal = -normal;
-    // Transparent surfaces neither receive nor cast.
-    if (TextureState.z == 2u)
+    // Transparent surfaces neither receive nor cast, whether by alpha or by transmission.
+    if (TextureState.z == 2u || asfloat(TextureIndices1.w) > 0.0f)
         clip(-1.0f);
     if (TextureState.z == 1u)
     {

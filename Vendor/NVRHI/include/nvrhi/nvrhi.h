@@ -1075,6 +1075,8 @@ namespace nvrhi
         bool programmableSamplePositionsEnable = false;
         bool conservativeRasterEnable = false;
         bool quadFillEnable = false;
+        // Spiral addition, Vulkan only: run the pixel shader for every sample.
+        bool sampleShadingEnable = false;
         char samplePositionsX[16]{};
         char samplePositionsY[16]{};
         

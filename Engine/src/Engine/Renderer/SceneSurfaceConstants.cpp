@@ -6,6 +6,7 @@
 #include "Engine/Renderer/SceneSkyAtmosphere.h"
 #include "Engine/Renderer/TextureRuntimePublication.h"
 
+#include <bit>
 #include <cmath>
 #include <cstring>
 #include <limits>
@@ -30,6 +31,14 @@ namespace Engine
 
     }
 
+    bool IsMirroringTransform(const Math::Mat4& transform)
+    {
+        const float* m = transform.Values;
+        return static_cast<double>(m[0]) * (static_cast<double>(m[5]) * m[10] - static_cast<double>(m[6]) * m[9])
+            - static_cast<double>(m[1]) * (static_cast<double>(m[4]) * m[10] - static_cast<double>(m[6]) * m[8])
+            + static_cast<double>(m[2]) * (static_cast<double>(m[4]) * m[9] - static_cast<double>(m[5]) * m[8]) < 0.0;
+    }
+
     bool TryBuildSceneSurfaceConstants(
         const SceneRasterInstance& instance,
         const MaterialTextureBindingSet& bindings,
@@ -50,7 +59,8 @@ namespace Engine
         constants.BaseColorAndAlphaCutoff[0] = bindings.Material.BaseColor.X;
         constants.BaseColorAndAlphaCutoff[1] = bindings.Material.BaseColor.Y;
         constants.BaseColorAndAlphaCutoff[2] = bindings.Material.BaseColor.Z;
-        constants.BaseColorAndAlphaCutoff[3] = bindings.Material.AlphaCutoff;
+        constants.BaseColorAndAlphaCutoff[3] = bindings.Material.AlphaMode == MaterialAlphaMode::Blend
+            ? bindings.Material.Opacity : bindings.Material.AlphaCutoff;
         constants.EmissiveAndStrength[0] = bindings.Material.EmissiveColor.X;
         constants.EmissiveAndStrength[1] = bindings.Material.EmissiveColor.Y;
         constants.EmissiveAndStrength[2] = bindings.Material.EmissiveColor.Z;
@@ -67,12 +77,10 @@ namespace Engine
             constants.TextureIndices0[index] = bindings.Handles[index].Index;
         constants.TextureIndices1[0] = bindings.Handles[4].Index;
         constants.TextureIndices1[1] = bindings.Handles[5].Index;
-        const float* m = constants.ModelView;
-        const double determinant = static_cast<double>(m[0]) * (static_cast<double>(m[5]) * m[10] - static_cast<double>(m[6]) * m[9])
-            - static_cast<double>(m[1]) * (static_cast<double>(m[4]) * m[10] - static_cast<double>(m[6]) * m[8])
-            + static_cast<double>(m[2]) * (static_cast<double>(m[4]) * m[9] - static_cast<double>(m[5]) * m[8]);
         constants.TextureIndices1[2] = (bindings.Material.TwoSided ? SceneSurfaceTwoSided : 0u)
-            | (determinant < 0.0 ? SceneSurfaceMirrored : 0u);
+            | (IsMirroringTransform(instance.ModelView) ? SceneSurfaceMirrored : 0u);
+        if (bindings.Material.ShadingModel == MaterialShadingModel::Standard)
+            constants.TextureIndices1[3] = std::bit_cast<u32>(bindings.Material.Transmission);
         constants.TextureState[0] = bindings.DeclaredMask;
         constants.TextureState[1] = bindings.ErrorMask;
         constants.TextureState[2] = static_cast<u32>(bindings.Material.AlphaMode);

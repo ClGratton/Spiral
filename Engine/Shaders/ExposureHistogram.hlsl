@@ -22,10 +22,10 @@ static const float kWeight = 32.0f;
 // A view that has shown no light yet: when light appears, the frame that shows it must be
 // right, and the CPU learns of it only later. This sets the tone mapper's scale in the same
 // frame, by the rule of MeterSceneExposure.
-// [0] = the constants of ToneMap.hlsl; y is written here.
-// [1] = the EV100 the frame is stored with, the EV100 that shows it while it is black,
+// [0], [1] = the constants of ToneMap.hlsl; y of the first is written here.
+// [2] = the EV100 the frame is stored with, the EV100 that shows it while it is black,
 //       and the lowest and highest metered EV100.
-// [2] = compensation; w is the EV100 the frame is shown with, written here.
+// [3] = compensation; w is the EV100 the frame is shown with, written here.
 RWStructuredBuffer<float4> FirstLight : register(u1);
 static const float kBlackLog2Luminance = -10.0f;
 static const float kMinimumLitFraction = 0.001f;
@@ -35,7 +35,7 @@ static const float kMiddleGrey = 0.18f;
 
 float SceneLog2(uint bin)
 {
-    return kMinimumLog2 + bin / kBinsPerStop + FirstLight[1].x;
+    return kMinimumLog2 + bin / kBinsPerStop + FirstLight[2].x;
 }
 
 [numthreads(1, 1, 1)]
@@ -51,7 +51,7 @@ void FirstLightCS()
         else
             lit += Histogram[bin];
     }
-    float shown = FirstLight[1].y;
+    float shown = FirstLight[2].y;
     if (lit > 0.0f && lit >= (lit + black) * kMinimumLitFraction)
     {
         float below = 0.0f;
@@ -65,11 +65,11 @@ void FirstLightCS()
             below = above;
         }
         const float metered = sum / (lit * (kHighFraction - kLowFraction)) - log2(kMiddleGrey);
-        shown = clamp(clamp(metered, FirstLight[1].z, FirstLight[1].w) - FirstLight[2].x,
-            FirstLight[2].y, FirstLight[2].z);
+        shown = clamp(clamp(metered, FirstLight[2].z, FirstLight[2].w) - FirstLight[3].x,
+            FirstLight[3].y, FirstLight[3].z);
     }
-    FirstLight[0].y = exp2(FirstLight[1].x - shown);
-    FirstLight[2].w = shown;
+    FirstLight[0].y = exp2(FirstLight[2].x - shown);
+    FirstLight[3].w = shown;
 }
 #else
 
@@ -106,20 +106,22 @@ void MeterCS(uint3 id : SV_DispatchThreadID, uint index : SV_GroupIndex)
         const float4 stored = HdrScene.Load(int3(pixel, 0));
 #endif
         const float luminance = dot(stored.rgb, float3(0.2126f, 0.7152f, 0.0722f));
-        // Alpha zero marks a background that is a picked colour, not light.
+        // Alpha zero marks a background that is a picked colour, not light. In front of one, a
+        // see-through surface counts for its own share of the pixel.
+        const uint weight = (uint)round(saturate(stored.a) * kWeight);
         if (stored.a > 0.0f && isfinite(luminance))
         {
             const float position = luminance > 0.0f
                 ? (log2(luminance) - kMinimumLog2) * kBinsPerStop : -1.0f;
             if (position < 0.0f)
-                InterlockedAdd(GroupHistogram[kBlack], (uint)kWeight);
+                InterlockedAdd(GroupHistogram[kBlack], weight);
             else
             {
                 const float bounded = min(position, kBins - 1.0f);
                 const uint low = (uint)bounded;
                 const uint high = min(low + 1, kBins - 1);
-                const uint highWeight = (uint)round((bounded - low) * kWeight);
-                InterlockedAdd(GroupHistogram[low], (uint)kWeight - highWeight);
+                const uint highWeight = (uint)round((bounded - low) * weight);
+                InterlockedAdd(GroupHistogram[low], weight - highWeight);
                 InterlockedAdd(GroupHistogram[high], highWeight);
             }
         }

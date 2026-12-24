@@ -6,6 +6,9 @@ cbuffer ToneMapConstants : register(b0)
     // first light (ExposureHistogram.hlsl),
     // z = post-tone-map saturation, w = post-tone-map contrast.
     float4 ExposureAndOutput;
+    // A picked background colour. While exposure is metered the scene holds light only, and its
+    // alpha says how much of this colour it covers. Otherwise zero.
+    float4 Background;
 };
 
 #if GE_SCENE_SAMPLE_COUNT > 1
@@ -80,10 +83,8 @@ float3 ApplyPostToneMapGrade(float3 displayLinear)
 
 float3 ToDisplayLinear(float4 hdr)
 {
-    // Alpha zero marks a background that is a picked colour, not light.
-    const float scale = hdr.a > 0.0f ? ExposureAndOutput.y : 1.0f;
-    const float3 displayLinear = saturate(
-        NeutralToneMap(max(hdr.rgb, 0.0f) * scale));
+    const float3 displayLinear = saturate(NeutralToneMap(max(hdr.rgb, 0.0f) * ExposureAndOutput.y
+        + Background.rgb * (1.0f - saturate(hdr.a))));
     return saturate(ApplyPostToneMapGrade(displayLinear));
 }
 

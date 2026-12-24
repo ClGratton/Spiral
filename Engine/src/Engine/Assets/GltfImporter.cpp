@@ -358,6 +358,8 @@ namespace Engine
                 material.OcclusionStrength = source->occlusion_texture.scale;
             material.ClampValues();
             const std::string owner = several ? " of \"" + material.Name + "\"" : "";
+            if (material.Transmission > 0.0f)
+                result.MaterialNote += (result.MaterialNote.empty() ? "" : "; ") + std::string(kGltfGlassNotice) + owner;
             const std::string textureFolder = result.SourcePath + "/"
                 + (slotIndex == 0 ? "" : "material-" + std::to_string(slotIndex) + "/");
 
@@ -609,8 +611,6 @@ namespace Engine
         CookedTextures cookedTextures;
         for (const cgltf_material* source : materialSources)
             ImportMaterial(source, materialSources.size() > 1, resolvedPath, registry, cookedTextures, result);
-        if (const std::string blended = DescribeBlendDrawnOpaque(result.Materials); !blended.empty())
-            result.MaterialNote += (result.MaterialNote.empty() ? "" : "; ") + blended;
         result.Succeeded = true;
         return result;
     }

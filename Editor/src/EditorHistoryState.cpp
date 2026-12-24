@@ -144,6 +144,7 @@ namespace
             && a.Roughness == b.Roughness && a.NormalScale == b.NormalScale
             && a.OcclusionStrength == b.OcclusionStrength && SameVec3(a.EmissiveColor, b.EmissiveColor)
             && a.EmissiveStrength == b.EmissiveStrength && a.AlphaCutoff == b.AlphaCutoff
+            && a.Opacity == b.Opacity && a.Transmission == b.Transmission
             && a.DiffuseFresnelIntensity == b.DiffuseFresnelIntensity
             && a.RetroreflectionIntensity == b.RetroreflectionIntensity
             && a.DiffuseFresnelFalloff == b.DiffuseFresnelFalloff

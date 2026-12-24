@@ -16,8 +16,8 @@
 
 namespace Engine
 {
-    inline constexpr std::string_view kFabGltfImporterVersion = "SpiralFabGltfPrepareV3";
-    inline constexpr std::string_view kFabGltfCookerVersion = "SpiralFabGltfCookV3";
+    inline constexpr std::string_view kFabGltfImporterVersion = "SpiralFabGltfPrepareV4";
+    inline constexpr std::string_view kFabGltfCookerVersion = "SpiralFabGltfCookV4";
 
     struct FabGltfLimits
     {
@@ -85,7 +85,7 @@ namespace Engine
         // Materials[i] is mesh material slot i, in the order the scene first uses them.
         std::vector<MaterialAsset> Materials;
         // What was ignored or approximated, one plain-language line each, with the materials it
-        // concerns. Blend materials are not listed here: see DescribeBlendDrawnOpaque.
+        // concerns.
         std::vector<std::string> Notices;
         u32 VertexCount = 0;
         u32 TriangleCount = 0;

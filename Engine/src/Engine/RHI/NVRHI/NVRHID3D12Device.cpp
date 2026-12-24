@@ -492,7 +492,7 @@ namespace Engine::RHI
                 if (HasTextureUsage(m_Description.Usage, TextureUsage::DepthStencil))
                 {
                     clearValue.Format = viewFormat;
-                    clearValue.DepthStencil.Depth = 1.0f;
+                    clearValue.DepthStencil.Depth = m_Description.ExpectedClearDepth;
                     clearValue.DepthStencil.Stencil = 0;
                     clearValuePtr = &clearValue;
                 }
@@ -922,11 +922,12 @@ namespace Engine::RHI
                 D3D12_RENDER_TARGET_BLEND_DESC renderTargetBlend {};
                 renderTargetBlend.BlendEnable = m_Description.AlphaBlendEnable ? TRUE : FALSE;
                 renderTargetBlend.LogicOpEnable = FALSE;
-                renderTargetBlend.SrcBlend = m_Description.AlphaBlendEnable ? D3D12_BLEND_SRC_ALPHA : D3D12_BLEND_ONE;
+                renderTargetBlend.SrcBlend = m_Description.AlphaBlendEnable && !m_Description.PremultipliedAlpha ? D3D12_BLEND_SRC_ALPHA : D3D12_BLEND_ONE;
                 renderTargetBlend.DestBlend = m_Description.AlphaBlendEnable ? D3D12_BLEND_INV_SRC_ALPHA : D3D12_BLEND_ZERO;
                 renderTargetBlend.BlendOp = D3D12_BLEND_OP_ADD;
-                renderTargetBlend.SrcBlendAlpha = m_Description.AlphaBlendEnable ? D3D12_BLEND_ZERO : D3D12_BLEND_ONE;
-                renderTargetBlend.DestBlendAlpha = m_Description.AlphaBlendEnable ? D3D12_BLEND_ONE : D3D12_BLEND_ZERO;
+                renderTargetBlend.SrcBlendAlpha = m_Description.AlphaBlendEnable && !m_Description.PremultipliedAlpha ? D3D12_BLEND_ZERO : D3D12_BLEND_ONE;
+                renderTargetBlend.DestBlendAlpha = !m_Description.AlphaBlendEnable ? D3D12_BLEND_ZERO
+                    : m_Description.PremultipliedAlpha ? D3D12_BLEND_INV_SRC_ALPHA : D3D12_BLEND_ONE;
                 renderTargetBlend.BlendOpAlpha = D3D12_BLEND_OP_ADD;
                 renderTargetBlend.LogicOp = D3D12_LOGIC_OP_NOOP;
                 renderTargetBlend.RenderTargetWriteMask = D3D12_COLOR_WRITE_ENABLE_ALL;
@@ -952,7 +953,11 @@ namespace Engine::RHI
                 pipelineDesc.RasterizerState.ConservativeRaster = D3D12_CONSERVATIVE_RASTERIZATION_MODE_OFF;
                 pipelineDesc.DepthStencilState.DepthEnable = m_Description.DepthTestEnable ? TRUE : FALSE;
                 pipelineDesc.DepthStencilState.DepthWriteMask = m_Description.DepthWriteEnable ? D3D12_DEPTH_WRITE_MASK_ALL : D3D12_DEPTH_WRITE_MASK_ZERO;
-                pipelineDesc.DepthStencilState.DepthFunc = D3D12_COMPARISON_FUNC_LESS_EQUAL;
+                pipelineDesc.DepthStencilState.DepthFunc =
+                    m_Description.DepthTest == DepthCompare::Less ? D3D12_COMPARISON_FUNC_LESS
+                    : m_Description.DepthTest == DepthCompare::Equal ? D3D12_COMPARISON_FUNC_EQUAL
+                    : m_Description.DepthTest == DepthCompare::Greater ? D3D12_COMPARISON_FUNC_GREATER
+                    : D3D12_COMPARISON_FUNC_LESS_EQUAL;
                 pipelineDesc.DepthStencilState.StencilEnable = FALSE;
                 pipelineDesc.InputLayout = { inputElements.empty() ? nullptr : inputElements.data(), static_cast<UINT>(inputElements.size()) };
                 pipelineDesc.PrimitiveTopologyType = ConvertPrimitiveTopologyType(m_Description.Topology);
@@ -1113,6 +1118,7 @@ namespace Engine::RHI
                 m_VertexBufferBindingValid = false;
                 m_RetainedSrvHeaps.clear();
                 m_RetainedSamplerHeaps.clear();
+                m_TableHeaps = {};
                 m_SrvHeap.Reset();
                 m_SamplerHeap.Reset();
                 m_BoundTableTextures.clear();
@@ -1611,10 +1617,18 @@ namespace Engine::RHI
                     || !table.IsOwnedBy(*m_OwnerDevice))
                     return false;
 
+                // One command list binds the same table many times; its descriptors are written once.
+                if (m_TableHeaps.Srv && m_TableHeaps.Identity == table.GetIdentity()
+                    && m_TableHeaps.Revision == table.GetRevision()
+                    && m_TableHeaps.FixedDescriptorsUsed + (m_ActivePipeline->GetDescription().FixedSampledTexture
+                        ? m_ActivePipeline->GetDescription().FixedSampledTexture->TextureCount : 0u) <= kFixedDescriptorsPerTableHeap)
+                {
+                    BindTableHeaps();
+                    return true;
+                }
+
                 const u32 capacity = table.GetCapacity();
-                const u32 srvDescriptorCount = capacity
-                    + (m_ActivePipeline->GetDescription().FixedSampledTexture
-                        ? m_ActivePipeline->GetDescription().FixedSampledTexture->TextureCount : 0u);
+                const u32 srvDescriptorCount = capacity + kFixedDescriptorsPerTableHeap;
                 D3D12_DESCRIPTOR_HEAP_DESC srvHeapDescription {};
                 srvHeapDescription.Type = D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV;
                 srvHeapDescription.NumDescriptors = srvDescriptorCount;
@@ -1667,19 +1681,25 @@ namespace Engine::RHI
                     sampler.ptr += samplerIncrement;
                 }
 
-                ID3D12DescriptorHeap* heaps[] { srvHeap.Get(), samplerHeap.Get() };
-                m_CommandList->SetDescriptorHeaps(2, heaps);
-                m_CommandList->SetGraphicsRootDescriptorTable(m_ActivePipeline->GetTextureTableRootParameterIndex(), srvHeap->GetGPUDescriptorHandleForHeapStart());
-                m_CommandList->SetGraphicsRootDescriptorTable(m_ActivePipeline->GetSamplerTableRootParameterIndex(), samplerHeap->GetGPUDescriptorHandleForHeapStart());
                 m_RetainedSrvHeaps.push_back(srvHeap);
                 m_RetainedSamplerHeaps.push_back(samplerHeap);
-                m_SrvHeap = std::move(srvHeap);
-                m_SamplerHeap = std::move(samplerHeap);
                 m_BoundTableTextures.insert(m_BoundTableTextures.end(),
                     std::make_move_iterator(retained.begin()), std::make_move_iterator(retained.end()));
+                m_TableHeaps = { std::move(srvHeap), std::move(samplerHeap), table.GetIdentity(), table.GetRevision(), 0 };
+                BindTableHeaps();
+                return true;
+            }
+
+            void BindTableHeaps()
+            {
+                m_SrvHeap = m_TableHeaps.Srv;
+                m_SamplerHeap = m_TableHeaps.Sampler;
+                ID3D12DescriptorHeap* heaps[] { m_SrvHeap.Get(), m_SamplerHeap.Get() };
+                m_CommandList->SetDescriptorHeaps(2, heaps);
+                m_CommandList->SetGraphicsRootDescriptorTable(m_ActivePipeline->GetTextureTableRootParameterIndex(), m_SrvHeap->GetGPUDescriptorHandleForHeapStart());
+                m_CommandList->SetGraphicsRootDescriptorTable(m_ActivePipeline->GetSamplerTableRootParameterIndex(), m_SamplerHeap->GetGPUDescriptorHandleForHeapStart());
                 m_TableBindingActive = true;
                 m_FixedBindingActive = false;
-                return true;
             }
 
             bool BindGraphicsSampledTextures(std::span<Texture* const> textures) override
@@ -1703,7 +1723,8 @@ namespace Engine::RHI
                         return false;
                 }
                 const bool combined = m_ActivePipeline->GetDescription().SampledTextureTable.has_value();
-                if (combined && (!m_TableBindingActive || !m_SrvHeap || !m_SamplerHeap))
+                if (combined && (!m_TableBindingActive || !m_SrvHeap || !m_SamplerHeap
+                    || m_TableHeaps.FixedDescriptorsUsed + textures.size() > kFixedDescriptorsPerTableHeap))
                     return false;
                 if (!combined)
                 {
@@ -1721,7 +1742,10 @@ namespace Engine::RHI
                 const UINT srvIncrement = m_Device->GetDescriptorHandleIncrementSize(
                     D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
                 const u32 descriptorOffset = combined
-                    ? m_ActivePipeline->GetDescription().SampledTextureTable->Capacity : 0u;
+                    // Earlier draws of this list still read the descriptors before these.
+                    ? m_ActivePipeline->GetDescription().SampledTextureTable->Capacity + m_TableHeaps.FixedDescriptorsUsed : 0u;
+                if (combined)
+                    m_TableHeaps.FixedDescriptorsUsed += static_cast<u32>(textures.size());
                 D3D12_CPU_DESCRIPTOR_HANDLE srvCpu = combined
                     ? m_SrvHeap->GetCPUDescriptorHandleForHeapStart()
                     : m_FixedSrvHeap->GetCPUDescriptorHandleForHeapStart();
@@ -2247,6 +2271,16 @@ namespace Engine::RHI
             Device* m_OwnerDevice = nullptr;
             NVRHID3D12Pipeline* m_ActivePipeline = nullptr;
             bool m_VertexBufferBindingValid = false;
+            static constexpr u32 kFixedDescriptorsPerTableHeap = 64;
+            struct TableHeaps
+            {
+                ComPtr<ID3D12DescriptorHeap> Srv, Sampler;
+                u64 Identity = 0;
+                u64 Revision = 0;
+                u32 FixedDescriptorsUsed = 0;
+            };
+            // The heaps written for this command list; bound again without rewriting them.
+            TableHeaps m_TableHeaps;
             ComPtr<ID3D12DescriptorHeap> m_SrvHeap;
             ComPtr<ID3D12DescriptorHeap> m_SamplerHeap;
             std::vector<ComPtr<ID3D12DescriptorHeap>> m_RetainedSrvHeaps;

@@ -1999,7 +1999,7 @@ namespace SpiralTests
         const FabImportSummary summary = controller.GetStatus().Summary;
         check(summary.MaterialName.starts_with("3 materials: ") && summary.MaterialName.ends_with(", Leaves, Glass"),
             "the preview lists the materials: " + summary.MaterialName);
-        check(summary.MaterialNote.find("drawn opaque for now: \"Glass\"") != std::string::npos, "the preview says what is drawn opaque: " + summary.MaterialNote);
+        check(summary.MaterialNote.find("opaque") == std::string::npos, "the preview no longer says that the blend material is drawn opaque: " + summary.MaterialNote);
 
         const TreeState before = TakeTree(workspace.Project(), ".fab-staging");
         FabAssignmentTarget target;

@@ -618,7 +618,6 @@ namespace Fab
                 summary.MaterialName += (slot == 0 ? "" : ", ") + prepared.Materials[slot].Name;
             if (prepared.Materials.size() > kNamedMaterials)
                 summary.MaterialName += ", ...";
-            summary.MaterialNote = Engine::DescribeBlendDrawnOpaque(prepared.Materials);
             for (const std::string& notice : prepared.Notices)
                 summary.MaterialNote += (summary.MaterialNote.empty() ? "" : "\n") + notice;
             for (const Engine::TextureArtifact& texture : prepared.Textures)
