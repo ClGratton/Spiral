@@ -2,6 +2,15 @@
 
 For the coordinator: the session that talks to the user and briefs agents, in Codex or Claude Code. [AGENTS.md](../AGENTS.md) owns the rules; this guide says where the research is and how to use it.
 
+## Think First
+
+From the user, for the coordinator only (2026-12-24). These do not go into agent briefs.
+
+- Before starting work on a feature, read its whole contract section and understand what it is for. Then decide freely from the goal: follow it, change it, or do something else, on purpose, and tell the user which. Departing from a contract is allowed; not knowing it is not.
+- Never patch in panic after a mistake. No new rule, hook, gate, agent, or document edit as a reflex. Stop, find the real cause, look at the whole, and make one coherent change. Often the right change is to remove something or to change nothing.
+- Think before a big change: what goal it serves, what it touches, the simplest alternative, and what it costs later.
+- Judge a result against the goal and the contract, not against the brief that asked for it.
+
 ## Using The Research
 
 The research in this repository is knowledge, not a list of orders. It records what was tried, measured, rejected, and why.
@@ -10,9 +19,6 @@ The research in this repository is knowledge, not a list of orders. It records w
 2. Decide from the goal. You may choose differently from a document; say which finding you are setting aside and why.
 3. Put the findings that matter into the agent's brief: the known pitfall, the measured number with its source, the rejected option and its reason. Agents do not have to read the research themselves. Mark what still needs checking.
 4. Agents cannot edit project documents. When one reports something worth keeping (a measurement, a dead end, a driver quirk), check it and add it to the topic's document yourself. Before accepting a commit, confirm that it changed none of those documents.
-
-5. Quote the governing requirements word for word in every brief, under `REQUIREMENTS`, one per line as `- <document>.md: "<line>"`. The `check-brief` hook refuses a brief without them or with a quote that is not in the document. Search `Docs/` as well as `PLAN.md`; the plan alone is not the requirement.
-6. Accept a result against those documents, not against the brief: for each requirement, present, different, or missing. Anything missing is reported to the user as missing.
 
 Never delete research to simplify. If it is superseded, keep it, mark it superseded with the date and reason, and link what replaced it. Dropping a roadmap step does not drop the research behind it.
 
