@@ -25,7 +25,8 @@ Goal: a demo scene in the Editor that looks like a real lit 3D scene, then real 
 - Merged locally, not pushed: several materials per model and cut-outs (341 of 342 tests pass, 1 skipped, on its branch). `--capture-viewport-frame=N` captures after the panel layout has settled.
 - Merged and pushed: tolerant glTF import (345 of 346 tests pass, 1 skipped). Samples in `G:/Spiral-samples`; comparison sheet `G:/Spiral-worktrees/surface-detail/output/tolerant/sheet2.png`.
 - In progress: (K) automatic exposure, `G:/Spiral-worktrees/antialiasing`, branch `auto-exposure-20261224`; its first build is also the first of the merged main. Next in order: transparency for glass, then sharper reflections and ambient occlusion.
-- In progress: (J) normal-mapped spheres are lit differently from modeled ones, `G:/Spiral-worktrees/surface-detail`, branch `normal-shading-20261224`.
+- Merged locally, not pushed: GPU test of normal maps against modeled geometry; the suspected defect was perspective and real shadows.
+- In progress: (L) transparency for glass and `BLEND` materials, `G:/Spiral-worktrees/surface-detail`, branch `transparency-20261224`.
 - macOS on run `51599897478` built and ran the suite for the first time: 314 of 337 pass, 21 skipped, 2 fail, both platform-only and not started: publishing a staged directory without replacement, and `Generated scene populations` seed 143, where a saved Transform does not parse back. Log: `output/ci/51599897478/macos.log`.
 - Merged locally, not pushed: the unsaved work question (`0930d0a`). Physical Alt+F4 is untested.
 - Merged locally, not pushed: sky and haze settings per scene (345 of 346 tests pass, 1 skipped, on its branch). Main with this and the tolerant import together has not been built yet.
