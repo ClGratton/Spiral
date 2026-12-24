@@ -43,6 +43,7 @@
 #include "Engine/Renderer/SceneShadowMap.h"
 #include "Engine/Renderer/SceneSurfaceConstants.h"
 #include "Engine/Renderer/SceneLightPayload.h"
+#include "Engine/Renderer/SceneMultisampling.h"
 #include "Engine/Renderer/MeshGpuResourceCache.h"
 #include "Engine/Renderer/TextureArtifactUploadPlan.h"
 #include "Engine/Renderer/TextureGpuResourceCache.h"
@@ -12873,6 +12874,17 @@ float4 main(VertexInput input) : SV_Position
         missingFixedSamplerDescription.Reflection.pop_back();
         SampledTextureTableTestShader missingFixedSamplerPixel(missingFixedSamplerDescription);
         missingFixedSampler.PixelShader = &missingFixedSamplerPixel;
+        PipelineDescription multisampledRead = combined;
+        multisampledRead.FixedSampledTexture->Multisampled = true;
+        ShaderDescription multisampledPixelDescription = combinedPixelDescription;
+        multisampledPixelDescription.Reflection[2].ResourceKind = "Texture2DMS";
+        SampledTextureTableTestShader multisampledPixel(multisampledPixelDescription);
+        PipelineDescription multisampledMatch = multisampledRead;
+        multisampledMatch.PixelShader = &multisampledPixel;
+        PipelineDescription multisampledMissing = combined;
+        multisampledMissing.PixelShader = &multisampledPixel;
+        PipelineDescription oddSampleCount = combined;
+        oddSampleCount.SampleCount = 3;
         PipelineDescription depthOnly = combined;
         depthOnly.ColorFormat = Format::Unknown;
         depthOnly.DepthFormat = Format::D32Float;
@@ -12933,9 +12945,45 @@ float4 main(VertexInput input) : SV_Position
                     && combinedBindingFlow && !rejectedFixedSpace
                     && !rejectedMissingFixedSampler,
                 "one point-sampled fixed texture coexists with the bounded material table and requires table-first exact binding")
+            && Expect(IsValidFixedSampledTexturePipeline(multisampledMatch)
+                    && !IsValidFixedSampledTexturePipeline(multisampledRead)
+                    && !IsValidFixedSampledTexturePipeline(multisampledMissing)
+                    && !IsValidGraphicsOutputContract(oddSampleCount),
+                "a multisampled fixed texture binding and its shader declaration must agree")
             && Expect(IsValidGraphicsOutputContract(depthOnly) && depthOnlyPipeline
                     && !IsValidGraphicsOutputContract(invalidDepthOnly) && !rejectedDepthOnly,
                 "a colorless graphics pipeline is admitted only as a depth-testing depth-writing pass");
+    }
+
+    bool TestSceneSampleCountSelectionFallsBackToSupportedCounts()
+    {
+        using namespace Engine;
+        const auto select = [](u32 colorMask, u32 depthMask, std::string_view request)
+        {
+            RHI::DeviceCapabilities capabilities;
+            capabilities.Formats = {
+                { RHI::Format::R16G16B16A16Float, RHI::FormatUsage::None, colorMask },
+                { RHI::Format::D32Float, RHI::FormatUsage::None, depthMask } };
+            return SelectSceneSampleCount(capabilities, request);
+        };
+        RHI::TextureDescription target;
+        target.Extent = { 4, 4 };
+        target.Usage = RHI::TextureUsage::RenderTarget;
+        target.SampleCount = 4;
+        RHI::TextureDescription mipped = target;
+        mipped.MipLevels = 2;
+        RHI::TextureDescription sampledOnly = target;
+        sampledOnly.Usage = RHI::TextureUsage::ShaderResource;
+        RHI::TextureDescription odd = target;
+        odd.SampleCount = 3;
+        return Expect(select(15, 15, "") == 4 && select(15, 15, "8") == 8
+                && select(15, 15, "1") == 1 && select(15, 15, "3") == 4
+                && select(15, 15, "2x") == 4, "a valid request is honoured and an invalid one means 4x")
+            && Expect(select(15, 3, "") == 2 && select(3, 15, "8") == 2 && select(1, 15, "") == 1
+                && SelectSceneSampleCount({}) == 1, "color and depth must both support the count")
+            && Expect(RHI::IsValidTextureSampleCount(target) && !RHI::IsValidTextureSampleCount(mipped)
+                && !RHI::IsValidTextureSampleCount(sampledOnly) && !RHI::IsValidTextureSampleCount(odd),
+                "only single-mip attachments with a power-of-two count may be multisampled");
     }
 
     bool TestFixedReadOnlyStructuredBufferBindingContract()
@@ -13540,9 +13588,11 @@ float4 main(VertexInput input) : SV_Position
         TextureDescription unsupportedLayerDescription = texture.GetDescription();
         unsupportedLayerDescription.ArrayLayers = 2;
         TextureOwnershipTestTexture unsupportedLayer(unsupportedLayerDescription);
-        TextureDescription unsupportedSampleDescription = texture.GetDescription();
-        unsupportedSampleDescription.SampleCount = 2;
-        TextureOwnershipTestTexture unsupportedSample(unsupportedSampleDescription);
+        TextureDescription multisampledDescription = texture.GetDescription();
+        multisampledDescription.SampleCount = 4;
+        multisampledDescription.Usage = static_cast<TextureUsage>(
+            static_cast<Engine::u32>(TextureUsage::RenderTarget) | static_cast<Engine::u32>(TextureUsage::CopySource));
+        TextureOwnershipTestTexture multisampled(multisampledDescription);
         TextureDescription incompatibleDescription = texture.GetDescription();
         incompatibleDescription.Usage = TextureUsage::CopyDest;
         TextureOwnershipTestTexture incompatible(incompatibleDescription);
@@ -13560,8 +13610,13 @@ float4 main(VertexInput input) : SV_Position
             && !tracker.RecordRelease({ &multiMip, QueueType::Graphics, QueueType::Copy,
                     ResourceState::CopySource, ResourceState::CopyDest },
                 QueueType::Graphics, QueueType::Graphics, QueueType::Copy, op);
+        // A multisampled target is tracked like any other but never changes queue.
+        const bool multisampledTracked = tracker.Register(multisampled, QueueType::Graphics, ResourceState::RenderTarget)
+            && tracker.QueryState(&multisampled, state) && state == ResourceState::RenderTarget
+            && !tracker.RecordRelease({ &multisampled, QueueType::Graphics, QueueType::Copy,
+                    ResourceState::RenderTarget, ResourceState::CopySource },
+                QueueType::Graphics, QueueType::Graphics, QueueType::Copy, op);
         const bool rejected = !tracker.Register(unsupportedLayer, QueueType::Graphics, ResourceState::CopyDest)
-            && !tracker.Register(unsupportedSample, QueueType::Graphics, ResourceState::CopyDest)
             && !tracker.Register(foreign, QueueType::Graphics, ResourceState::Unknown)
             && tracker.Register(common, QueueType::Graphics, ResourceState::Common)
             && !tracker.RecordRelease(release, QueueType::Graphics, QueueType::Graphics, QueueType::Graphics, op)
@@ -13597,7 +13652,7 @@ float4 main(VertexInput input) : SV_Position
             && tracker.Recover(texture, { 73, 2 }, CompletionStatus::Complete)
             && tracker.QueryOwner(&texture, owner) && owner == QueueType::Copy
             && tracker.QueryState(&texture, state) && state == ResourceState::CopyDest;
-        const bool passed = multiMipTracked && rejected && released && acquired && recoverySetup;
+        const bool passed = multiMipTracked && multisampledTracked && rejected && released && acquired && recoverySetup;
         return passed;
     }
 
@@ -14093,6 +14148,7 @@ int main(int argc, char** argv)
         INTEGRATION_TEST("Portable shader contract validates deterministic cache and layouts", TestPortableShaderContract),
         FAST_TEST("Frame timing capability group rejects invalid timestamp lifecycle", TestFrameTimingCapabilityGroupRejectsInvalidTimestampLifecycle),
         FAST_TEST("Transient capability group selects placed aliasing only when both RHI features are usable", TestTransientCapabilityGroupSelectsPlacedAliasingOnlyWhenBothRhiFeaturesAreUsable),
+        FAST_TEST("Scene sample count selection falls back to supported counts", TestSceneSampleCountSelectionFallsBackToSupportedCounts),
         FAST_TEST("Transient capability group selects GPU-retired non-aliased fallback", TestTransientCapabilityGroupSelectsGpuRetiredNonAliasedFallback)
     };
 #undef INTEGRATION_TEST

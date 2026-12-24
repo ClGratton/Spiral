@@ -41,7 +41,7 @@ namespace Engine
     public:
         static constexpr size_t ConstantSlotCount = 4;
 
-        bool Initialize(RHI::Device& device);
+        bool Initialize(RHI::Device& device, u32 sceneSampleCount);
         void Shutdown();
 
         Ref<SceneDebugOverlayPassConstants> AcquireConstants(

@@ -576,7 +576,8 @@ namespace Engine::RHI
                 {
                     D3D12_DEPTH_STENCIL_VIEW_DESC description {};
                     description.Format = ConvertFormat(m_Description.TextureFormat);
-                    description.ViewDimension = D3D12_DSV_DIMENSION_TEXTURE2D;
+                    description.ViewDimension = m_Description.SampleCount > 1
+                        ? D3D12_DSV_DIMENSION_TEXTURE2DMS : D3D12_DSV_DIMENSION_TEXTURE2D;
                     description.Flags = D3D12_DSV_FLAG_NONE;
                     device->CreateDepthStencilView(m_Resource.Get(), &description, handle);
                     m_DepthStencilDescriptorHeap = std::move(descriptorHeap);
@@ -874,7 +875,7 @@ namespace Engine::RHI
                 pipelineDesc.RasterizerState.DepthBiasClamp = D3D12_DEFAULT_DEPTH_BIAS_CLAMP;
                 pipelineDesc.RasterizerState.SlopeScaledDepthBias = D3D12_DEFAULT_SLOPE_SCALED_DEPTH_BIAS;
                 pipelineDesc.RasterizerState.DepthClipEnable = TRUE;
-                pipelineDesc.RasterizerState.MultisampleEnable = FALSE;
+                pipelineDesc.RasterizerState.MultisampleEnable = m_Description.SampleCount > 1 ? TRUE : FALSE;
                 pipelineDesc.RasterizerState.AntialiasedLineEnable = FALSE;
                 pipelineDesc.RasterizerState.ForcedSampleCount = 0;
                 pipelineDesc.RasterizerState.ConservativeRaster = D3D12_CONSERVATIVE_RASTERIZATION_MODE_OFF;
@@ -888,7 +889,7 @@ namespace Engine::RHI
                 if (pipelineDesc.NumRenderTargets != 0)
                     pipelineDesc.RTVFormats[0] = ConvertFormat(m_Description.ColorFormat);
                 pipelineDesc.DSVFormat = ConvertFormat(m_Description.DepthFormat);
-                pipelineDesc.SampleDesc.Count = 1;
+                pipelineDesc.SampleDesc.Count = m_Description.SampleCount;
                 pipelineDesc.SampleDesc.Quality = 0;
 
                 const HRESULT result = device->CreateGraphicsPipelineState(&pipelineDesc, IID_PPV_ARGS(&m_PipelineState));
@@ -1620,7 +1621,9 @@ namespace Engine::RHI
                     || !m_TextureOwnershipTracker->CanUse(native)
                     || GetTextureState(*native) != ConvertResourceState(ResourceState::ShaderResource)
                     || !HasTextureUsage(texture.GetDescription().Usage, TextureUsage::ShaderResource)
-                    || texture.GetDescription().ArrayLayers != 1 || texture.GetDescription().SampleCount != 1)
+                    || texture.GetDescription().ArrayLayers != 1
+                    || (texture.GetDescription().SampleCount > 1)
+                        != m_ActivePipeline->GetDescription().FixedSampledTexture->Multisampled)
                     return false;
                 const bool combined = m_ActivePipeline->GetDescription().SampledTextureTable.has_value();
                 if (combined && (!m_TableBindingActive || !m_SrvHeap || !m_SamplerHeap))
@@ -1651,9 +1654,12 @@ namespace Engine::RHI
                 srvCpu.ptr += static_cast<SIZE_T>(descriptorOffset) * srvIncrement;
                 D3D12_SHADER_RESOURCE_VIEW_DESC srvDescription {};
                 srvDescription.Format = format;
-                srvDescription.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D;
+                const bool multisampled = texture.GetDescription().SampleCount > 1;
+                srvDescription.ViewDimension = multisampled
+                    ? D3D12_SRV_DIMENSION_TEXTURE2DMS : D3D12_SRV_DIMENSION_TEXTURE2D;
                 srvDescription.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
-                srvDescription.Texture2D.MipLevels = texture.GetDescription().MipLevels;
+                if (!multisampled)
+                    srvDescription.Texture2D.MipLevels = texture.GetDescription().MipLevels;
                 m_Device->CreateShaderResourceView(native->GetResource(), &srvDescription, srvCpu);
 
                 ID3D12DescriptorHeap* heaps[] { combined ? m_SrvHeap.Get() : m_FixedSrvHeap.Get() };
@@ -3176,6 +3182,19 @@ namespace Engine::RHI
                 {
                     capability.Usages = capability.Usages | FormatUsage::CopySource | FormatUsage::CopyDestination;
                     capability.SampleCountMask = 1;
+                    constexpr UINT attachments = static_cast<UINT>(D3D12_FORMAT_SUPPORT1_RENDER_TARGET)
+                        | static_cast<UINT>(D3D12_FORMAT_SUPPORT1_DEPTH_STENCIL);
+                    for (const UINT samples : { 2u, 4u, 8u })
+                    {
+                        D3D12_FEATURE_DATA_MULTISAMPLE_QUALITY_LEVELS levels {};
+                        levels.Format = nativeFormat;
+                        levels.SampleCount = samples;
+                        if ((static_cast<UINT>(support.Support1) & attachments) != 0
+                            && SUCCEEDED(device->CheckFeatureSupport(
+                                D3D12_FEATURE_MULTISAMPLE_QUALITY_LEVELS, &levels, sizeof(levels)))
+                            && levels.NumQualityLevels > 0)
+                            capability.SampleCountMask |= samples;
+                    }
                 }
                 return capability;
             }

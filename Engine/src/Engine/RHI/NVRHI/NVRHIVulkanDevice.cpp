@@ -255,7 +255,7 @@ namespace Engine::RHI
             {
                 if (m_NativePipeline && m_FramebufferInfo == framebufferInfo)
                     return m_NativePipeline;
-                if (!device)
+                if (!device || framebufferInfo.sampleCount != m_Description.SampleCount)
                     return nullptr;
                 nvrhi::GraphicsPipelineDesc pipeline;
                 pipeline.setPrimType(nvrhi::PrimitiveType::TriangleList).setInputLayout(m_InputLayout)
@@ -748,7 +748,9 @@ namespace Engine::RHI
                     || !m_Pipeline->FixedBindings() || !CanUseTexture(&texture)
                     || GetTextureState(*native) != ResourceState::ShaderResource
                     || !HasTextureUsage(texture.GetDescription().Usage, TextureUsage::ShaderResource)
-                    || texture.GetDescription().ArrayLayers != 1 || texture.GetDescription().SampleCount != 1)
+                    || texture.GetDescription().ArrayLayers != 1
+                    || (texture.GetDescription().SampleCount > 1)
+                        != m_Pipeline->GetDescription().FixedSampledTexture->Multisampled)
                     return false;
                 TrackTexture(*native);
                 if (m_CachedFixedBindingSet && m_CachedFixedTexture == native->Native()
@@ -825,6 +827,30 @@ namespace Engine::RHI
                     ? dynamic_cast<VulkanBuffer*>(&buffer) : nullptr;
             }
             void SetIndexBuffer(Buffer& buffer, IndexFormat format) override { m_Index = m_State == State::Recording && CanUseBuffer(&buffer) ? dynamic_cast<VulkanBuffer*>(&buffer) : nullptr; m_IndexFormat = format; }
+            bool ResolveTexture(Texture& destination, Texture& source) override
+            {
+                auto* nativeDestination = dynamic_cast<VulkanTexture*>(&destination);
+                auto* nativeSource = dynamic_cast<VulkanTexture*>(&source);
+                const TextureDescription& to = destination.GetDescription();
+                const TextureDescription& from = source.GetDescription();
+                if (m_State != State::Recording || !nativeDestination || !nativeSource
+                    || !CanUseTexture(&destination) || !CanUseTexture(&source)
+                    || from.SampleCount <= 1 || to.SampleCount != 1
+                    || !HasTextureUsage(from.Usage, TextureUsage::RenderTarget)
+                    || from.TextureFormat != to.TextureFormat || to.MipLevels != 1
+                    || from.Extent.Width != to.Extent.Width || from.Extent.Height != to.Extent.Height)
+                    return false;
+                TrackTexture(*nativeDestination);
+                TrackTexture(*nativeSource);
+                m_List->resolveTexture(nativeDestination->Native(), nvrhi::AllSubresources,
+                    nativeSource->Native(), nvrhi::AllSubresources);
+                m_List->setTextureState(nativeDestination->Native(), nvrhi::AllSubresources,
+                    ConvertState(GetTextureState(*nativeDestination)));
+                m_List->setTextureState(nativeSource->Native(), nvrhi::AllSubresources,
+                    ConvertState(GetTextureState(*nativeSource)));
+                m_List->commitBarriers();
+                return true;
+            }
             bool CopyBuffer(Buffer& destination, u64 destinationOffset, Buffer& source, u64 sourceOffset, u64 size) override
             {
                 if (!CanUseBuffer(&destination) || !CanUseBuffer(&source))
@@ -1263,7 +1289,7 @@ namespace Engine::RHI
             }
             Scope<Texture> CreateTexture(const TextureDescription& description) override
             {
-                if (!m_Device || !description.Extent.Width || !description.Extent.Height || description.MipLevels == 0 || description.ArrayLayers != 1 || description.SampleCount != 1) return nullptr;
+                if (!m_Device || !description.Extent.Width || !description.Extent.Height || description.MipLevels == 0 || description.ArrayLayers != 1 || !IsValidTextureSampleCount(description)) return nullptr;
                 nvrhi::Format format = ConvertFormat(description.TextureFormat); if (format == nvrhi::Format::UNKNOWN) return nullptr;
                 nvrhi::ResourceStates initialState = ConvertState(description.InitialState);
                 // Vulkan has no useful image layout for generic Common. Pick the
@@ -1277,7 +1303,7 @@ namespace Engine::RHI
                             : HasTextureUsage(description.Usage, TextureUsage::CopyDest)
                                 ? nvrhi::ResourceStates::CopyDest
                                 : nvrhi::ResourceStates::CopySource;
-                nvrhi::TextureDesc d; d.setWidth(description.Extent.Width).setHeight(description.Extent.Height).setMipLevels(description.MipLevels).setArraySize(1).setSampleCount(1).setFormat(format).setDebugName(description.DebugName).setInitialState(initialState);
+                nvrhi::TextureDesc d; d.setWidth(description.Extent.Width).setHeight(description.Extent.Height).setMipLevels(description.MipLevels).setArraySize(1).setSampleCount(description.SampleCount).setDimension(description.SampleCount > 1 ? nvrhi::TextureDimension::Texture2DMS : nvrhi::TextureDimension::Texture2D).setFormat(format).setDebugName(description.DebugName).setInitialState(initialState);
                 d.setIsRenderTarget(HasTextureUsage(description.Usage, TextureUsage::RenderTarget) || HasTextureUsage(description.Usage, TextureUsage::DepthStencil)).setIsUAV(HasTextureUsage(description.Usage, TextureUsage::UnorderedAccess)); d.isShaderResource = HasTextureUsage(description.Usage, TextureUsage::ShaderResource);
                 nvrhi::TextureHandle native = m_Device->createTexture(d);
                 if (!native) return nullptr;

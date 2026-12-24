@@ -86,7 +86,7 @@ namespace Engine
         }
     }
 
-    bool SkyAtmospherePass::Initialize(RHI::Device& device)
+    bool SkyAtmospherePass::Initialize(RHI::Device& device, u32 sceneSampleCount)
     {
         Shutdown();
         m_Device = &device;
@@ -154,6 +154,7 @@ namespace Engine
             RHI::ShaderStage::AllGraphics }};
         pipeline.RasterCullMode = RHI::CullMode::None;
         pipeline.ColorFormat = RHI::Format::R16G16B16A16Float;
+        pipeline.SampleCount = sceneSampleCount;
         pipeline.DepthFormat = RHI::Format::Unknown;
         m_Pipeline = m_VertexShader && m_PixelShader
             ? device.CreatePipeline(pipeline) : nullptr;

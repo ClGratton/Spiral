@@ -98,6 +98,19 @@ namespace Engine::RHI
             result.Value = format;
             result.Usages = usages;
             result.SampleCountMask = 1;
+            const bool depth = (features & VK_FORMAT_FEATURE_DEPTH_STENCIL_ATTACHMENT_BIT) != 0;
+            if (depth || (features & VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BIT) != 0)
+            {
+                VkImageFormatProperties image {};
+                const VkImageUsageFlags usage = VK_IMAGE_USAGE_SAMPLED_BIT
+                    | VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT
+                    | (depth ? VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT
+                        : VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT);
+                if (VULKAN_HPP_DEFAULT_DISPATCHER.vkGetPhysicalDeviceImageFormatProperties(
+                        device, nativeFormat, VK_IMAGE_TYPE_2D, VK_IMAGE_TILING_OPTIMAL,
+                        usage, 0, &image) == VK_SUCCESS)
+                    result.SampleCountMask |= image.sampleCounts & 0xFu;
+            }
             return result;
         }
 

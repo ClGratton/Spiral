@@ -28,7 +28,7 @@ namespace Engine
     class ToneMapPass final
     {
     public:
-        bool Initialize(RHI::Device& device);
+        bool Initialize(RHI::Device& device, u32 sceneSampleCount);
         void Shutdown();
 
         Ref<ToneMapPassConstants> AcquireConstants(

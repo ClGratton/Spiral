@@ -12,6 +12,7 @@
 #include "Engine/Renderer/SceneShadowMap.h"
 #include "Engine/Renderer/SceneSurfaceConstants.h"
 #include "Engine/Renderer/SceneLightPayload.h"
+#include "Engine/Renderer/SceneMultisampling.h"
 #include "Engine/Renderer/NVRHI/D3D12ViewportShaderReloadCoordinator.h"
 #include "Engine/Renderer/ShaderLibrary.h"
 #include "Engine/Renderer/SlangShaderCompiler.h"
@@ -226,6 +227,8 @@ namespace Engine
                 m_RHIDevice->GetCapabilities());
             if (m_TextureTableCapacity < 2)
                 return false;
+            m_SampleCount = SelectSceneSampleCount(m_RHIDevice->GetCapabilities(),
+                Application::Get().GetSpecification().CommandLineArgs.GetOptionValue("--scene-sample-count"));
 
             if (!RequestInitialPipeline())
                 return false;
@@ -242,9 +245,9 @@ namespace Engine
             m_ShadowDepth = m_TextureRuntime
                 ? m_RHIDevice->CreateTexture(shadowDepth) : nullptr;
             return m_TextureRuntime != nullptr && m_ShadowDepth != nullptr
-                && m_SkyAtmosphere.Initialize(*m_RHIDevice)
-                && m_ToneMap.Initialize(*m_RHIDevice)
-                && m_DebugOverlay.Initialize(*m_RHIDevice);
+                && m_SkyAtmosphere.Initialize(*m_RHIDevice, m_SampleCount)
+                && m_ToneMap.Initialize(*m_RHIDevice, m_SampleCount)
+                && m_DebugOverlay.Initialize(*m_RHIDevice, m_SampleCount);
         }
 
         void Shutdown()
@@ -293,9 +296,14 @@ namespace Engine
             description.Usage = static_cast<RHI::TextureUsage>(
                 static_cast<u32>(RHI::TextureUsage::RenderTarget)
                 | static_cast<u32>(RHI::TextureUsage::ShaderResource));
+            description.SampleCount = m_SampleCount;
             m_HdrColor = m_RHIDevice ? m_RHIDevice->CreateTexture(description) : nullptr;
             if (!m_HdrColor)
                 return false;
+            Log::Info("SceneMultisamplingV1 backend=D3D12 samples=", m_SampleCount,
+                " size=", width, "x", height,
+                " hdrBytes=", static_cast<u64>(width) * height * 8 * m_SampleCount,
+                " depthBytes=", static_cast<u64>(width) * height * 4 * m_SampleCount);
             m_HdrWidth = width;
             m_HdrHeight = height;
             return true;
@@ -309,7 +317,8 @@ namespace Engine
             u32 frameSlot,
             const ClearColor& clearColor)
         {
-            if (width == 0 || height == 0)
+            if (width == 0 || height == 0
+                || depthTexture.GetDescription().SampleCount != m_SampleCount)
                 return false;
 
             const ApplicationCommandLineArgs& args = Application::Get().GetSpecification().CommandLineArgs;
@@ -1328,6 +1337,7 @@ namespace Engine
             pipelineDesc.Topology = RHI::PrimitiveTopology::TriangleList;
             pipelineDesc.RasterCullMode = RHI::CullMode::None;
             pipelineDesc.ColorFormat = RHI::Format::R16G16B16A16Float;
+            pipelineDesc.SampleCount = m_SampleCount;
             pipelineDesc.DepthFormat = RHI::Format::D32Float;
             pipelineDesc.DepthTestEnable = true;
             pipelineDesc.DepthWriteEnable = true;
@@ -1342,6 +1352,7 @@ namespace Engine
             shadowPipelineDesc.FixedSampledTexture.reset();
             shadowPipelineDesc.FixedReadOnlyStructuredBuffer.reset();
             shadowPipelineDesc.ColorFormat = RHI::Format::Unknown;
+            shadowPipelineDesc.SampleCount = 1;
             Scope<RHI::Pipeline> shadowPipeline = m_RHIDevice->CreatePipeline(
                 shadowPipelineDesc);
             if (!shadowPipeline)
@@ -1466,6 +1477,7 @@ namespace Engine
         SkyAtmospherePass m_SkyAtmosphere;
         ToneMapPass m_ToneMap;
         SceneDebugOverlayPass m_DebugOverlay;
+        u32 m_SampleCount = 1;
         Scope<RHI::Texture> m_HdrColor;
         Scope<RHI::Texture> m_ShadowDepth;
         u32 m_HdrWidth = 0;

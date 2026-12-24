@@ -34,7 +34,7 @@ namespace Engine
 
         PortableShaderRequest MakeDebugOverlayRequest(
             const ShaderSourceFile& source, RHI::ShaderStage stage,
-            const char* entryPoint)
+            const char* entryPoint, u32 sceneSampleCount)
         {
             PortableShaderRequest request;
             request.SourceName = source.ResolvedPath.string();
@@ -52,6 +52,7 @@ namespace Engine
             request.CompilerVersion = "2026.13.1";
             request.CompilerPackageHash = GE_SLANG_PACKAGE_SHA256;
             request.Options = { "-O3" };
+            request.Defines = { "GE_SCENE_SAMPLE_COUNT=" + std::to_string(sceneSampleCount) };
             request.ExpectedLayout = {
                 { "SceneDebugOverlayConstants", 'b', 0, 0, stage,
                     "ConstantBuffer",
@@ -60,7 +61,7 @@ namespace Engine
                 { "SceneDepthSampler", 's', 0, 2, stage,
                     "SamplerState", "sampler", 1, 0, 0, 0 },
                 { "SceneDepth", 't', 0, 2, stage,
-                    "Texture2D", "float32", 1, 0, 1, 1 }
+                    sceneSampleCount > 1 ? "Texture2DMS" : "Texture2D", "float32", 1, 0, 1, 1 }
             };
             if (stage == RHI::ShaderStage::Vertex)
             {
@@ -165,7 +166,7 @@ namespace Engine
         return true;
     }
 
-    bool SceneDebugOverlayPass::Initialize(RHI::Device& device)
+    bool SceneDebugOverlayPass::Initialize(RHI::Device& device, u32 sceneSampleCount)
     {
         Shutdown();
         m_Device = &device;
@@ -176,9 +177,9 @@ namespace Engine
         SlangShaderCompiler compiler(std::filesystem::path("output")
             / "cache" / "shaders");
         const PortableShaderRequest vertexRequest = MakeDebugOverlayRequest(
-            source, RHI::ShaderStage::Vertex, "VSMain");
+            source, RHI::ShaderStage::Vertex, "VSMain", sceneSampleCount);
         const PortableShaderRequest pixelRequest = MakeDebugOverlayRequest(
-            source, RHI::ShaderStage::Pixel, "PSMain");
+            source, RHI::ShaderStage::Pixel, "PSMain", sceneSampleCount);
         const PortableShaderPackage vertex = compiler.Compile(vertexRequest);
         const PortableShaderPackage pixel = compiler.Compile(pixelRequest);
         std::string error;
@@ -232,6 +233,7 @@ namespace Engine
             RHI::ShaderStage::AllGraphics }};
         pipeline.FixedSampledTexture = RHI::FixedSampledTextureBinding {};
         pipeline.FixedSampledTexture->PointSampling = true;
+        pipeline.FixedSampledTexture->Multisampled = sceneSampleCount > 1;
         pipeline.RasterCullMode = RHI::CullMode::None;
         pipeline.ColorFormat = RHI::Format::R8G8B8A8Unorm;
         pipeline.DepthFormat = RHI::Format::Unknown;

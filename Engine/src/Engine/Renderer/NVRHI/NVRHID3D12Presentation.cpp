@@ -1,4 +1,5 @@
 #include "Engine/Renderer/NVRHI/ViewportCaptureBmp.h"
+#include "Engine/Renderer/SceneMultisampling.h"
 #include "Engine/Renderer/NVRHI/NVRHID3D12Presentation.h"
 
 #include "Engine/Core/Application.h"
@@ -1032,6 +1033,8 @@ namespace Engine
                 static_cast<u32>(RHI::TextureUsage::DepthStencil)
                 | static_cast<u32>(RHI::TextureUsage::ShaderResource));
             depthTextureDesc.InitialState = RHI::ResourceState::DepthWrite;
+            depthTextureDesc.SampleCount = SelectSceneSampleCount(m_RHIDevice->GetCapabilities(),
+                Application::Get().GetSpecification().CommandLineArgs.GetOptionValue("--scene-sample-count"));
             m_ViewportDepthTexture = m_RHIDevice->CreateTexture(depthTextureDesc);
             if (!m_ViewportDepthTexture)
             {
@@ -1050,7 +1053,8 @@ namespace Engine
             // The resource is typeless because it is also sampled, so the view must name the format.
             D3D12_DEPTH_STENCIL_VIEW_DESC dsvDesc {};
             dsvDesc.Format = DXGI_FORMAT_D32_FLOAT;
-            dsvDesc.ViewDimension = D3D12_DSV_DIMENSION_TEXTURE2D;
+            dsvDesc.ViewDimension = depthTextureDesc.SampleCount > 1
+                ? D3D12_DSV_DIMENSION_TEXTURE2DMS : D3D12_DSV_DIMENSION_TEXTURE2D;
             m_Device->CreateDepthStencilView(m_ViewportDepthTextureResource, &dsvDesc, GetDsvCpuHandle());
             return true;
         }

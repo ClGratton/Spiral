@@ -10,6 +10,7 @@
 #include "Engine/Renderer/SceneShadowMap.h"
 #include "Engine/Renderer/SceneSurfaceConstants.h"
 #include "Engine/Renderer/SceneLightPayload.h"
+#include "Engine/Renderer/SceneMultisampling.h"
 #include "Engine/Renderer/ShaderLibrary.h"
 #include "Engine/Renderer/SlangShaderCompiler.h"
 #include "Engine/Renderer/SkyAtmospherePass.h"
@@ -190,6 +191,8 @@ namespace Engine
                 m_Device->GetCapabilities());
             if (m_TextureTableCapacity < 2)
                 return false;
+            m_SampleCount = SelectSceneSampleCount(m_Device->GetCapabilities(),
+                Application::Get().GetSpecification().CommandLineArgs.GetOptionValue("--scene-sample-count"));
 
             ShaderSourceFile source = ShaderLibrary::LoadSource("Engine/Shaders/EditorViewport.hlsl", "Vulkan Scene viewport");
             if (source.Status != ShaderSourceStatus::Loaded)
@@ -267,7 +270,7 @@ namespace Engine
             m_VertexShader = m_Device->CreateShader(vs); m_PixelShader = m_Device->CreateShader(ps);
             m_ShadowVertexShader = m_Device->CreateShader(shadowVs); m_ShadowPixelShader = m_Device->CreateShader(shadowPs);
             const std::vector<RHI::VertexInputAttribute> vertexInputs = {{ "POSITION", 0, RHI::Format::R32G32B32Float, 0, offsetof(MeshArtifactVertex, Position) }, { "NORMAL", 0, RHI::Format::R32G32B32Float, 0, offsetof(MeshArtifactVertex, Normal) }, { "COLOR", 0, RHI::Format::R32G32B32Float, 0, offsetof(MeshArtifactVertex, Color) }, { "TEXCOORD", 0, RHI::Format::R32G32Float, 0, offsetof(MeshArtifactVertex, UV) }};
-            RHI::PipelineDescription pipeline; pipeline.DebugName = "Vulkan Scene Viewport Pipeline"; pipeline.VertexShader = m_VertexShader.get(); pipeline.PixelShader = m_PixelShader.get(); pipeline.VertexInputs = vertexInputs; pipeline.VertexStrideBytes = sizeof(MeshArtifactVertex); pipeline.ConstantBufferBindings = {{ 0, 0, RHI::ShaderStage::AllGraphics }}; pipeline.SampledTextureTable = RHI::SampledTextureTableBinding { m_TextureTableCapacity }; pipeline.FixedSampledTexture = RHI::FixedSampledTextureBinding {}; pipeline.FixedSampledTexture->PointSampling = true; pipeline.FixedReadOnlyStructuredBuffer = RHI::FixedReadOnlyStructuredBufferBinding {}; pipeline.ColorFormat = RHI::Format::R16G16B16A16Float; pipeline.DepthFormat = RHI::Format::D32Float; pipeline.DepthTestEnable = true; pipeline.DepthWriteEnable = true; pipeline.RasterCullMode = RHI::CullMode::None;
+            RHI::PipelineDescription pipeline; pipeline.DebugName = "Vulkan Scene Viewport Pipeline"; pipeline.VertexShader = m_VertexShader.get(); pipeline.PixelShader = m_PixelShader.get(); pipeline.VertexInputs = vertexInputs; pipeline.VertexStrideBytes = sizeof(MeshArtifactVertex); pipeline.ConstantBufferBindings = {{ 0, 0, RHI::ShaderStage::AllGraphics }}; pipeline.SampledTextureTable = RHI::SampledTextureTableBinding { m_TextureTableCapacity }; pipeline.FixedSampledTexture = RHI::FixedSampledTextureBinding {}; pipeline.FixedSampledTexture->PointSampling = true; pipeline.FixedReadOnlyStructuredBuffer = RHI::FixedReadOnlyStructuredBufferBinding {}; pipeline.ColorFormat = RHI::Format::R16G16B16A16Float; pipeline.SampleCount = m_SampleCount; pipeline.DepthFormat = RHI::Format::D32Float; pipeline.DepthTestEnable = true; pipeline.DepthWriteEnable = true; pipeline.RasterCullMode = RHI::CullMode::None;
             m_Pipeline = m_VertexShader && m_PixelShader ? m_Device->CreatePipeline(pipeline) : nullptr;
             RHI::PipelineDescription shadowPipeline; shadowPipeline.DebugName = "Vulkan Scene Primary Directional Shadow Pipeline"; shadowPipeline.VertexShader = m_ShadowVertexShader.get(); shadowPipeline.PixelShader = m_ShadowPixelShader.get(); shadowPipeline.VertexInputs = vertexInputs; shadowPipeline.VertexStrideBytes = sizeof(MeshArtifactVertex); shadowPipeline.ConstantBufferBindings = {{ 0, 0, RHI::ShaderStage::AllGraphics }}; shadowPipeline.SampledTextureTable = RHI::SampledTextureTableBinding { m_TextureTableCapacity }; shadowPipeline.ColorFormat = RHI::Format::Unknown; shadowPipeline.DepthFormat = RHI::Format::D32Float; shadowPipeline.DepthTestEnable = true; shadowPipeline.DepthWriteEnable = true; shadowPipeline.RasterCullMode = RHI::CullMode::None;
             m_ShadowPipeline = m_ShadowVertexShader && m_ShadowPixelShader
@@ -285,9 +288,9 @@ namespace Engine
             m_ShadowDepth = m_TextureRuntime ? m_Device->CreateTexture(shadowDepth) : nullptr;
             return m_Pipeline != nullptr && m_ShadowPipeline != nullptr
                 && m_TextureRuntime != nullptr && m_ShadowDepth != nullptr
-                && m_SkyAtmosphere.Initialize(*m_Device)
-                && m_ToneMap.Initialize(*m_Device)
-                && m_DebugOverlay.Initialize(*m_Device);
+                && m_SkyAtmosphere.Initialize(*m_Device, m_SampleCount)
+                && m_ToneMap.Initialize(*m_Device, m_SampleCount)
+                && m_DebugOverlay.Initialize(*m_Device, m_SampleCount);
         }
 
         Ref<ConstantBufferSet> AcquireConstantBuffers(u64 frameIndex, size_t requiredCount)
@@ -326,8 +329,13 @@ namespace Engine
             RHI::TextureDescription color; color.DebugName = "Vulkan Scene Viewport Color"; color.Extent = { width, height }; color.TextureFormat = RHI::Format::R8G8B8A8Unorm; color.Usage = static_cast<RHI::TextureUsage>(static_cast<u32>(RHI::TextureUsage::RenderTarget) | static_cast<u32>(RHI::TextureUsage::CopySource) | static_cast<u32>(RHI::TextureUsage::ShaderResource));
             RHI::TextureDescription hdrColor = color; hdrColor.DebugName = "Vulkan Scene Viewport Linear HDR"; hdrColor.TextureFormat = RHI::Format::R16G16B16A16Float; hdrColor.Usage = static_cast<RHI::TextureUsage>(static_cast<u32>(RHI::TextureUsage::RenderTarget) | static_cast<u32>(RHI::TextureUsage::ShaderResource) | static_cast<u32>(RHI::TextureUsage::CopySource));
             RHI::TextureDescription depth = color; depth.DebugName = "Vulkan Scene Viewport Depth"; depth.TextureFormat = RHI::Format::D32Float; depth.Usage = static_cast<RHI::TextureUsage>(static_cast<u32>(RHI::TextureUsage::DepthStencil) | static_cast<u32>(RHI::TextureUsage::ShaderResource));
+            hdrColor.SampleCount = m_SampleCount; depth.SampleCount = m_SampleCount;
             m_HdrColor = m_Device->CreateTexture(hdrColor); m_Color = m_Device->CreateTexture(color); m_Depth = m_Device->CreateTexture(depth);
             if (!m_HdrColor || !m_Color || !m_Depth) return false;
+            Log::Info("SceneMultisamplingV1 backend=Vulkan samples=", m_SampleCount,
+                " size=", width, "x", height,
+                " hdrBytes=", static_cast<u64>(width) * height * 8 * m_SampleCount,
+                " depthBytes=", static_cast<u64>(width) * height * 4 * m_SampleCount);
             m_Width = width; m_Height = height; ++m_OutputGeneration; return true;
         }
 
@@ -841,7 +849,21 @@ namespace Engine
         bool ReadbackColor(RHI::TextureReadback& readback) const { return m_Device && m_Color && m_Device->ReadbackTexture(*m_Color, readback); }
         bool ReadbackHdr(RHI::TextureReadback& readback)
         {
-            return m_Device && m_HdrColor && ReadbackGraphOutput(*m_HdrColor, readback);
+            if (!m_Device || !m_HdrColor)
+                return false;
+            if (m_SampleCount == 1)
+                return ReadbackGraphOutput(*m_HdrColor, readback);
+            // The oracles read one linear value per pixel: the mean of its samples.
+            RHI::TextureDescription description = m_HdrColor->GetDescription();
+            description.DebugName = "Vulkan Scene Viewport Resolved HDR Readback";
+            description.SampleCount = 1;
+            Scope<RHI::Texture> resolved = m_Device->CreateTexture(description);
+            Scope<RHI::CommandList> commands = m_Device->CreateCommandList(
+                RHI::QueueType::Graphics, "Scene Viewport HDR Readback Resolve");
+            return resolved && commands && commands->Begin()
+                && commands->ResolveTexture(*resolved, *m_HdrColor)
+                && commands->End() && m_Device->SubmitAndWait(*commands)
+                && ReadbackGraphOutput(*resolved, readback);
         }
         void Shutdown()
         {
@@ -863,6 +885,7 @@ namespace Engine
         }
         RHI::Device* m_Device = nullptr; MeshGpuResourceCache m_MeshResourceCache { 32 };
         u32 m_TextureTableCapacity = 0;
+        u32 m_SampleCount = 1;
         Scope<TextureRuntimePublication> m_TextureRuntime;
         SkyAtmospherePass m_SkyAtmosphere;
         ToneMapPass m_ToneMap;

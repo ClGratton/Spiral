@@ -145,6 +145,13 @@ namespace Engine::RHI
         virtual void SetVertexBuffer(u32 slot, Buffer& buffer) = 0;
         virtual void SetIndexBuffer(Buffer& buffer, IndexFormat format) = 0;
         virtual bool CopyBuffer(Buffer& destination, u64 destinationOffset, Buffer& source, u64 sourceOffset, u64 sizeBytes) = 0;
+        // Averages a multisampled color texture into a single-sampled one of the same
+        // format and size, leaving both in their tracked states. Only Vulkan
+        // implements it, for HDR readback; rendering resolves in the tone-map pass.
+        virtual bool ResolveTexture(Texture& destination, Texture& source)
+        {
+            (void)destination; (void)source; return false;
+        }
         virtual void DrawIndexed(u32 indexCount, u32 instanceCount, u32 startIndex, int baseVertex, u32 startInstance) = 0;
         // False rejects the operation before an adapter records native work.
         virtual bool ResetQueryPool(QueryPool& queryPool, u32 firstQuery, u32 queryCount) = 0;

@@ -2,6 +2,7 @@
 
 #include "Engine/RHI/RHICommon.h"
 
+#include <bit>
 #include <limits>
 #include <string>
 #include <vector>
@@ -105,6 +106,17 @@ namespace Engine::RHI
         u32 ArrayLayers = 1;
         u32 SampleCount = 1;
     };
+
+    // A multisampled texture is a single-mip, single-layer color or depth target.
+    inline bool IsValidTextureSampleCount(const TextureDescription& description)
+    {
+        constexpr u32 attachments = static_cast<u32>(TextureUsage::RenderTarget)
+            | static_cast<u32>(TextureUsage::DepthStencil);
+        return description.SampleCount == 1
+            || (std::has_single_bit(description.SampleCount) && description.SampleCount <= 8
+                && description.MipLevels == 1 && description.ArrayLayers == 1
+                && (static_cast<u32>(description.Usage) & attachments) != 0);
+    }
 
     // A CPU-owned copy of one tightly-addressable texture subresource. Backends may
     // expose a larger native row pitch; consumers must use RowPitchBytes.

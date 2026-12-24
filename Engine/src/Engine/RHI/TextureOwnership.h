@@ -83,11 +83,13 @@ namespace Engine::RHI
         {
             const TextureDescription& description = texture.GetDescription();
             return description.Extent.Width != 0 && description.Extent.Height != 0
-                && description.MipLevels != 0 && description.ArrayLayers == 1 && description.SampleCount == 1;
+                && description.MipLevels != 0 && description.ArrayLayers == 1
+                && IsValidTextureSampleCount(description);
         }
         static bool SupportsOwnershipTransfer(const Texture& texture)
         {
-            return SupportsTrackedResource(texture) && texture.GetDescription().MipLevels == 1;
+            return SupportsTrackedResource(texture) && texture.GetDescription().MipLevels == 1
+                && texture.GetDescription().SampleCount == 1;
         }
         static bool Compatible(const Texture& texture, ResourceState state)
         { const auto usage=static_cast<u32>(texture.GetDescription().Usage); const auto has=[&](TextureUsage u){return (usage&static_cast<u32>(u))!=0;}; switch(state) { case ResourceState::Common: return true; case ResourceState::RenderTarget:return has(TextureUsage::RenderTarget); case ResourceState::DepthWrite:return has(TextureUsage::DepthStencil); case ResourceState::ShaderResource:return has(TextureUsage::ShaderResource); case ResourceState::UnorderedAccess:return has(TextureUsage::UnorderedAccess); case ResourceState::CopySource:return has(TextureUsage::CopySource); case ResourceState::CopyDest:return has(TextureUsage::CopyDest); case ResourceState::Present:return has(TextureUsage::Present); default:return false; } }

@@ -33,7 +33,11 @@ cbuffer SceneDebugOverlayConstants : register(b0)
 
 // The Scene depth the raster pass wrote (zero-to-one, standard Z), sampled with
 // point filtering. The overlay reads it instead of binding it as an attachment.
+#if GE_SCENE_SAMPLE_COUNT > 1
+Texture2DMS<float> SceneDepth : register(t0, space2);
+#else
 Texture2D<float> SceneDepth : register(t0, space2);
+#endif
 SamplerState SceneDepthSampler : register(s0, space2);
 
 struct VSInput
@@ -102,7 +106,15 @@ float DistanceToSegment(float2 point, float2 first, float2 second,
 // Inverse view depth (1 / viewZ, larger is nearer) of the Scene at a UV.
 float SampleSceneInverseDepth(float2 uv)
 {
+#if GE_SCENE_SAMPLE_COUNT > 1
+    // Depths of different surfaces cannot be averaged, so the edge test uses the
+    // first sample everywhere. It lies within the slope footprint of the center.
+    const float2 viewport = OverlayState.yz;
+    const float ndcDepth = SceneDepth.Load(
+        int2(clamp(uv * viewport, 0.0f, viewport - 1.0f)), 0);
+#else
     const float ndcDepth = SceneDepth.SampleLevel(SceneDepthSampler, uv, 0.0f);
+#endif
     return (ndcDepth - DepthState.x) / DepthState.y;
 }
 

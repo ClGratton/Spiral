@@ -4,6 +4,7 @@
 #include "Engine/RHI/Shader.h"
 
 #include <algorithm>
+#include <bit>
 #include <limits>
 #include <optional>
 #include <string>
@@ -85,6 +86,9 @@ namespace Engine::RHI
         // Tone mapping uses linear clamp; raw shadow-depth PCF uses explicit
         // point taps so the filter kernel remains shader-defined.
         bool PointSampling = false;
+        // The shader declares Texture2DMS and loads individual samples; the bound
+        // texture must then be multisampled, and single-sampled otherwise.
+        bool Multisampled = false;
     };
 
     // The first read-only structured-buffer consumer is fixed rather than a
@@ -159,8 +163,9 @@ namespace Engine::RHI
     inline bool HasValidFixedSampledTextureReflection(const FixedSampledTextureBinding& binding,
         const Shader* vertexShader, const Shader* pixelShader)
     {
-        return (ShaderDeclaresFixedSampledTexture(vertexShader, 't', "Texture2D", binding)
-                    || ShaderDeclaresFixedSampledTexture(pixelShader, 't', "Texture2D", binding))
+        const std::string_view textureKind = binding.Multisampled ? "Texture2DMS" : "Texture2D";
+        return (ShaderDeclaresFixedSampledTexture(vertexShader, 't', textureKind, binding)
+                    || ShaderDeclaresFixedSampledTexture(pixelShader, 't', textureKind, binding))
             && (ShaderDeclaresFixedSampledTexture(vertexShader, 's', "SamplerState", binding)
                     || ShaderDeclaresFixedSampledTexture(pixelShader, 's', "SamplerState", binding));
     }
@@ -256,6 +261,8 @@ namespace Engine::RHI
         CullMode RasterCullMode = CullMode::Back;
         Format ColorFormat = Format::R8G8B8A8Unorm;
         Format DepthFormat = Format::Unknown;
+        // Must equal the sample count of the bound color and depth targets.
+        u32 SampleCount = 1;
         bool DepthTestEnable = false;
         bool DepthWriteEnable = false;
         // Straight-alpha "over" blend into color target zero:
@@ -322,9 +329,10 @@ namespace Engine::RHI
     {
         // Colorless graphics pipelines are admitted only for a real writable
         // depth target. This keeps accidental target-less draws fail-closed.
-        return description.ColorFormat != Format::Unknown
-            || (description.DepthFormat != Format::Unknown
-                && description.DepthTestEnable && description.DepthWriteEnable);
+        return std::has_single_bit(description.SampleCount) && description.SampleCount <= 8
+            && (description.ColorFormat != Format::Unknown
+                || (description.DepthFormat != Format::Unknown
+                    && description.DepthTestEnable && description.DepthWriteEnable));
     }
 
     inline bool IsValidFixedReadOnlyStructuredBufferPipeline(const PipelineDescription& description)

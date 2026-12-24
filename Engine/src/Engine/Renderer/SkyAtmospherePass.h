@@ -22,7 +22,7 @@ namespace Engine
     public:
         static constexpr size_t ConstantSlotCount = 4;
 
-        bool Initialize(RHI::Device& device);
+        bool Initialize(RHI::Device& device, u32 sceneSampleCount);
         void Shutdown();
         Ref<SkyAtmospherePassConstants> AcquireConstants(u64 frameIndex,
             const SceneSkyAtmosphereFrame& frame, float preExposure,

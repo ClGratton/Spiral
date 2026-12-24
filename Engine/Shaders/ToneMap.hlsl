@@ -6,7 +6,11 @@ cbuffer ToneMapConstants : register(b0)
     float4 ExposureAndOutput;
 };
 
+#if GE_SCENE_SAMPLE_COUNT > 1
+Texture2DMS<float4> HdrScene : register(t0, space2);
+#else
 Texture2D HdrScene : register(t0, space2);
+#endif
 SamplerState HdrSceneSampler : register(s0, space2);
 
 struct VSInput
@@ -72,10 +76,26 @@ float3 ApplyPostToneMapGrade(float3 displayLinear)
     return (saturated - 0.5f) * ExposureAndOutput.w + 0.5f;
 }
 
+float3 ToDisplayLinear(float3 hdr)
+{
+    const float3 displayLinear = saturate(
+        NeutralToneMap(max(hdr, 0.0f) * ExposureAndOutput.y));
+    return saturate(ApplyPostToneMapGrade(displayLinear));
+}
+
 float4 PSMain(VSOutput input) : SV_Target0
 {
-    const float3 hdr = max(HdrScene.SampleLevel(HdrSceneSampler, input.UV, 0.0f).rgb, 0.0f);
-    const float3 displayLinear = saturate(NeutralToneMap(hdr * ExposureAndOutput.y));
-    const float3 graded = saturate(ApplyPostToneMapGrade(displayLinear));
+#if GE_SCENE_SAMPLE_COUNT > 1
+    // Tone map each sample before averaging: averaging HDR first lets one very
+    // bright sample decide the whole pixel, which leaves that edge jagged.
+    const int2 pixel = int2(input.Position.xy);
+    float3 graded = 0.0f;
+    [unroll] for (int index = 0; index < GE_SCENE_SAMPLE_COUNT; ++index)
+        graded += ToDisplayLinear(HdrScene.Load(pixel, index).rgb);
+    graded /= (float)GE_SCENE_SAMPLE_COUNT;
+#else
+    const float3 graded = ToDisplayLinear(
+        HdrScene.SampleLevel(HdrSceneSampler, input.UV, 0.0f).rgb);
+#endif
     return float4(LinearToSrgb(graded), 1.0f);
 }

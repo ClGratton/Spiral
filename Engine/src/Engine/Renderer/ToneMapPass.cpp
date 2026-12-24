@@ -32,7 +32,8 @@ namespace Engine
         constexpr float kPaperWhiteScale = 1.0f;
 
         PortableShaderRequest MakeToneMapRequest(
-            const ShaderSourceFile& source, RHI::ShaderStage stage, const char* entryPoint)
+            const ShaderSourceFile& source, RHI::ShaderStage stage, const char* entryPoint,
+            u32 sceneSampleCount)
         {
             PortableShaderRequest request;
             request.SourceName = source.ResolvedPath.string();
@@ -48,11 +49,13 @@ namespace Engine
             request.CompilerIdentity = "Slang";
             request.CompilerVersion = "2026.13.1";
             request.CompilerPackageHash = GE_SLANG_PACKAGE_SHA256;
+            request.Defines = { "GE_SCENE_SAMPLE_COUNT=" + std::to_string(sceneSampleCount) };
             request.ExpectedLayout = {
                 { "ToneMapConstants", 'b', 0, 0, stage, "ConstantBuffer",
                     "struct{ExposureAndOutput:float32x4@0}", 1, 16, 0, 0 },
                 { "HdrSceneSampler", 's', 0, 2, stage, "SamplerState", "sampler", 1, 0, 0, 0 },
-                { "HdrScene", 't', 0, 2, stage, "Texture2D", "float32x4", 1, 0, 1, 4 }
+                { "HdrScene", 't', 0, 2, stage,
+                    sceneSampleCount > 1 ? "Texture2DMS" : "Texture2D", "float32x4", 1, 0, 1, 4 }
             };
             if (stage == RHI::ShaderStage::Vertex)
             {
@@ -95,7 +98,7 @@ namespace Engine
         }
     }
 
-    bool ToneMapPass::Initialize(RHI::Device& device)
+    bool ToneMapPass::Initialize(RHI::Device& device, u32 sceneSampleCount)
     {
         Shutdown();
         m_Device = &device;
@@ -105,8 +108,8 @@ namespace Engine
             return false;
 
         SlangShaderCompiler compiler(std::filesystem::path("output") / "cache" / "shaders");
-        const PortableShaderRequest vertexRequest = MakeToneMapRequest(source, RHI::ShaderStage::Vertex, "VSMain");
-        const PortableShaderRequest pixelRequest = MakeToneMapRequest(source, RHI::ShaderStage::Pixel, "PSMain");
+        const PortableShaderRequest vertexRequest = MakeToneMapRequest(source, RHI::ShaderStage::Vertex, "VSMain", sceneSampleCount);
+        const PortableShaderRequest pixelRequest = MakeToneMapRequest(source, RHI::ShaderStage::Pixel, "PSMain", sceneSampleCount);
         const PortableShaderPackage vertex = compiler.Compile(vertexRequest);
         const PortableShaderPackage pixel = compiler.Compile(pixelRequest);
         std::string error;
@@ -147,6 +150,7 @@ namespace Engine
         pipeline.VertexStrideBytes = sizeof(FullscreenVertex);
         pipeline.ConstantBufferBindings = {{ 0, 0, RHI::ShaderStage::AllGraphics }};
         pipeline.FixedSampledTexture = RHI::FixedSampledTextureBinding {};
+        pipeline.FixedSampledTexture->Multisampled = sceneSampleCount > 1;
         pipeline.RasterCullMode = RHI::CullMode::None;
         pipeline.ColorFormat = RHI::Format::R8G8B8A8Unorm;
         pipeline.DepthFormat = RHI::Format::Unknown;
