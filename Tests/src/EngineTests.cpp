@@ -88,6 +88,7 @@
 #include "BrowserSigninPolicyTests.h"
 #include "FabImportControllerTests.h"
 #include "TestSupport.h"
+#include "ThreadCpuTime.h"
 #include "UiTextureServiceTests.h"
 #include "UiViewportTests.h"
 #include "InputEventTests.h"
@@ -2927,7 +2928,7 @@ namespace
                 jobs.Submit([&]() { ++completedChildren; }, "stealable child");
             }
 
-            const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+            const auto deadline = std::chrono::steady_clock::now() + SpiralTests::kHangGuard;
             while (completedChildren.load() != childCount && std::chrono::steady_clock::now() < deadline)
                 std::this_thread::yield();
             timedOut = completedChildren.load() != childCount;
@@ -3651,8 +3652,8 @@ namespace
 
     // Behavior: the per-frame mesh path (200 instances sharing 20 meshes)
     // costs a map lookup per instance, not a disk parse, validation and deep
-    // compare. Oracle: the previous frame loop, which still exists as the
-    // by-value public API, run on the same fixture and device.
+    // compare. Oracle: exact decode and hit counts, and the previous frame loop,
+    // which still exists as the by-value public API, on the same fixture and device.
     bool TestRendererFrameMeshPathCostWithSharedMeshes()
     {
         using namespace Engine;
@@ -3660,6 +3661,8 @@ namespace
         constexpr u32 kMeshCount = 20;
         constexpr u32 kInstanceCount = 200;
         constexpr u32 kGrid = 48;
+        // The previous loop pays per instance, so one instance per mesh gives its cost.
+        constexpr u32 kPreviousInstanceCount = kMeshCount;
         AssetRegistry registry;
         registry.SetCookedArtifactBasePath(root);
         std::vector<AssetHandle> meshes;
@@ -3686,7 +3689,7 @@ namespace
         const auto previousFrame = [&](MeshGpuResourceCache& cache, MeshGpuCacheTestDevice& device)
         {
             double maxX = 0.0;
-            for (u32 instance = 0; instance < kInstanceCount; ++instance)
+            for (u32 instance = 0; instance < kPreviousInstanceCount; ++instance)
             {
                 MeshArtifact artifact;
                 if (!Renderer::ResolvePublishedMeshArtifact(*snapshot, meshes[instance % kMeshCount], artifact, error))
@@ -3714,35 +3717,28 @@ namespace
             }
             return maxX;
         };
-        const auto millisecondsFor = [](auto&& body)
-        {
-            const auto start = std::chrono::steady_clock::now();
-            body();
-            return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
-        };
-
         MeshGpuResourceCache previousCache(32), currentCache(32);
         MeshGpuCacheTestDevice previousDevice, currentDevice;
         double previousResult = 0.0, currentResult = 0.0;
         // Frame 1 warms both caches (first decode and upload); frame 2 is the steady state.
         previousResult = previousFrame(previousCache, previousDevice);
         currentResult = currentFrame(currentCache, currentDevice);
-        const double previousSteadyMs = millisecondsFor([&] { previousResult = previousFrame(previousCache, previousDevice); });
-        constexpr int kCurrentFrames = 50;
-        const double currentSteadyMs = millisecondsFor([&] { for (int frame = 0; frame < kCurrentFrames; ++frame) currentResult = currentFrame(currentCache, currentDevice); })
+        const double previousSteadyMs = SpiralTests::CpuMillisecondsOf([&] { previousResult = previousFrame(previousCache, previousDevice); });
+        constexpr u32 kCurrentFrames = 50;
+        const double currentSteadyMs = SpiralTests::CpuMillisecondsOf([&] { for (u32 frame = 0; frame < kCurrentFrames; ++frame) currentResult = currentFrame(currentCache, currentDevice); })
             / kCurrentFrames;
         const ArtifactResolverCacheStats stats = Renderer::GetArtifactResolverSnapshotCacheStats(*snapshot);
         std::cout << "RendererFrameMeshPathCost instances=" << kInstanceCount << " meshes=" << kMeshCount
-            << " verticesPerMesh~" << kGrid * kGrid << " previousSteadyFrameMs=" << previousSteadyMs
+            << " verticesPerMesh~" << kGrid * kGrid << " previousSteady" << kPreviousInstanceCount << "InstancesMs=" << previousSteadyMs
             << " retainedSteadyFrameMs=" << currentSteadyMs << " meshDecodes=" << stats.MeshLoads << '\n';
 
         const bool correct = stored && previousResult > 0.0 && currentResult == previousResult
             && previousDevice.UploadCount == currentDevice.UploadCount
             && currentDevice.UploadCount == static_cast<int>(2 * kMeshCount);
-        const bool decodedOnce = stats.MeshLoads == kMeshCount;
-        // Both loops include the same synthetic instance count; the retained
-        // path must be at least an order of magnitude cheaper in steady state.
-        const bool faster = currentSteadyMs * 10.0 < previousSteadyMs;
+        const bool decodedOnce = stats.MeshLoads == kMeshCount
+            && stats.MeshLoads + stats.MeshHits == u64 { kInstanceCount } * (kCurrentFrames + 1);
+        // Per instance, the retained path must be at least an order of magnitude cheaper.
+        const bool faster = currentSteadyMs / kInstanceCount * 10.0 < previousSteadyMs / kPreviousInstanceCount;
 
         Renderer::ClearArtifactResolvers();
         std::error_code cleanup;
@@ -9413,13 +9409,13 @@ float4 main(VertexInput input) : SV_Position
         request.Targets = { PortableShaderTarget::Dxil, PortableShaderTarget::Spirv };
         request.CompilerIdentity = "ControlledCompiler";
 
-        const auto begin = std::chrono::steady_clock::now();
-        const ShaderPackageRequestHandle first = service.Request(request);
-        const auto requestDuration = std::chrono::steady_clock::now() - begin;
+        // Waiting for the compile would hang here, since only this thread opens the gate later.
+        ShaderPackageRequestHandle first;
+        const double requestCpuMs = SpiralTests::CpuMillisecondsOf([&] { first = service.Request(request); });
         const ShaderPackageRequestHandle duplicate = service.Request(request);
         {
             std::unique_lock lock(gateMutex);
-            gate.wait_for(lock, std::chrono::seconds(2), [&]() { return entered; });
+            gate.wait_for(lock, SpiralTests::kHangGuard, [&]() { return entered; });
         }
         const ShaderPackageRequestResult pending = service.Poll(first);
         {
@@ -9432,7 +9428,7 @@ float4 main(VertexInput input) : SV_Position
         const ShaderPackageRequestResult published = service.Poll(first);
         const ShaderPackageRequestHandle cacheRequest = service.Request(request);
         const ShaderPackageRequestResult cacheHit = service.Poll(cacheRequest);
-        const bool nonblocking = requestDuration < std::chrono::milliseconds(100);
+        const bool nonblocking = requestCpuMs < 100.0;
         const bool deduplicated = first.Id == duplicate.Id && compileCalls == 1;
         const bool atomic = pending.Status == ShaderPackageRequestStatus::Pending && !pending.Package
             && published.Status == ShaderPackageRequestStatus::Success && published.Package
@@ -9520,7 +9516,7 @@ float4 main(VertexInput input) : SV_Position
         const ShaderPackageRequestHandle cancellationHandle = cancellingService.Request(request);
         {
             std::unique_lock lock(gateMutex);
-            gate.wait_for(lock, std::chrono::seconds(2), [&]() { return entered; });
+            gate.wait_for(lock, SpiralTests::kHangGuard, [&]() { return entered; });
         }
         cancellingService.Shutdown();
         const ShaderPackageRequestResult cancelledBeforeCompletion = cancellingService.Poll(cancellationHandle);
@@ -12036,7 +12032,7 @@ float4 main(VertexInput input) : SV_Position
             std::unique_lock lock(overlapMutex);
             ++entered;
             overlapReady.notify_all();
-            overlapObservedByCallbacks = overlapReady.wait_for(lock, std::chrono::seconds(2), [&]() { return entered == 2; });
+            overlapObservedByCallbacks = overlapReady.wait_for(lock, SpiralTests::kHangGuard, [&]() { return entered == 2; });
             return overlapObservedByCallbacks && jobs.GetCurrentWorkerIndex() != kInvalidJobWorkerIndex;
         };
         overlapGraph.SetPassCallback(first, overlapCallback);

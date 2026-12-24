@@ -1,4 +1,5 @@
 #include "RendererReviewFixTests.h"
+#include "ThreadCpuTime.h"
 
 #include "Engine/Assets/AssetRegistry.h"
 #include "Engine/Assets/MaterialAsset.h"
@@ -645,25 +646,20 @@ namespace SpiralTests
     // same at 300 and at 30000 retained frames. Failure hypothesis: the capture
     // scanned every retained frame from the front (and erased the front of a
     // vector) inside the measured frame loop, an O(N) cost per frame.
-    // Oracle: the previous algorithm, replayed on the same frame type and size.
+    // Oracle: the CPU of the same operations at both sizes; a scan costs about 100 times more.
     bool TestFramePacingCaptureAmendAndRecordCostIsIndependentOfCaptureSize()
     {
+        constexpr size_t kSmallCapacity = 300;
         constexpr size_t kCapacity = 30000;
         constexpr int kOperations = 200;
-        FramePacingBenchmarkCapture capture(kCapacity);
-        capture.Begin(FramePacingBenchmarkCondition {});
-        for (u64 index = 0; index < kCapacity; ++index)
-            capture.Record(MakeCaptureFrame(index));
-
-        const auto millisecondsFor = [](auto&& body)
-        {
-            const auto begin = std::chrono::steady_clock::now();
-            body();
-            return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - begin).count();
-        };
-        u64 nextFrame = kCapacity;
         bool amended = true;
-        const double currentMs = millisecondsFor([&]
+        const auto fill = [](FramePacingBenchmarkCapture& capture, size_t capacity)
+        {
+            capture.Begin(FramePacingBenchmarkCondition {});
+            for (u64 index = 0; index < capacity; ++index)
+                capture.Record(MakeCaptureFrame(index));
+        };
+        const auto operate = [&amended](FramePacingBenchmarkCapture& capture, u64& nextFrame)
         {
             for (int operation = 0; operation < kOperations; ++operation)
             {
@@ -674,43 +670,26 @@ namespace SpiralTests
                     RendererEffectiveLimitingSource::CpuActiveWork, std::nullopt);
                 ++nextFrame;
             }
-        });
-
-        // The previous implementation, measured on identical data.
-        std::vector<RendererFrameTiming> reference;
-        reference.reserve(kCapacity);
-        for (u64 index = 0; index < kCapacity; ++index)
-            reference.push_back(MakeCaptureFrame(index));
-        u64 referenceNext = kCapacity;
-        bool referenceFound = true;
-        const double previousMs = millisecondsFor([&]
-        {
-            for (int operation = 0; operation < kOperations; ++operation)
-            {
-                reference.erase(reference.begin());
-                reference.push_back(MakeCaptureFrame(referenceNext));
-                for (const u64 target : { referenceNext, referenceNext - 1 })
-                {
-                    const auto found = std::find_if(reference.begin(), reference.end(),
-                        [&](const RendererFrameTiming& timing) { return timing.FrameIndex == target; });
-                    referenceFound = referenceFound && found != reference.end();
-                    if (found != reference.end())
-                        found->EffectiveLimitingSource = RendererEffectiveLimitingSource::GpuWork;
-                }
-                ++referenceNext;
-            }
-        });
+        };
+        FramePacingBenchmarkCapture smallCapture(kSmallCapacity);
+        FramePacingBenchmarkCapture capture(kCapacity);
+        fill(smallCapture, kSmallCapacity);
+        fill(capture, kCapacity);
+        u64 smallNextFrame = kSmallCapacity;
+        u64 nextFrame = kCapacity;
+        const double growth = SpiralTests::CpuGrowth([&] { operate(smallCapture, smallNextFrame); },
+            [&] { operate(capture, nextFrame); });
         const std::shared_ptr<const FramePacingBenchmarkSnapshot> snapshot = capture.GetSnapshot();
         std::cout << "FramePacingCaptureCost capacity=" << kCapacity << " sizeofFrameTiming=" << sizeof(RendererFrameTiming)
-            << " operations=" << kOperations << " retainedMs=" << currentMs << " previousAlgorithmMs=" << previousMs << '\n';
-        return Check(amended && referenceFound && snapshot && snapshot->Frames.size() == kCapacity,
+            << " operations=" << kOperations << " cpuGrowthOver" << kSmallCapacity << "Frames=" << growth << '\n';
+        return Check(amended && snapshot && snapshot->Frames.size() == kCapacity,
                 "the capture must keep its capacity and find every amended frame")
             && Check(snapshot->Frames.back().FrameIndex == nextFrame - 1
                 && snapshot->Frames.front().FrameIndex == nextFrame - kCapacity
                 && snapshot->Frames.back().EffectiveLimitingSource == RendererEffectiveLimitingSource::GpuWork
                 && snapshot->Frames[kCapacity - 2].EffectiveLimitingSource == RendererEffectiveLimitingSource::CpuActiveWork,
                 "the newest frames carry their amended limiting sources in order")
-            && Check(currentMs * 20.0 < previousMs, "retaining and amending the newest frames must be an order of magnitude cheaper than the front-to-back scan");
+            && Check(growth < 10.0, "retaining and amending the newest frames must cost the same at any capture size");
     }
 
     // Measurement only: the cost of one sky preparation (512-sample irradiance

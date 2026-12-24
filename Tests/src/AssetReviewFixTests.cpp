@@ -1,4 +1,5 @@
 #include "AssetReviewFixTests.h"
+#include "ThreadCpuTime.h"
 
 #include "Engine/Assets/AssetRegistry.h"
 #include "Engine/Assets/AssetWatcher.h"
@@ -43,11 +44,6 @@ namespace
     bool Contains(std::string_view text, std::string_view fragment)
     {
         return text.find(fragment) != std::string_view::npos;
-    }
-
-    double MillisecondsSince(std::chrono::steady_clock::time_point start)
-    {
-        return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
     }
 
     // A unique directory that removes only itself. `EnterAsWorkingDirectory` is for the tests that
@@ -204,16 +200,24 @@ namespace
         passed &= Check(sweep, "NormalizeSourcePath matches the reference over 4000 generated strings");
 
         // 2 MiB of "./" cost 7.1 s with one erase per token (review measurement); one scan is linear.
-        std::string hostile;
-        for (size_t index = 0; index < 1024 * 1024; ++index)
-            hostile += "./";
-        hostile += "target.gltf";
-        const auto start = std::chrono::steady_clock::now();
-        const std::string normalized = AssetRegistry::NormalizeSourcePath(hostile);
-        const double milliseconds = MillisecondsSince(start);
-        std::cout << "note: NormalizeSourcePath over 2 MiB of './' took " << milliseconds << " ms\n";
-        passed &= Check(normalized == "target.gltf", "a long './' run normalizes to the file name");
-        passed &= Check(milliseconds < 1000.0, "NormalizeSourcePath is linear in the input length");
+        const auto hostile = [](size_t tokens)
+        {
+            std::string text;
+            for (size_t index = 0; index < tokens; ++index)
+                text += "./";
+            return text + "target.gltf";
+        };
+        const std::string shorter = hostile(128 * 1024);
+        const std::string longer = hostile(1024 * 1024);
+        bool normalized = true;
+        const auto normalize = [&normalized](const std::string& text)
+        {
+            normalized = normalized && AssetRegistry::NormalizeSourcePath(text) == "target.gltf";
+        };
+        const double growth = SpiralTests::CpuGrowth([&] { normalize(shorter); }, [&] { normalize(longer); });
+        std::cout << "note: NormalizeSourcePath needs " << growth << " times the CPU for 8 times the './' run\n";
+        passed &= Check(normalized, "a long './' run normalizes to the file name");
+        passed &= Check(growth < 22.0, "NormalizeSourcePath is linear in the input length (8 expected, 64 quadratic)");
         return passed;
     }
 
@@ -395,9 +399,14 @@ namespace
         return passed;
     }
 
+    // Protects: a poll in a quiet project costs one file query per asset and nothing else, and its
+    // own bookkeeping grows with the asset count, not with its square.
+    // Oracle: exact counts of file queries and path resolutions, and the CPU growth of a poll whose
+    // sources resolve to an empty path, which the system rejects without disk work.
     bool WatcherScalesLinearly(ScopedFixture& fixture)
     {
-        constexpr size_t kAssets = 2000;
+        constexpr size_t kAssets = 200;
+        constexpr size_t kPolls = 20;
         const std::filesystem::path project = fixture.Path("many-assets");
         AssetRegistry registry;
         for (size_t index = 0; index < kAssets; ++index)
@@ -406,25 +415,62 @@ namespace
             WriteText(project / relative, "x");
             registry.RegisterAsset(AssetType::Mesh, relative, "n" + std::to_string(index));
         }
+        size_t resolutions = 0;
         AssetWatcher watcher;
-        watcher.SetPathResolver([project](std::string_view relative)
+        watcher.SetPathResolver([&resolutions, project](std::string_view relative)
         {
+            ++resolutions;
             return project / std::filesystem::path(std::string(relative));
         });
         watcher.SyncRegistry(registry);
         bool passed = Check(watcher.GetTrackedCount() == kAssets && watcher.GetMissingCount() == 0,
             "every asset is tracked");
+        passed &= Check(watcher.GetFileQueryCount() == kAssets && resolutions == kAssets,
+            "tracking an asset resolves and queries its file once");
 
-        watcher.Poll(registry);
-        constexpr int kPolls = 20;
-        const auto start = std::chrono::steady_clock::now();
-        size_t events = 0;
-        for (int poll = 0; poll < kPolls; ++poll)
-            events += watcher.Poll(registry).size();
-        const double perPoll = MillisecondsSince(start) / kPolls;
-        std::cout << "note: steady-state Poll over " << kAssets << " assets took " << perPoll << " ms each (Debug)\n";
-        passed &= Check(events == 0, "a quiet project emits no events");
-        passed &= Check(perPoll < 100.0, "a steady-state poll over 2000 assets stays well under a frame budget");
+        const auto pollQuietly = [&]
+        {
+            size_t events = 0;
+            for (size_t poll = 0; poll < kPolls; ++poll)
+                events += watcher.Poll(registry).size();
+            return events;
+        };
+        size_t queries = watcher.GetFileQueryCount();
+        resolutions = 0;
+        passed &= Check(pollQuietly() == 0, "a quiet project emits no events");
+        passed &= Check(watcher.GetFileQueryCount() - queries == kAssets * kPolls,
+            "a steady-state poll queries each file exactly once");
+        passed &= Check(resolutions == 0, "a steady-state poll searches for no path again");
+
+        std::error_code error;
+        std::filesystem::remove(project / "a/f7.bin", error);
+        passed &= Check(watcher.Poll(registry).size() == 1, "the removed file is reported");
+        queries = watcher.GetFileQueryCount();
+        resolutions = 0;
+        passed &= Check(pollQuietly() == 0 && watcher.GetFileQueryCount() - queries == kAssets * kPolls
+            && resolutions == kPolls, "only a missing file is searched for again, once per poll");
+
+        watcher.SetMinimumPollInterval(std::chrono::hours(1));
+        queries = watcher.GetFileQueryCount();
+        passed &= Check(pollQuietly() == 0 && watcher.GetFileQueryCount() == queries,
+            "a poll inside the minimum interval queries no file");
+
+        AssetRegistry registries[2];
+        AssetWatcher watchers[2];
+        constexpr size_t kCounts[2] = { 750, 9000 };
+        for (size_t size = 0; size < 2; ++size)
+        {
+            for (size_t index = 0; index < kCounts[size]; ++index)
+                registries[size].RegisterAsset(AssetType::Mesh, "f" + std::to_string(index) + ".bin", "n");
+            watchers[size].SetPathResolver([](std::string_view) { return std::filesystem::path(); });
+            watchers[size].SyncRegistry(registries[size]);
+            passed &= Check(watchers[size].GetTrackedCount() == kCounts[size], "every generated asset is tracked");
+        }
+        const double growth = SpiralTests::CpuGrowth([&] { watchers[0].Poll(registries[0]); },
+            [&] { watchers[1].Poll(registries[1]); });
+        std::cout << "note: a poll needs " << growth << " times the CPU for 12 times the assets\n";
+        // A record lookup that scans costs about 30: a Debug scan is cheap next to the linear work.
+        passed &= Check(growth < 20.0, "the poll bookkeeping is linear in the asset count (12 expected)");
         return passed;
     }
 
@@ -447,10 +493,9 @@ namespace
             WriteText(path, MeshHeader(16777216, 3, 1) + "Primitive 0 0 0 0 0 12\nVertices\n0 0 0\n");
             MeshArtifact artifact;
             std::string error;
-            const auto start = std::chrono::steady_clock::now();
-            const bool loaded = LoadMeshArtifact(path, artifact, error);
-            const double milliseconds = MillisecondsSince(start);
-            std::cout << "note: hostile mesh header rejected in " << milliseconds << " ms\n";
+            bool loaded = false;
+            const double milliseconds = SpiralTests::CpuMillisecondsOf([&] { loaded = LoadMeshArtifact(path, artifact, error); });
+            std::cout << "note: hostile mesh header rejected in " << milliseconds << " CPU ms\n";
             passed &= Check(!loaded && Contains(error, "shorter than its declared counts"),
                 "a mesh header whose counts exceed the file is rejected up front: " + error);
             passed &= Check(milliseconds < 250.0, "the rejection does not allocate and zero-fill the declared vertices");
@@ -466,13 +511,12 @@ namespace
                 "PayloadBytes 1073741824\nPayload\nabcd");
             TextureArtifact artifact;
             std::string error;
-            const auto start = std::chrono::steady_clock::now();
-            const bool loaded = LoadTextureArtifact(path, artifact, error);
-            const double milliseconds = MillisecondsSince(start);
-            std::cout << "note: hostile texture header rejected in " << milliseconds << " ms\n";
+            bool loaded = false;
+            const double milliseconds = SpiralTests::CpuMillisecondsOf([&] { loaded = LoadTextureArtifact(path, artifact, error); });
+            std::cout << "note: hostile texture header rejected in " << milliseconds << " CPU ms\n";
             passed &= Check(!loaded && Contains(error, "payload length does not match"),
                 "a texture whose payload header exceeds the file is rejected before resize: " + error);
-            passed &= Check(milliseconds < 250.0, "the rejection does not zero-fill a gigabyte");
+            passed &= Check(milliseconds < 100.0, "the rejection does not zero-fill a gigabyte");
         }
         return passed;
     }

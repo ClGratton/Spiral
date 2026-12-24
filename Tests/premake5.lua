@@ -118,6 +118,8 @@ project "EngineTests"
 
     filter { "system:windows", "action:vs*" }
         buildoptions { "/bigobj" }
+        -- /JMC adds a call to every function; the generated tests spent up to a third of their time in it.
+        justmycode "Off"
 
     filter "system:linux"
         defines { "GE_PLATFORM_LINUX" }

@@ -1,4 +1,5 @@
 #include "SceneReviewFixTests.h"
+#include "ThreadCpuTime.h"
 
 #include "Engine/Scene/Camera.h"
 #include "Engine/Scene/Scene.h"
@@ -517,9 +518,8 @@ namespace SpiralTests
             for (int attempt = 0; attempt < 2; ++attempt)
             {
                 Scene scene;
-                const auto start = Clock::now();
-                const bool loaded = Scene::LoadFromFile(path, scene);
-                const double milliseconds = std::chrono::duration<double, std::milli>(Clock::now() - start).count();
+                bool loaded = false;
+                const double milliseconds = CpuMillisecondsOf([&] { loaded = Scene::LoadFromFile(path, scene); });
                 if (!loaded || scene.GetEntities().size() != count + 1)
                     return -1.0;
                 best = std::min(best, milliseconds);
@@ -529,10 +529,11 @@ namespace SpiralTests
         const auto timeCreate = [](size_t count)
         {
             Scene scene;
-            const auto start = Clock::now();
-            for (size_t index = 0; index < count; ++index)
-                scene.CreateEntity("e");
-            return std::chrono::duration<double, std::milli>(Clock::now() - start).count();
+            return CpuMillisecondsOf([&]
+            {
+                for (size_t index = 0; index < count; ++index)
+                    scene.CreateEntity("e");
+            });
         };
 
         const double loadSmall = timeLoad(small);

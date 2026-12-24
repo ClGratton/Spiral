@@ -1,4 +1,5 @@
 #include "CoreReviewFixTests.h"
+#include "ThreadCpuTime.h"
 #include "TestSupport.h"
 
 #include "Engine/Core/Application.h"
@@ -86,7 +87,9 @@ namespace
             Phases.push_back('B');
             if (!m_MinimizedAt)
                 m_MinimizedAt = Clock::now();
-            if (!m_RestoreQueued && Clock::now() - *m_MinimizedAt >= m_MinimizedFor)
+            // At least three iterations, however late a loaded machine schedules them.
+            if (!m_RestoreQueued && Clock::now() - *m_MinimizedAt >= m_MinimizedFor
+                && std::count(Phases.begin(), Phases.end(), 'B') >= 3)
             {
                 // Delivered by the wait inside the next minimized iteration: the
                 // window is restored in the middle of an iteration that rendered
@@ -207,6 +210,7 @@ namespace
     {
         std::atomic<bool> Release { false };
         std::atomic<u32> Started { 0 };
+        std::atomic<u32> Ended { 0 };
     };
 }
 
@@ -249,9 +253,9 @@ namespace SpiralTests
         return Check(shape && middleIsBackground,
                 "minimized iterations run only the background hook (phases: " + phases + ")")
             && Check(uiOnlyWhenRendered, "OnUiRender runs only in the two iterations that rendered a UI frame")
-            // A 150 ms minimize with a 16 ms bounded wait is about ten iterations.
-            // A spinning loop runs millions; allow generous scheduling slack.
-            && Check(backgroundIterations >= 3 && backgroundIterations <= 60,
+            // A 150 ms minimize with a 16 ms bounded wait is about ten iterations; a spinning loop
+            // runs millions. The bound is per elapsed time, so a stalled machine cannot exceed it.
+            && Check(backgroundIterations >= 3 && static_cast<double>(backgroundIterations) * 2.5 <= elapsedMs,
                 "the minimized loop waits instead of spinning (" + std::to_string(backgroundIterations)
                     + " iterations in " + std::to_string(elapsedMs) + " ms)")
             && Check(elapsedMs >= 100.0, "the minimized interval was actually waited out");
@@ -261,8 +265,7 @@ namespace SpiralTests
     // which raise their jobs' cancellation) before the job system joins its
     // workers, so a long cancellable job is cancelled instead of being awaited.
     // Oracle: a job that only finishes on cancel or after a long safety timeout;
-    // teardown must return in a small fraction of that timeout and the job must
-    // have observed the cancel.
+    // the job must have observed the cancel, not its timeout.
     bool TestApplicationShutdownCancelsLayerJobsBeforeJoiningWorkers()
     {
         ScopedJobSystem jobs(2);
@@ -275,12 +278,12 @@ namespace SpiralTests
         JobSystem::Get().Submit([cancel, started, outcome]
         {
             started->store(true, std::memory_order_release);
-            const auto deadline = Clock::now() + std::chrono::seconds(8);
+            const auto deadline = Clock::now() + SpiralTests::kHangGuard;
             while (!cancel->load(std::memory_order_acquire) && Clock::now() < deadline)
                 std::this_thread::sleep_for(std::chrono::milliseconds(1));
             outcome->store(cancel->load(std::memory_order_acquire) ? 1 : 2, std::memory_order_release);
         }, "CancellableLongJob");
-        for (int attempt = 0; attempt < 2000 && !started->load(std::memory_order_acquire); ++attempt)
+        for (const auto deadline = Clock::now() + kHangGuard; !started->load(std::memory_order_acquire) && Clock::now() < deadline;)
             std::this_thread::sleep_for(std::chrono::milliseconds(1));
         if (!Check(started->load(), "the long job started"))
         {
@@ -288,12 +291,10 @@ namespace SpiralTests
             return false;
         }
 
-        const auto begin = Clock::now();
         DestroyApplicationThenShutdownJobs(application.release());
-        const double elapsedMs = std::chrono::duration<double, std::milli>(Clock::now() - begin).count();
 
+        // Joining before cancelling would leave the job running until its own timeout (outcome 2).
         return Check(outcome->load() == 1, "the job observed the layer's cancellation instead of timing out")
-            && Check(elapsedMs < 3000.0, "teardown did not wait for the uncancelled job (" + std::to_string(elapsedMs) + " ms)")
             && Check(!JobSystem::Get().IsRunning(), "the job system is shut down after teardown");
     }
 
@@ -406,8 +407,8 @@ namespace SpiralTests
     // Behavior: a worker-lane frame task completes even when every worker is
     // occupied by long background jobs (the calling thread runs it), and the
     // task still runs on a worker when workers are free.
-    // Oracle: blockers that only end on release or a 5 s safety timeout versus
-    // a sub-second bound on Execute; the profile hook reports which thread ran
+    // Oracle: Execute returns while every blocker is still running (they only end on
+    // release or a safety timeout); the profile hook reports which thread ran
     // the task.
     bool TestFrameTaskGraphRunsWorkerTasksWhenEveryWorkerIsBusy()
     {
@@ -420,12 +421,14 @@ namespace SpiralTests
             system.Submit([blockers]
             {
                 blockers->Started.fetch_add(1, std::memory_order_acq_rel);
-                const auto deadline = Clock::now() + std::chrono::seconds(5);
+                const auto deadline = Clock::now() + SpiralTests::kHangGuard;
                 while (!blockers->Release.load(std::memory_order_acquire) && Clock::now() < deadline)
                     std::this_thread::sleep_for(std::chrono::milliseconds(1));
+                blockers->Ended.fetch_add(1, std::memory_order_acq_rel);
             }, "Blocker");
         }
-        for (int attempt = 0; attempt < 3000 && blockers->Started.load(std::memory_order_acquire) < workers; ++attempt)
+        for (const auto deadline = Clock::now() + kHangGuard;
+            blockers->Started.load(std::memory_order_acquire) < workers && Clock::now() < deadline;)
             std::this_thread::sleep_for(std::chrono::milliseconds(1));
         if (!Check(blockers->Started.load() == workers, "every worker is occupied"))
         {
@@ -454,15 +457,14 @@ namespace SpiralTests
         followUp.Execute = [] {};
         busyGraph.AddTask(std::move(followUp));
 
-        const auto begin = Clock::now();
         const FrameTaskGraphResult busyResult = busyGraph.Execute(system);
-        const double busyMs = std::chrono::duration<double, std::milli>(Clock::now() - begin).count();
+        const u32 endedBlockers = blockers->Ended.load(std::memory_order_acquire);
 
         blockers->Release.store(true, std::memory_order_release);
         system.WaitIdle();
 
         bool ok = Check(busyResult.Succeeded() && workerTaskRan.load(), "the graph completes while every worker is busy")
-            && Check(busyMs < 1500.0, "Execute did not queue behind the blockers (" + std::to_string(busyMs) + " ms)")
+            && Check(endedBlockers == 0, "Execute did not queue behind the blockers")
             && Check(workerTaskOnCaller.load(), "the starved worker task ran on the calling thread");
 
         // With free workers the task still goes to a worker.
