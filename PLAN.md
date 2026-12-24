@@ -489,6 +489,8 @@ Exit criteria:
 
 Goal: make "not plastic" material behavior a default engine strength.
 
+Order (2026-12-24): this comes right after the whole-frame performance baseline and before the reflection stack, because every surface depends on it. Today the shader is a placeholder: GGX specular with Burley diffuse, one response for every material, and the stored Callisto values are not used. The target is Callisto + Proxima + GGX (`Docs/Architecture/LOW_LEVEL_ARCHITECTURE.md`), judged against measured materials and a path-traced reference.
+
 Required:
 
 - [ ] Callisto/Proxima/GGX BRDF implementation.

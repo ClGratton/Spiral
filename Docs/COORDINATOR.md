@@ -36,7 +36,8 @@ Never delete research to simplify. If it is superseded, keep it, mark it superse
 
 | Work | Documents |
 | --- | --- |
-| Lighting, PBR, materials, exposure | [RHI_AND_LIGHTING_DECISIONS](Architecture/RHI_AND_LIGHTING_DECISIONS.md), [RENDERER_IMPLEMENTATION_CONTRACTS](Architecture/RENDERER_IMPLEMENTATION_CONTRACTS.md) |
+| Materials, PBR, BRDF | [LOW_LEVEL_ARCHITECTURE](Architecture/LOW_LEVEL_ARCHITECTURE.md) "Callisto BRDF Implementation Target" (equation, parameters, defaults), [RESEARCH_DECISIONS](Architecture/RESEARCH_DECISIONS.md) "Callisto Protocol Lessons", [ENGINE_INSTRUCTIONS](Architecture/ENGINE_INSTRUCTIONS.md) material rules, [RENDERER_IMPLEMENTATION_CONTRACTS](Architecture/RENDERER_IMPLEMENTATION_CONTRACTS.md) 16 and 17, `PLAN.md` Phase 5 |
+| Lighting, exposure | [RHI_AND_LIGHTING_DECISIONS](Architecture/RHI_AND_LIGHTING_DECISIONS.md), [RENDERER_IMPLEMENTATION_CONTRACTS](Architecture/RENDERER_IMPLEMENTATION_CONTRACTS.md) |
 | Probes, GI, lightmaps | [PROBE_LIGHTING_AND_GI_DECISIONS](Architecture/PROBE_LIGHTING_AND_GI_DECISIONS.md) |
 | Rendering features and their cost, frame pacing | [RENDERING_FEATURE_AND_PERFORMANCE_DECISIONS](Architecture/RENDERING_FEATURE_AND_PERFORMANCE_DECISIONS.md), [LOW_LEVEL_ARCHITECTURE](Architecture/LOW_LEVEL_ARCHITECTURE.md) |
 | Render graph, synchronization, resource lifetime | [RENDER_GRAPH_ARCHITECTURE](Architecture/RENDER_GRAPH_ARCHITECTURE.md) |
