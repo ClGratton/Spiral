@@ -275,6 +275,11 @@ EditorHistory::HistoryLabel DescribeColorPipelineEdit(const Engine::RendererColo
     note(before.CameraISO != after.CameraISO, EditProperty::ColorIso);
     note(before.PostToneMapSaturation != after.PostToneMapSaturation, EditProperty::ColorSaturation);
     note(before.PostToneMapContrast != after.PostToneMapContrast, EditProperty::ColorContrast);
+    note(before.ExposureCompensation != after.ExposureCompensation, EditProperty::ColorExposureCompensation);
+    note(before.AutomaticMinimumEV100 != after.AutomaticMinimumEV100, EditProperty::ColorAutomaticMinimum);
+    note(before.AutomaticMaximumEV100 != after.AutomaticMaximumEV100, EditProperty::ColorAutomaticMaximum);
+    note(before.AdaptationSpeedBrighter != after.AdaptationSpeedBrighter, EditProperty::ColorAdaptationBrighter);
+    note(before.AdaptationSpeedDarker != after.AdaptationSpeedDarker, EditProperty::ColorAdaptationDarker);
     if (changed == 1)
         return EditorHistory::MakeEditLabel(only, "Project", source);
     return EditorHistory::MakeComponentEditLabel("Color Pipeline", "Project", source);

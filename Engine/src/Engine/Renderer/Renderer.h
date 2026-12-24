@@ -458,6 +458,9 @@ namespace Engine
         static bool SetColorPipelineSettings(const RendererColorPipelineSettings& settings);
         static RendererColorPipelineSettings GetColorPipelineSettings();
         // Applied by the scene viewport on its next frame, without a restart.
+        // The exposure the scene was last rendered with, in every mode.
+        static void PublishSceneExposureEV100(double ev100);
+        static double GetSceneExposureEV100();
         static bool SetSceneRenderingSettings(const SceneRenderingSettings& settings);
         static SceneRenderingSettings GetSceneRenderingSettings();
         static void PublishSceneRenderingStatus(SceneRenderingStatus status);

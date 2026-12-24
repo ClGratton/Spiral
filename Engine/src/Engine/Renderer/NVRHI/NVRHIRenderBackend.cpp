@@ -1,5 +1,6 @@
 #include "Engine/Renderer/NVRHI/ViewportCaptureBmp.h"
 #include "Engine/Renderer/NVRHI/NVRHIRenderBackend.h"
+#include "Engine/Renderer/NVRHI/SceneExposureSmoke.h"
 #include "Engine/Renderer/NVRHI/SceneNormalMapSmoke.h"
 
 #include "Engine/Renderer/ShaderLibrary.h"
@@ -187,7 +188,8 @@ namespace Engine
             if (args.HasFlag("--rhi-sampled-table-smoke")
                 && (!RunRHISampledTextureTableSmoke(*m_VulkanContext->GetRHIDevice(), "Vulkan")
                     || !RunRHIMaterialTextureShaderSmoke(*m_VulkanContext->GetRHIDevice(), "Vulkan")
-                    || !RunSceneNormalMapSmoke(*m_VulkanContext->GetRHIDevice(), "Vulkan")))
+                    || !RunSceneNormalMapSmoke(*m_VulkanContext->GetRHIDevice(), "Vulkan")
+                    || !RunSceneExposureSmoke(*m_VulkanContext->GetRHIDevice(), "Vulkan")))
             { Log::Error("Vulkan RHI sampled-table smoke failed"); m_VulkanContext->Shutdown(); m_VulkanContext.reset(); return false; }
             if (args.HasFlag("--rhi-fixed-structured-buffer-smoke")
                 && !RunRHIFixedStructuredBufferSmoke(*m_VulkanContext->GetRHIDevice(), "Vulkan"))
@@ -293,7 +295,8 @@ namespace Engine
             if (args.HasFlag("--rhi-sampled-table-smoke")
                 && (!RunRHISampledTextureTableSmoke(*m_Device, "D3D12")
                     || !RunRHIMaterialTextureShaderSmoke(*m_Device, "D3D12")
-                    || !RunSceneNormalMapSmoke(*m_Device, "D3D12")))
+                    || !RunSceneNormalMapSmoke(*m_Device, "D3D12")
+                    || !RunSceneExposureSmoke(*m_Device, "D3D12")))
             { Log::Error("D3D12 RHI sampled-table smoke failed"); m_Device.reset(); return false; }
             if (args.HasFlag("--rhi-fixed-structured-buffer-smoke")
                 && !RunRHIFixedStructuredBufferSmoke(*m_Device, "D3D12"))
