@@ -31,6 +31,25 @@ function Measure-SceneBlendedPixels($Single, $Smoothed, $Background) {
     return [PSCustomObject]@{ MeshColors = $MeshColors.Count; Blended = $Blended }
 }
 
+# Mesh pixels, which differ from the background image, that another capture shows differently.
+function Measure-SceneChangedMeshPixels($Expected, $Actual, $Background) {
+    if ($Expected.Width -ne $Actual.Width -or $Expected.Height -ne $Actual.Height) {
+        throw "Scene captures with different exposure modes do not have the same size."
+    }
+    $O = $Expected.Offset; $End = $O + $Expected.Width * $Expected.Height * 4
+    $E = $Expected.Bytes; $A = $Actual.Bytes; $B = $Background.Bytes
+    $Changed = 0
+    for ($I = $O; $I -lt $End; $I += 4) {
+        $Mesh = $false; $Differs = $false
+        foreach ($Channel in 0, 1, 2) {
+            if ([Math]::Abs($E[$I + $Channel] - $B[$I + $Channel]) -gt 1) { $Mesh = $true }
+            if ([Math]::Abs($E[$I + $Channel] - $A[$I + $Channel]) -gt 1) { $Differs = $true }
+        }
+        if ($Mesh -and $Differs) { ++$Changed }
+    }
+    return $Changed
+}
+
 function Measure-SceneAntialiasing($Single, $Multi) {
     if ($Single.Width -ne $Multi.Width -or $Single.Height -ne $Multi.Height) {
         throw "Scene captures at different sample counts do not have the same size."
@@ -172,6 +191,20 @@ function Assert-SceneAntialiasing([string]$Editor, [string]$Backend, [string]$Ca
             if ($Mix.Blended -eq 0) { throw "$Name lit view shows no blended color, so the diagnostic check proves nothing." }
         } elseif ($Mix.MeshColors -eq 0 -or $Mix.Blended -ne 0) {
             throw "$Name $View view is empty or contains blended colors."
+        }
+        if ($View -ne "lit") {
+            # Automatic is the default and first renders the lit view to meter it. The mesh must
+            # still show the same identifiers, whatever the exposure.
+            [System.IO.File]::WriteAllText($Project, $Automatic)
+            Remove-Item -LiteralPath $CapturePath
+            $Result = & $Invoke $Editor (@("--renderer-$Backend", "--capture-viewport", "--smoke-test") + $Request) "$Name Scene $View view with automatic exposure" $TimeoutSeconds
+            [System.IO.File]::WriteAllText($Project, $Fixed)
+            if ($Result.TimedOut -or $Result.ExitCode -ne 0 -or !(Test-Path $CapturePath)) {
+                throw "$Name Scene $View view capture with automatic exposure failed."
+            }
+            $Changed = Measure-SceneChangedMeshPixels $Images[2] (Read-SceneCapture $CapturePath) $Images[0]
+            Write-Host "$Name $View view: $Changed mesh pixels change with automatic exposure."
+            if ($Changed -ne 0) { throw "$Name $View view depends on the exposure mode." }
         }
     }
 
