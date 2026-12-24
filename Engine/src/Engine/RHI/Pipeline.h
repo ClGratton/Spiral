@@ -280,6 +280,7 @@ namespace Engine::RHI
         {
             case Format::R32G32Float: widthBytes = 8; return true;
             case Format::R32G32B32Float: widthBytes = 12; return true;
+            case Format::R32G32B32A32Float: widthBytes = 16; return true;
             default: return false;
         }
     }

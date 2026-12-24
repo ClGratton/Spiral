@@ -1223,7 +1223,8 @@ namespace Engine
                     { "Position", "POSITION", 0, 0, "float32x3", 12, 1, 3 },
                     { "Normal", "NORMAL", 0, 1, "float32x3", 12, 1, 3 },
                     { "Color", "COLOR", 0, 2, "float32x3", 12, 1, 3 },
-                    { "UV", "TEXCOORD", 0, 3, "float32x2", 8, 1, 2 }
+                    { "UV", "TEXCOORD", 0, 3, "float32x2", 8, 1, 2 },
+                    { "Tangent", "TANGENT", 0, 4, "float32x4", 16, 1, 4 }
                 };
             }
             return request;
@@ -1439,7 +1440,8 @@ namespace Engine
                 { "POSITION", 0, RHI::Format::R32G32B32Float, 0, offsetof(MeshArtifactVertex, Position) },
                 { "NORMAL", 0, RHI::Format::R32G32B32Float, 0, offsetof(MeshArtifactVertex, Normal) },
                 { "COLOR", 0, RHI::Format::R32G32B32Float, 0, offsetof(MeshArtifactVertex, Color) },
-                { "TEXCOORD", 0, RHI::Format::R32G32Float, 0, offsetof(MeshArtifactVertex, UV) }
+                { "TEXCOORD", 0, RHI::Format::R32G32Float, 0, offsetof(MeshArtifactVertex, UV) },
+                { "TANGENT", 0, RHI::Format::R32G32B32A32Float, 0, offsetof(MeshArtifactVertex, Tangent) }
             };
             pipelineDesc.VertexStrideBytes = sizeof(MeshArtifactVertex);
             pipelineDesc.ConstantBufferBindings = {

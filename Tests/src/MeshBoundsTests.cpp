@@ -80,6 +80,7 @@ namespace SpiralTests
             vertex.Position[1] = y;
             vertex.Position[2] = z;
             vertex.Normal[1] = 1.0f;
+            vertex.Tangent[0] = vertex.Tangent[3] = 1.0f;
             return vertex;
         }
 

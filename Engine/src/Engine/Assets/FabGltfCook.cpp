@@ -112,6 +112,7 @@ namespace Engine
             u32 PrimitiveIndex = 0;
             const cgltf_accessor* Position = nullptr;
             const cgltf_accessor* Normal = nullptr;
+            const cgltf_accessor* Tangent = nullptr;
             const cgltf_accessor* Uv = nullptr;
             const cgltf_accessor* Color = nullptr;
             const cgltf_accessor* Indices = nullptr;
@@ -206,7 +207,7 @@ namespace Engine
                     || !BuildTextures(local) || !BuildMaterial(local) || !Checkpoint(FabGltfStage::MaterialBuilt, {})
                     || !AssembleAssets(local))
                     return false;
-                local.VertexCount = static_cast<u32>(m_TotalVertices);
+                local.VertexCount = static_cast<u32>(local.Mesh.Vertices.size());
                 local.TriangleCount = static_cast<u32>(m_TotalIndices / 3);
                 local.PrimitiveInstanceCount = static_cast<u32>(m_Instances.size());
                 if (!Checkpoint(FabGltfStage::Completed, {}))
@@ -633,6 +634,10 @@ namespace Engine
                                 if (attribute.index == 0)
                                     instance.Normal = attribute.data;
                                 break;
+                            case cgltf_attribute_type_tangent:
+                                if (attribute.index == 0)
+                                    instance.Tangent = attribute.data;
+                                break;
                             case cgltf_attribute_type_texcoord:
                                 if (attribute.index == 0)
                                     instance.Uv = attribute.data;
@@ -652,6 +657,10 @@ namespace Engine
                         return Fail("primitive POSITION must be a FLOAT VEC3 accessor");
                     if (instance.Normal && !IsFloatVec(*instance.Normal, cgltf_type_vec3))
                         return Fail("primitive NORMAL must be a FLOAT VEC3 accessor");
+                    // glTF ignores tangents without normals; an unusable accessor is regenerated.
+                    if (instance.Tangent && (!instance.Normal || !IsFloatVec(*instance.Tangent, cgltf_type_vec4)
+                        || instance.Tangent->count != instance.Position->count))
+                        instance.Tangent = nullptr;
                     if (instance.Uv)
                     {
                         const cgltf_accessor& uv = *instance.Uv;
@@ -716,6 +725,7 @@ namespace Engine
                 std::vector<float> normals;
                 std::vector<float> uvs;
                 std::vector<float> colors;
+                std::vector<float> tangents;
                 std::vector<u32> indices(static_cast<size_t>(m_MaxInstanceIndices));
                 bool anyNormals = false;
                 bool anyUv = false;
@@ -744,6 +754,13 @@ namespace Engine
                         return Fail("NORMAL accessor could not be read");
                     if (instance.Uv && cgltf_accessor_unpack_floats(instance.Uv, uvs.data(), vertexCount * 2) != vertexCount * 2)
                         return Fail("TEXCOORD_0 accessor could not be read");
+                    if (instance.Tangent)
+                    {
+                        tangents.resize(vertexCount * 4);
+                        if (cgltf_accessor_unpack_floats(instance.Tangent, tangents.data(), tangents.size()) != tangents.size())
+                            return Fail("TANGENT accessor could not be read");
+                    }
+                    bool tangentsValid = instance.Tangent != nullptr;
                     if (instance.Color)
                     {
                         const size_t components = instance.Color->type == cgltf_type_vec4 ? 4 : 3;
@@ -802,12 +819,34 @@ namespace Engine
                             target.Normal[1] = static_cast<float>(ty * inverseLength);
                             target.Normal[2] = static_cast<float>(tz * inverseLength);
                         }
+                        if (tangentsValid)
+                        {
+                            // A tangent lies in the surface, so it follows the matrix itself; a
+                            // mirroring matrix reverses cross(normal, tangent) and so the handedness.
+                            const float* authored = tangents.data() + vertex * 4;
+                            const double sourceLength = std::sqrt(static_cast<double>(authored[0]) * authored[0]
+                                + static_cast<double>(authored[1]) * authored[1] + static_cast<double>(authored[2]) * authored[2]);
+                            double world[3];
+                            for (size_t row = 0; row < 3; ++row)
+                                world[row] = m[row] * authored[0] + m[4 + row] * authored[1] + m[8 + row] * authored[2];
+                            const double length = std::sqrt(world[0] * world[0] + world[1] * world[1] + world[2] * world[2]);
+                            for (size_t row = 0; row < 3; ++row)
+                                target.Tangent[row] = static_cast<float>(world[row] / length);
+                            target.Tangent[3] = static_cast<float>(authored[3] * handedness);
+                            tangentsValid = std::abs(sourceLength - 1.0) <= 0.01
+                                && IsValidMeshTangent(target.Normal, target.Tangent);
+                        }
                         if (instance.Uv)
                         {
                             target.UV[0] = uvs[vertex * 2];
                             target.UV[1] = uvs[vertex * 2 + 1];
                         }
                     }
+
+                    // One invalid authored tangent makes the whole primitive generated.
+                    if (instance.Tangent && !tangentsValid)
+                        for (size_t vertex = 0; vertex < vertexCount; ++vertex)
+                            std::fill(std::begin(output[vertex].Tangent), std::end(output[vertex].Tangent), 0.0f);
 
                     u32* indexOutput = local.Indices.data() + firstIndex;
                     const u32 vertexBase = static_cast<u32>(firstVertex);
@@ -841,6 +880,10 @@ namespace Engine
                 std::string geometryError;
                 if (m_DeriveNormals && !EnsureMeshArtifactGeometricNormals(local, geometryError))
                     return Fail(geometryError);
+                if (!EnsureMeshArtifactTangents(local, geometryError))
+                    return Fail(geometryError);
+                if (Poll())
+                    return false;
                 mesh = std::move(local);
                 return true;
             }

@@ -77,6 +77,7 @@
 #include "CommandsCoreTests.h"
 #include "SelectionLayoutTests.h"
 #include "SkyScatteringTests.h"
+#include "SurfaceTangentTests.h"
 #include "GizmoInteractionTests.h"
 #include "GizmoSessionTests.h"
 #include "MathRayTests.h"
@@ -3526,6 +3527,8 @@ namespace
         artifact.SourcePath = "Assets/Geometry/../Triangle.gltf";
         Engine::MeshArtifactVertex first, second, third;
         first.Normal[2] = second.Normal[2] = third.Normal[2] = 1.0f;
+        for (Engine::MeshArtifactVertex* vertex : { &first, &second, &third })
+            vertex->Tangent[0] = vertex->Tangent[3] = 1.0f;
         second.Position[0] = 1.0f;
         third.Position[1] = 1.0f;
         artifact.Vertices = { first, second, third };
@@ -3603,6 +3606,7 @@ namespace
                 vertex.Position[0] = static_cast<float>(x) * scale;
                 vertex.Position[1] = static_cast<float>(y) * scale;
                 vertex.Normal[2] = 1.0f;
+                vertex.Tangent[0] = vertex.Tangent[3] = 1.0f;
                 vertex.UV[0] = static_cast<float>(x) / static_cast<float>(n);
                 vertex.UV[1] = static_cast<float>(y) / static_cast<float>(n);
                 mesh.Vertices.push_back(vertex);
@@ -4817,6 +4821,8 @@ namespace
         third.Color[2] = 1.0f;
         third.Normal[2] = 1.0f;
         third.UV[1] = 1.0f;
+        for (MeshArtifactVertex* vertex : { &first, &second, &third })
+            vertex->Tangent[0] = vertex->Tangent[3] = 1.0f;
         artifact.Vertices = { first, second, third };
         artifact.Indices = { 0, 1, 2 };
         artifact.Primitives = { { 0, 0, 0, sizeof(MeshArtifactVertex) * 3ull, 0, sizeof(u32) * 3ull } };
@@ -13391,6 +13397,7 @@ float4 main(VertexInput input) : SV_Position
                 Engine::u32 width = 0;
                 if (input.AttributeFormat == Format::R32G32Float) width = 8;
                 else if (input.AttributeFormat == Format::R32G32B32Float) width = 12;
+                else if (input.AttributeFormat == Format::R32G32B32A32Float) width = 16;
                 else return false;
                 const Engine::u64 end = static_cast<Engine::u64>(input.OffsetBytes) + width;
                 if (input.InputSlot != 0 || input.InputRate != VertexInputRate::PerVertex
@@ -13427,6 +13434,11 @@ float4 main(VertexInput input) : SV_Position
         PipelineDescription upcoming = legacy;
         upcoming.VertexInputs.push_back({ "NORMAL", 0, Format::R32G32B32Float, 0, 32 });
         upcoming.VertexStrideBytes = 44;
+        PipelineDescription withTangent = upcoming;
+        withTangent.VertexInputs.push_back({ "TANGENT", 0, Format::R32G32B32A32Float, 0, 44 });
+        withTangent.VertexStrideBytes = 60;
+        PipelineDescription clippedTangent = withTangent;
+        clippedTangent.VertexStrideBytes = 59;
         PipelineDescription padded = legacy;
         padded.VertexStrideBytes = 48;
         PipelineDescription empty = legacy;
@@ -13450,8 +13462,8 @@ float4 main(VertexInput input) : SV_Position
         PipelineDescription nonzeroEmptyStride = empty;
         nonzeroEmptyStride.VertexStrideBytes = 32;
 
-        const std::array<const PipelineDescription*, 11> cases {{
-            &legacy, &upcoming, &padded, &empty, &zeroStride, &undersized, &overflow,
+        const std::array<const PipelineDescription*, 13> cases {{
+            &legacy, &upcoming, &withTangent, &clippedTangent, &padded, &empty, &zeroStride, &undersized, &overflow,
             &unsupportedFormat, &unsupportedSlot, &unsupportedRate, &nonzeroEmptyStride
         }};
         const bool oracleAgreement = std::all_of(cases.begin(), cases.end(), [&](const PipelineDescription* description)
@@ -14002,6 +14014,11 @@ int main(int argc, char** argv)
         INTEGRATION_TEST("Fab glTF prepare bakes node transforms and derives normals against independent oracles", SpiralTests::TestFabGltfPrepareBakesGeometryAgainstIndependentOracles),
         INTEGRATION_TEST("Fab glTF prepare maps materials textures roles and colour spaces exactly", SpiralTests::TestFabGltfPrepareMapsMaterialsTexturesRolesAndColorSpaces),
         INTEGRATION_TEST("Fab glTF prepare rejects unsupported and hostile packages without output", SpiralTests::TestFabGltfPrepareRejectsUnsupportedAndHostilePackagesWithoutOutput),
+        INTEGRATION_TEST("Both glTF importers bring tangents, normal maps and two-sidedness through", SpiralTests::TestGltfImportersBringSurfaceDetailThrough),
+        FAST_TEST("Generated mesh tangents match analytic frames and split mirrored seams", SpiralTests::TestGeneratedTangentsMatchAnalyticFrames),
+        INTEGRATION_TEST("Old mesh artifacts gain tangents in memory and stay untouched on disk", SpiralTests::TestOldMeshArtifactsGainTangentsWithoutBeingRewritten),
+        INTEGRATION_TEST("Invalid mesh tangents are rejected, not repaired", SpiralTests::TestInvalidMeshTangentsAreRejected),
+        FAST_TEST("Surface flags follow the material and the transform's mirroring", SpiralTests::TestSurfaceFlagsFollowMaterialAndTransform),
         INTEGRATION_TEST("Fab glTF cook stages deterministic generations and stable identities", SpiralTests::TestFabGltfCookStagesDeterministicGenerationsAndStableIdentities),
         INTEGRATION_TEST("Fab glTF candidate construction is failure-atomic and preserves old resolvers", SpiralTests::TestFabGltfCandidateConstructionIsFailureAtomicAndPreservesOldResolvers),
         INTEGRATION_TEST("Project manifest format 7 migrates earlier formats and rejects malformed input transactionally", SpiralTests::TestProjectManifestCodec),

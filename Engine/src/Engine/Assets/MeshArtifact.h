@@ -20,6 +20,10 @@ namespace Engine
         float Normal[3] {};
         float Color[3] { 1.0f, 1.0f, 1.0f };
         float UV[2] {};
+        // Object-space tangent along +U. W is the handedness: bitangent =
+        // cross(Normal, Tangent) * W, which points along -V (glTF 2.0). All zero means
+        // "not authored" and is filled by EnsureMeshArtifactTangents.
+        float Tangent[4] {};
     };
 
     struct MeshArtifactPrimitive
@@ -82,6 +86,12 @@ namespace Engine
     // tolerance; mixed, non-finite, non-unit, or degenerate primitive data
     // fails without mutating the artifact.
     bool EnsureMeshArtifactGeometricNormals(MeshArtifact& artifact, std::string& outError);
+    // Unit length, handedness exactly +1 or -1, and not along the normal.
+    bool IsValidMeshTangent(const float (&normal)[3], const float (&tangent)[4]);
+    // Fills the tangents of every primitive that has none with MikkTSpace, which can add
+    // vertices and so rewrites the vertex, index and primitive ranges. Needs normals. Valid
+    // authored tangents are preserved; mixed or invalid ones fail without mutation.
+    bool EnsureMeshArtifactTangents(MeshArtifact& artifact, std::string& outError);
     bool ValidateMeshArtifact(const MeshArtifact& artifact, std::string& outError);
     // Exact min/max over the vertices referenced by the primitives' index ranges,
     // i.e. the geometry that is drawn; unreferenced vertices do not widen the box.

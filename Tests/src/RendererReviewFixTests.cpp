@@ -100,6 +100,7 @@ namespace
                 vertex.Position[1] = static_cast<float>(y) * scale;
                 vertex.Position[2] = 0.0f;
                 vertex.Normal[2] = 1.0f;
+                vertex.Tangent[0] = vertex.Tangent[3] = 1.0f;
                 vertex.UV[0] = static_cast<float>(x) / static_cast<float>(n);
                 vertex.UV[1] = static_cast<float>(y) / static_cast<float>(n);
                 mesh.Vertices.push_back(vertex);

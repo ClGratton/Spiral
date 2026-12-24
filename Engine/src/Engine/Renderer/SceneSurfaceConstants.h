@@ -23,6 +23,7 @@ namespace Engine
         float SurfaceFactors[4] {};
         float CallistoFactors[4] {};
         u32 TextureIndices0[4] {};
+        // x,y are texture indices; z holds SceneSurfaceFlags; w is reserved zero.
         u32 TextureIndices1[4] {};
         u32 TextureState[4] {};
         // x is the frame-local material row; y marks row zero as the
@@ -45,6 +46,14 @@ namespace Engine
     };
 
     static_assert(sizeof(SceneSurfaceConstants) == 512);
+
+    // Bits of SceneSurfaceConstants::TextureIndices1[2], read by EditorViewport.hlsl.
+    enum SceneSurfaceFlags : u32
+    {
+        SceneSurfaceTwoSided = 1u << 0u,
+        // The model matrix mirrors, which swaps front and back faces and the tangent handedness.
+        SceneSurfaceMirrored = 1u << 1u
+    };
 
     bool TryBuildSceneSurfaceConstants(
         const SceneRasterInstance& instance,
