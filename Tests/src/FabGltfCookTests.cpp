@@ -2918,6 +2918,9 @@ namespace SpiralTests
         // The quad's U runs along +X and V along +Y, so by hand: tangent +X, and the bitangent
         // -dP/dV = -Y = -cross(+Z, +X), handedness -1. The authored value is deliberately another one.
         const std::array<double, 4> generated { 1, 0, 0, -1 };
+        // The Fab import also mirrors X into the engine's left-handed space: that negates the X of
+        // the tangent and the handedness. The older importer keeps the file's own space.
+        const std::array<double, 4> fabGenerated { -1, 0, 0, 1 };
         const std::vector<float> good { 0.6f, 0.8f, 0, 1, 0.6f, 0.8f, 0, 1, 0.6f, 0.8f, 0, 1, 0.6f, 0.8f, 0, 1 };
         std::vector<float> badHandedness = good, parallel = good, zero = good;
         badHandedness[7] = 0.0f;
@@ -2929,13 +2932,13 @@ namespace SpiralTests
         // The older importer keeps meshes in their own space, so nodes do not matter to it.
         const double length = std::sqrt(2.08);
         const Case cases[] {
-            { "generated", nullptr, "", generated, generated },
-            { "generated mirrored", nullptr, ",\"scale\":[-1,1,1]", { -1, 0, 0, 1 }, generated },
-            { "authored", &good, "", { 0.6, 0.8, 0, 1 }, { 0.6, 0.8, 0, 1 } },
-            { "authored mirrored nonuniform", &good, ",\"scale\":[-2,1,1]", { -1.2 / length, 0.8 / length, 0, -1 }, { 0.6, 0.8, 0, 1 } },
-            { "zero handedness", &badHandedness, "", generated, generated },
-            { "along the normal", &parallel, "", generated, generated },
-            { "zero length", &zero, "", generated, generated }
+            { "generated", nullptr, "", fabGenerated, generated },
+            { "generated mirrored", nullptr, ",\"scale\":[-1,1,1]", { 1, 0, 0, -1 }, generated },
+            { "authored", &good, "", { -0.6, 0.8, 0, -1 }, { 0.6, 0.8, 0, 1 } },
+            { "authored mirrored nonuniform", &good, ",\"scale\":[-2,1,1]", { 1.2 / length, 0.8 / length, 0, 1 }, { 0.6, 0.8, 0, 1 } },
+            { "zero handedness", &badHandedness, "", fabGenerated, generated },
+            { "along the normal", &parallel, "", fabGenerated, generated },
+            { "zero length", &zero, "", fabGenerated, generated }
         };
         std::vector<std::filesystem::path> cooked;
         for (const Case& test : cases)
