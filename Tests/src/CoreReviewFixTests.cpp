@@ -11,6 +11,10 @@
 #include "Engine/Diagnostics/Profiler.h"
 #include "Engine/Jobs/FrameTaskGraph.h"
 #include "Engine/Jobs/JobSystem.h"
+#include "Engine/Renderer/PortableShaderContract.h"
+#include "Engine/Renderer/SceneExposurePass.h"
+#include "Engine/Renderer/ShaderLibrary.h"
+#include "Engine/Renderer/SlangShaderCompiler.h"
 #include "Engine/Platform/Headless/HeadlessWindow.h"
 
 #include <algorithm>
@@ -612,6 +616,7 @@ namespace SpiralTests
         std::vector<std::string> failures;
         const auto check = [&failures](bool passed, const char* what) { if (!passed) failures.push_back(what); };
         std::error_code error;
+        std::string why;
         const fs::path top = fs::temp_directory_path() / ("spiral-long-path-"
             + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
         fs::path deep = top;
@@ -650,6 +655,18 @@ namespace SpiralTests
                 check(!CreateFileAt(parent, name).IsOpen(), "a device, stream or reinterpreted name is refused");
         };
         exercise(deep);
+
+        // Shaders of a project there: the source is read from it and both compilers write their cache into it.
+        const ShaderSourceFile shipped = ShaderLibrary::LoadSource("Engine/Shaders/ExposureHistogram.hlsl", "Long path test");
+        const fs::path sourcePath = deep / "Shaders" / "ExposureHistogram.hlsl";
+        fs::create_directories(sourcePath.parent_path(), error);
+        std::ofstream(sourcePath, std::ios::binary) << shipped.Source;
+        const ShaderSourceFile source = ShaderLibrary::LoadSource(sourcePath.string(), "Long path test");
+        check(source.Status == ShaderSourceStatus::Loaded && source.Source == shipped.Source, "a long shader path loads");
+        const PortableShaderRequest request = MakeSceneExposureShaderRequest(source, "MeterCS", 1);
+        const PortableShaderPackage package = SlangShaderCompiler(deep / "cache").Compile(request);
+        check(PortableShaderContract::ValidatePackage(request, package, why), "a shader compiles in a long path");
+        check(fs::exists(deep / "cache", error) && !fs::is_empty(deep / "cache", error), "its cache is in the long path");
 
         // The same through a network path. The drive's administrative share needs no configuration, but
         // Windows only offers it to an elevated account.

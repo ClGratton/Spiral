@@ -536,9 +536,9 @@ private:
     Engine::AssetType m_AssetBrowserTypeFilter = Engine::AssetType::Unknown;
     std::array<char, 128> m_AssetBrowserFilter {};
     std::array<char, 128> m_HierarchyFilter {};
-    std::array<char, 512> m_GltfImportPath {};
+    std::array<char, Engine::kMaximumProjectManifestPathBytes + 1> m_GltfImportPath {};
     std::array<char, 128> m_NewProjectName { 'U', 'n', 't', 'i', 't', 'l', 'e', 'd' };
-    std::array<char, 512> m_NewProjectParentPath { 'o', 'u', 't', 'p', 'u', 't', '/', 'p', 'r', 'o', 'j', 'e', 'c', 't', 's' };
+    std::array<char, Engine::kMaximumProjectManifestPathBytes + 1> m_NewProjectParentPath { 'o', 'u', 't', 'p', 'u', 't', '/', 'p', 'r', 'o', 'j', 'e', 'c', 't', 's' };
     std::vector<std::string> m_ConsoleLines;
     EditorMaterialControlMailbox m_EditorMaterialControl;
     Engine::AssetHandle m_EditorMaterialControlSmokeMaterial = Engine::kInvalidAssetHandle;
