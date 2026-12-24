@@ -23,7 +23,7 @@ $Capture = Join-Path $Root "output/captures/editor-viewport.bmp"
 $Reopens = @(
     @{ Name = "imported-model-d3d12"; Project = "uiproject"; Arguments = @() },
     @{ Name = "several-materials-d3d12"; Project = "severalproject"; Arguments = @() },
-    @{ Name = "several-materials-vulkan"; Project = "severalproject"; Arguments = @("--vulkan-render-smoke") }
+    @{ Name = "several-materials-vulkan"; Project = "severalproject"; Arguments = @("--renderer-vulkan") }
 )
 
 $SavedLocalAppData = $env:LOCALAPPDATA

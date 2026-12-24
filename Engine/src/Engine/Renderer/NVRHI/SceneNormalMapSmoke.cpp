@@ -331,6 +331,7 @@ namespace Engine
             material.BaseColor = { kAlbedo, kAlbedo, kAlbedo };
             material.Roughness = 1.0f;
             material.EmissiveColor = { kPartGlow[part][0], kPartGlow[part][1], kPartGlow[part][2] };
+            material.EmissiveStrength = 1.0f;
             material.TwoSided = parts[part].TwoSided;
             if (part == 1)
             {
