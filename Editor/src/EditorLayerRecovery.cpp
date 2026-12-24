@@ -75,6 +75,10 @@ void EditorLayer::InitializeRecovery(const Engine::ApplicationCommandLineArgs& a
     std::error_code error;
     m_Recovery.SetRoot(!folder.empty() ? fs::absolute(fs::path(std::string(folder)), error) : (UserDataFolder().empty()
         ? fs::path() : UserDataFolder() / "Recovery"));
+    m_PartialCopySweep = std::jthread([root = m_Recovery.Root()](const std::stop_token& stop)
+    {
+        EditorRecovery::RemoveAbandonedCopies(root, stop);
+    });
 }
 
 bool EditorLayer::IsEditInProgress() const

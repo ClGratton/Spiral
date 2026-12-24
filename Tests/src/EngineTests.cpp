@@ -14338,6 +14338,7 @@ int main(int argc, char** argv)
         INTEGRATION_TEST("Damaged, newer and foreign recovery copies are never offered or removed", SpiralTests::TestRecoveryCopyRejectsDamageAndForeignCopies),
         INTEGRATION_TEST("A failed recovery write and a second Editor keep every good copy", SpiralTests::TestRecoveryCopyFailuresKeepTheGoodCopy),
         INTEGRATION_TEST("An atomic replacement is confirmed on disk and leaves no temporary file", SpiralTests::TestAtomicFileKeepsOldBytesUntilReplaced),
+        INTEGRATION_TEST("Only an abandoned Save As copy is removed, and no link is followed", SpiralTests::TestAbandonedSaveAsCopiesAreTheOnlyFoldersRemoved),
         INTEGRATION_TEST("Atomic file replacement keeps the mode, follows a symlinked directory and bounds temporary names", SpiralTests::TestAtomicFilePreservesModeFollowsSymlinkedParentAndBoundsTemporaryNames),
         INTEGRATION_TEST("Frame task graph runs worker tasks on the caller when every worker is busy", SpiralTests::TestFrameTaskGraphRunsWorkerTasksWhenEveryWorkerIsBusy),
         INTEGRATION_TEST("Minimized application loop runs no UI phase, latches one decision and waits instead of spinning", SpiralTests::TestApplicationMinimizeLatchesOneUiDecisionAndBacksOff),

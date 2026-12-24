@@ -274,6 +274,34 @@ namespace SpiralTests
         return test.Ok;
     }
 
+    bool TestAbandonedSaveAsCopiesAreTheOnlyFoldersRemoved()
+    {
+        Fixture test { "partial" };
+        const fs::path notes = test.Root / "Copies";
+        const fs::path abandoned = test.Root / ".Game.saving-1";
+        const fs::path claimed = test.Root / ".Game.saving-2"; // another Editor is still copying
+        const fs::path unnoted = test.Root / ".Game.saving-3"; // the engine did not write it down
+        const fs::path misnamed = test.Root / "Keep";          // written down, but not such a name
+        const fs::path outside = test.Root / "Outside";
+        for (const fs::path& folder : { abandoned, claimed, unnoted, misnamed, outside })
+            WriteAll(folder / "deep" / "file.bin", "bytes");
+#if defined(_WIN32)
+        const std::string link = "mklink /J \"" + (abandoned / "deep" / "link").string() + "\" \"" + outside.string() + "\" >nul";
+        test.Expect(std::system(link.c_str()) == 0, "the junction was not made");
+#else
+        fs::create_directory_symlink(outside, abandoned / "deep" / "link");
+#endif
+        NotePartialCopy(notes, abandoned); // dropped with the folder still there: its Editor ended
+        NotePartialCopy(notes, misnamed);
+        const std::shared_ptr<void> running = NotePartialCopy(notes, claimed);
+        test.Expect(running != nullptr, "the folder was not written down");
+        RemoveAbandonedCopies(notes, {});
+        test.Expect(!fs::exists(abandoned), "the abandoned copy is still there");
+        for (const fs::path& folder : { claimed, unnoted, misnamed, outside })
+            test.Expect(ReadAll(folder / "deep" / "file.bin") == "bytes", "removed " + folder.string());
+        return test.Ok;
+    }
+
     bool TestAtomicFileKeepsOldBytesUntilReplaced()
     {
         Fixture test { "atomic" };

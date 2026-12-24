@@ -6,4 +6,5 @@ namespace SpiralTests
     bool TestRecoveryCopyRejectsDamageAndForeignCopies();
     bool TestRecoveryCopyFailuresKeepTheGoodCopy();
     bool TestAtomicFileKeepsOldBytesUntilReplaced();
+    bool TestAbandonedSaveAsCopiesAreTheOnlyFoldersRemoved();
 }

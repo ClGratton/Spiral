@@ -9,6 +9,7 @@
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <stop_token>
 #include <string>
 #include <string_view>
 #include <thread>
@@ -56,6 +57,17 @@ namespace EditorRecovery
 
     enum class ReadStatus { Ok, Damaged, Newer };
 
+    // A Save As fills a hidden folder beside the destination, which an Editor that is killed
+    // leaves behind. It is written down here first, under root. The result keeps it claimed as
+    // this Editor's while it lives and, when destroyed, forgets it if the folder is gone.
+    std::shared_ptr<void> NotePartialCopy(const std::filesystem::path& root, const std::filesystem::path& folder);
+    // What may be deleted, and nothing else: a folder that is (1) written down under root,
+    // (2) not claimed by a running Editor, (3) named ".<name>.saving-<digits>" and (4) a real
+    // directory, not a link. Links inside it are removed as links and never followed.
+    void RemoveAbandonedCopies(const std::filesystem::path& root, const std::stop_token& stop);
+    // Removes a directory without following links. False when something is left.
+    bool RemoveFolderTree(const std::filesystem::path& folder, const std::stop_token& stop);
+
     bool Serialize(const Content& content, std::string& outBytes);
     ReadStatus Deserialize(std::string_view bytes, Copy& outCopy);
 
@@ -88,6 +100,7 @@ namespace EditorRecovery
         // An empty root turns recovery off.
         void SetRoot(std::filesystem::path root) { m_Root = std::move(root); }
         bool Enabled() const { return !m_Root.empty(); }
+        const std::filesystem::path& Root() const { return m_Root; }
 
         // The copies an ended Editor left for this project. A copy whose Editor still runs
         // is skipped, and leftovers of a write that was cut short are removed.

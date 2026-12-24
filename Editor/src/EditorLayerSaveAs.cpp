@@ -2,6 +2,7 @@
 // the open project. Everything is built beside the destination and moved into place at
 // the end, so a failure changes neither the destination nor the open project.
 #include "EditorLayer.h"
+#include "RecoveryCopy.h"
 
 #include "Engine/Assets/FabProjectState.h"
 #include "Engine/Assets/GltfImporter.h"
@@ -165,6 +166,11 @@ struct EditorLayer::SaveAsJob
     std::vector<std::pair<fs::path, std::string>> Packages; // folder below the cooked base, asset name
     fs::path CookedBase;
     bool Unreadable = false;
+    fs::path RecoveryRoot;
+    std::shared_ptr<void> Note; // keeps the staging folder claimed
+    fs::path Release;           // tests: a file that ends the hold
+    bool Cancelled = false;     // main thread
+    bool Removing = false;      // main thread: a failed last step, the copy is being removed
 
     // Progress, read every frame.
     std::atomic<std::uint64_t> Files = 0, FilesTotal = 0, Bytes = 0, BytesTotal = 0;
@@ -183,6 +189,8 @@ struct EditorLayer::SaveAsJob
     {
         try
         {
+            // What an ended Editor left behind goes first: it may be the space this needs.
+            EditorRecovery::RemoveAbandonedCopies(RecoveryRoot, stop);
             if (!Copy(stop) && Error.empty())
                 Error = "cancelled";
         }
@@ -191,10 +199,7 @@ struct EditorLayer::SaveAsJob
             Error = problem.what();
         }
         if (!Error.empty() || stop.stop_requested())
-        {
-            std::error_code ignored;
-            fs::remove_all(Staging, ignored);
-        }
+            EditorRecovery::RemoveFolderTree(Staging, {});
         Done = true;
     }
 
@@ -273,7 +278,8 @@ struct EditorLayer::SaveAsJob
         std::uint64_t done = writtenBytes;
         for (const Entry& entry : plan)
         {
-            while (Hold && Files >= written + plan.size() / 2 && !stop.stop_requested())
+            while (Hold && Files >= written + plan.size() / 2 && !stop.stop_requested()
+                && !(!Release.empty() && fs::exists(Release, fileError)))
                 std::this_thread::sleep_for(std::chrono::milliseconds(10));
             if (stop.stop_requested())
                 return false;
@@ -458,6 +464,9 @@ bool EditorLayer::StartSaveAs(const std::string& name, const fs::path& location,
     const fs::path staging = parent / ("." + stem + ".saving-"
         + std::to_string(std::chrono::system_clock::now().time_since_epoch().count()));
     job->Staging = staging;
+    job->RecoveryRoot = m_Recovery.Root();
+    job->Note = EditorRecovery::NotePartialCopy(job->RecoveryRoot, staging);
+    job->Release = m_SaveAsRelease;
     const auto fail = [&](std::string message)
     {
         error = std::move(message);
@@ -524,32 +533,44 @@ bool EditorLayer::StartSaveAs(const std::string& name, const fs::path& location,
     return true;
 }
 
-// The thread has ended: move the copy into place and switch to it. Empty when the copy
-// was started again without damaged imports.
+// The thread has ended: move the copy into place and switch to it. Empty while a thread
+// is at work again: removing a copy that failed now, or copying without damaged imports.
 std::optional<bool> EditorLayer::FinishSaveAs(std::string& error)
 {
     const std::shared_ptr<SaveAsJob> job = std::move(m_SaveAs);
     m_SaveAs.reset();
-    const bool cancelled = job->Thread.get_stop_token().stop_requested();
+    job->Cancelled = job->Cancelled || job->Thread.get_stop_token().stop_requested();
     if (job->Thread.joinable())
         job->Thread.join();
     const fs::path& root = job->Root;
     const fs::path& parent = job->Parent;
     std::error_code fileError;
-    // shortcut: a failure after the copy removes it here, on the main thread; move this to a
-    // thread if a failed rename of a large project is ever seen to stall.
-    const auto fail = [&](std::string message)
+    // Removing a copy takes as long as the project is large, so a thread does it and this
+    // is called again when it is done. What it cannot remove stays written down.
+    const auto fail = [&](std::string message) -> std::optional<bool>
     {
-        error = std::move(message);
         std::error_code ignored;
-        fs::remove_all(job->Staging, ignored);
-        return false;
+        error = message;
+        job->Error = std::move(message);
+        if (job->Removing || !fs::exists(job->Staging, ignored))
+            return false;
+        job->Removing = true;
+        job->Done = false;
+        SaveAsJob* running = job.get();
+        job->Thread = std::jthread([running]
+        {
+            EditorRecovery::RemoveFolderTree(running->Staging, {});
+            running->Done = true;
+        });
+        m_SaveAs = job;
+        return std::nullopt;
     };
-    if (cancelled)
+    if (job->Cancelled)
         return fail("cancelled");
     if (!job->Error.empty())
     {
-        fail(job->Error);
+        if (const std::optional<bool> removed = fail(job->Error); !removed)
+            return removed;
         // Damaged imports can be what makes a project unreadable. They must not hold back
         // the work: it is saved without them, and the imports are made again.
         std::vector<Engine::AssetHandle> imported;
@@ -641,6 +662,7 @@ void EditorLayer::OpenSaveAsDialog(ProjectAction after)
 {
     m_AfterSaveAs = after;
     m_ShowSaveAsDialog = true;
+    m_CloseSaveAsDialog = false;
     m_SaveAsError.clear();
     std::error_code error;
     const std::string name = std::filesystem::path(m_ProjectPath).stem().string()
@@ -689,6 +711,11 @@ void EditorLayer::OpenSaveAsDialog(ProjectAction after)
     });
 }
 
+void EditorLayer::WaitForSaveAsThread()
+{
+    m_SaveAs->Thread.join();
+}
+
 void EditorLayer::CancelSaveAs()
 {
     m_SaveAs->Thread.request_stop();
@@ -698,12 +725,12 @@ void EditorLayer::CancelSaveAs()
 void EditorLayer::DrawSaveAsProgress()
 {
     SaveAsJob& job = *m_SaveAs;
-    const bool stopping = job.Thread.get_stop_token().stop_requested();
+    const bool stopping = job.Removing || job.Thread.get_stop_token().stop_requested();
     const std::uint64_t files = job.Files, total = job.FilesTotal, bytes = job.Bytes, size = job.BytesTotal;
     ImGui::Text("Saving as %s", Engine::PathToUtf8(job.Root / job.ManifestName).c_str());
     ImGui::TextDisabled("Editing is paused until the copy is complete.");
     if (stopping)
-        ImGui::TextUnformatted("Cancelling, removing the partial copy...");
+        ImGui::TextUnformatted(job.Removing ? "Removing the partial copy..." : "Cancelling, removing the partial copy...");
     else if (!total)
         ImGui::TextUnformatted("Counting the files to copy...");
     else if (files < total)
@@ -720,8 +747,40 @@ void EditorLayer::DrawSaveAsProgress()
     ImGui::EndDisabled();
 }
 
+// Finishes a copy whose thread has ended. Also called while the window is minimised, when
+// no dialog is drawn.
+void EditorLayer::PollSaveAs()
+{
+    if (!m_SaveAs || !m_SaveAs->Done)
+        return;
+    const std::shared_ptr<SaveAsJob> job = m_SaveAs;
+    std::string problem;
+    const std::optional<bool> saved = FinishSaveAs(problem);
+    if (!saved)
+        return;
+    ProjectAction proceed = ProjectAction::None;
+    if (*saved)
+        proceed = std::exchange(m_AfterSaveAs, ProjectAction::None);
+    else if (job->Cancelled)
+    {
+        m_AfterSaveAs = ProjectAction::None;
+        m_ConsoleLines.emplace_back("Save As cancelled");
+    }
+    else
+        ShowSaveAsError(problem);
+    m_CloseSaveAsDialog = *saved || job->Cancelled;
+    if (std::exchange(m_CloseAfterSaveAs, false))
+    {
+        m_CloseSaveAsDialog = true;
+        RequestProjectAction(ProjectAction::Exit);
+        return;
+    }
+    PerformProjectAction(proceed);
+}
+
 void EditorLayer::DrawSaveAsDialog()
 {
+    PollSaveAs();
     if (m_ShowSaveAsDialog || (m_SaveAs && !ImGui::IsPopupOpen("Save Project As")))
     {
         ImGui::OpenPopup("Save Project As");
@@ -730,42 +789,16 @@ void EditorLayer::DrawSaveAsDialog()
     if (!ImGui::BeginPopupModal("Save Project As", nullptr, ImGuiWindowFlags_AlwaysAutoResize))
         return;
 
-    ProjectAction proceed = ProjectAction::None;
+    if (std::exchange(m_CloseSaveAsDialog, false))
+    {
+        ImGui::CloseCurrentPopup();
+        ImGui::EndPopup();
+        return;
+    }
     if (m_SaveAs)
     {
-        if (!m_SaveAs->Done)
-            DrawSaveAsProgress();
-        else
-        {
-            std::string problem;
-            const bool cancelled = m_SaveAs->Thread.get_stop_token().stop_requested();
-            if (const std::optional<bool> saved = FinishSaveAs(problem))
-            {
-                if (*saved)
-                {
-                    proceed = std::exchange(m_AfterSaveAs, ProjectAction::None);
-                    ImGui::CloseCurrentPopup();
-                }
-                else if (cancelled)
-                {
-                    m_AfterSaveAs = ProjectAction::None;
-                    m_ConsoleLines.emplace_back("Save As cancelled");
-                    ImGui::CloseCurrentPopup();
-                }
-                else
-                    ShowSaveAsError(problem);
-                if (std::exchange(m_CloseAfterSaveAs, false))
-                {
-                    ImGui::CloseCurrentPopup();
-                    proceed = ProjectAction::None;
-                    ImGui::EndPopup();
-                    RequestProjectAction(ProjectAction::Exit);
-                    return;
-                }
-            }
-        }
+        DrawSaveAsProgress();
         ImGui::EndPopup();
-        PerformProjectAction(proceed);
         return;
     }
     if (m_SaveAsListing && m_SaveAsListing->Done)

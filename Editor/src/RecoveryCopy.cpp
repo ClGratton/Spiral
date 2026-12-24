@@ -9,6 +9,7 @@
 #include <cstdlib>
 #include <fstream>
 #include <iomanip>
+#include <iterator>
 #include <locale>
 #include <sstream>
 #include <system_error>
@@ -95,6 +96,78 @@ namespace
 
 namespace EditorRecovery
 {
+    bool RemoveFolderTree(const fs::path& folder, const std::stop_token& stop)
+    {
+        std::error_code error;
+        for (fs::directory_iterator entry(folder, error), end; !error && entry != end && !stop.stop_requested();
+             entry.increment(error))
+        {
+            std::error_code ignored;
+            // A junction has its own type, so only a real directory is entered.
+            if (entry->symlink_status(ignored).type() == fs::file_type::directory)
+                RemoveFolderTree(entry->path(), stop);
+            else
+                fs::remove(entry->path(), ignored);
+        }
+        if (stop.stop_requested())
+            return false;
+        fs::remove(folder, error);
+        return !fs::exists(fs::symlink_status(folder, error));
+    }
+
+    std::shared_ptr<void> NotePartialCopy(const fs::path& root, const fs::path& folder)
+    {
+        if (root.empty())
+            return {};
+        const fs::path notes = root / "PartialCopies";
+        std::error_code error;
+        fs::create_directories(notes, error);
+        fs::path note = notes / folder.filename();
+        note += ".partial";
+        // Claimed before the note exists, so another Editor never sees it without an owner.
+        const Lock lock = TryLock(fs::path(note).replace_extension(".lock"), true);
+        std::string problem;
+        if (!lock || !Engine::WriteFileAtomically(note, Engine::PathToUtf8(folder), problem))
+            return {};
+        return std::shared_ptr<void>(nullptr, [lock, note, folder](void*)
+        {
+            std::error_code ignored;
+            if (!fs::exists(fs::symlink_status(folder, ignored)))
+                fs::remove(note, ignored);
+        });
+    }
+
+    void RemoveAbandonedCopies(const fs::path& root, const std::stop_token& stop)
+    {
+        if (root.empty())
+            return;
+        std::error_code error;
+        std::vector<fs::path> notes;
+        for (fs::directory_iterator entry(root / "PartialCopies", error), end; !error && entry != end; entry.increment(error))
+            if (entry->path().extension() == ".partial")
+                notes.push_back(entry->path());
+        for (const fs::path& note : notes)
+        {
+            const Lock lock = TryLock(fs::path(note).replace_extension(".lock"), true);
+            if (!lock || stop.stop_requested())
+                continue;
+            std::ifstream input(note, std::ios::binary);
+            const std::string text { std::istreambuf_iterator<char>(input), std::istreambuf_iterator<char>() };
+            input.close();
+            const fs::path folder(std::u8string(text.begin(), text.end()));
+            const std::string name = Engine::PathToUtf8(folder.filename());
+            const size_t mark = name.rfind(".saving-");
+            if (!folder.is_absolute() || !name.starts_with(".") || mark == std::string::npos || mark < 2
+                || mark + 8 == name.size() || name.find_first_not_of("0123456789", mark + 8) != std::string::npos)
+                continue;
+            // A drive that is not there now keeps its note for a later start.
+            const fs::file_status status = fs::symlink_status(folder, error);
+            const bool gone = status.type() == fs::file_type::not_found && fs::is_directory(folder.parent_path(), error);
+            if (gone || (status.type() == fs::file_type::directory && RemoveFolderTree(folder, stop)))
+                fs::remove(note, error);
+        }
+    }
+
     bool Serialize(const Content& content, std::string& outBytes)
     {
         std::string manifest;

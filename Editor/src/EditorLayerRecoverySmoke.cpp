@@ -373,6 +373,40 @@ void EditorLayer::RunRecoverySmoke()
 // imported package (Scripts/TestEditorSaveAs.ps1): a model with its own buffer and image,
 // an edited material and a file the engine does not know are added, the copy is made, the
 // original is renamed away and the copy is opened, reimported and saved.
+// One Editor of Scripts/TestEditorSaveAs.ps1, which kills, minimises and closes it:
+// saveas-sweep, saveas-once:<location>, saveas-hold:<location> (the copy waits half way),
+// saveas-window:<location> (until <location>/release exists) and saveas-unsaved:<location>.
+void EditorLayer::RunSaveAsProcessTest()
+{
+    const std::string test = std::exchange(m_RecoveryTest, {});
+    const size_t colon = test.find(':');
+    const std::string mode = test.substr(0, colon);
+    const fs::path location = colon == std::string::npos ? fs::path() : fs::path(test.substr(colon + 1));
+    std::string error;
+    if (mode == "saveas-sweep" || mode == "saveas-once")
+    {
+        if (m_PartialCopySweep.joinable())
+            m_PartialCopySweep.join();
+        const bool passed = mode == "saveas-sweep" || SaveProjectAs("Copy", location, error);
+        Engine::Log::Info("SaveAsProcessTestV1 ", mode, passed ? " result=pass " : " result=fail ", error);
+        m_DiscardOnExit = true;
+        Engine::Application::Get().Close();
+        return;
+    }
+    if (mode == "saveas-unsaved")
+    {
+        DiscreteEdit(EditorHistory::MakeCreateLabel("Unsaved"),
+            [this] { return static_cast<bool>(m_ActiveScene.CreateEntity("Unsaved")); });
+    }
+    m_HoldSaveAs = true;
+    if (mode != "saveas-hold")
+        m_SaveAsRelease = location / "release";
+    const bool started = StartSaveAs("Copy", location, error);
+    for (int wait = 0; started && wait < 30000 && (!SaveAsFiles().second || SaveAsFiles().first < SaveAsFiles().second / 2); ++wait)
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    Engine::Log::Info("SaveAsProcessTestV1 ", mode, started ? " holding " : " result=fail ", error);
+}
+
 void EditorLayer::RunSaveAsTest(const std::filesystem::path& location)
 {
     const auto expect = [](bool condition, const std::string& what)
@@ -478,6 +512,31 @@ void EditorLayer::RunSaveAsTest(const std::filesystem::path& location)
             "a failed copy left something behind: " + error);
     }
 #endif
+    {
+        // The last step fails after a large copy: the main thread hands the removal to a thread.
+        const auto copyFiles = ReadTree(copy);
+        for (int index = 0; index < 64; ++index)
+            write(copy / "Large" / std::to_string(index), std::string(1 << 20, 'x'));
+        m_HoldSaveAs = true;
+        expect(StartSaveAs("Third", location, error), "the large copy did not start: " + error);
+        write(location / "Third" / "foreign.txt", "made while copying");
+        m_HoldSaveAs = false;
+        WaitForSaveAsThread();
+        std::optional<bool> saved = FinishSaveAs(error);
+        expect(!saved && m_SaveAs, "the large partial copy was removed on the main thread");
+        while (!saved)
+        {
+            WaitForSaveAsThread();
+            saved = FinishSaveAs(error);
+        }
+        size_t left = 0;
+        for (const fs::directory_entry& entry : fs::directory_iterator(location))
+            left += entry.path().filename().string().find(".saving-") != std::string::npos;
+        expect(!*saved && !error.empty() && left == 0 && fs::is_regular_file(location / "Third" / "foreign.txt")
+            && m_ProjectRoot == copy, "a failed last step left something behind: " + error);
+        fs::remove_all(copy / "Large");
+        expect(ReadTree(copy) == copyFiles, "a failed last step changed the open project");
+    }
     fs::path away = original;
     away += ".moved";
     fs::rename(original, away);
@@ -506,7 +565,7 @@ void EditorLayer::RunRecoveryTestFrame()
 {
     if (m_RecoveryTest.empty() || m_FrameCounter < 5)
         return;
-    if (m_RecoveryTest.starts_with("save-as:"))
+    if (m_RecoveryTest.starts_with("save-as:") || m_RecoveryTest.starts_with("saveas-"))
         return; // runs from OnUpdate
     const auto now = std::chrono::steady_clock::now();
     const double frameMs = m_RecoveryTestFrame.time_since_epoch().count() == 0 ? 0.0
