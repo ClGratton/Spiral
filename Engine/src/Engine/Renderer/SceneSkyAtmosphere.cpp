@@ -395,10 +395,16 @@ namespace Engine
                 candidate.UpperDiffuseIrradiance))
             return fail("sky atmosphere could not produce finite radiance or irradiance");
 
+        // The ground is lit by the whole sky and by the sun itself.
+        const double sunOnGround = sun.PhotometricValue / tintLuminance * sunHeight;
+        const auto bounce = [&](float sky, float tint)
+        {
+            return static_cast<float>(candidate.GroundAlbedo * (sky + tint * sunOnGround));
+        };
         candidate.LowerDiffuseIrradiance = {
-            candidate.UpperDiffuseIrradiance.X * candidate.GroundAlbedo,
-            candidate.UpperDiffuseIrradiance.Y * candidate.GroundAlbedo,
-            candidate.UpperDiffuseIrradiance.Z * candidate.GroundAlbedo
+            bounce(candidate.UpperDiffuseIrradiance.X, sun.Color.X),
+            bounce(candidate.UpperDiffuseIrradiance.Y, sun.Color.Y),
+            bounce(candidate.UpperDiffuseIrradiance.Z, sun.Color.Z)
         };
         constexpr float inversePi = 0.31830988618379067154f;
         candidate.GroundRadiance = {

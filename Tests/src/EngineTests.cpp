@@ -7203,13 +7203,23 @@ namespace
             && full.UpperDiffuseIrradiance.X > 0.0f
             && full.UpperDiffuseIrradiance.Y > 0.0f
             && full.UpperDiffuseIrradiance.Z > 0.0f
-            && near(full.LowerDiffuseIrradiance.X,
-                full.UpperDiffuseIrradiance.X * 0.1f, 0.001f)
-            && near(full.LowerDiffuseIrradiance.Y,
-                full.UpperDiffuseIrradiance.Y * 0.1f, 0.001f)
-            && near(full.LowerDiffuseIrradiance.Z,
-                full.UpperDiffuseIrradiance.Z * 0.1f, 0.001f)
+            // By hand: 100000 lux at 45 degrees puts 100000 * 0.70710678 lux on
+            // the ground, and a 0.1 albedo returns 7071.068 of it plus a tenth of the sky.
+            && near(full.LowerDiffuseIrradiance.X - full.UpperDiffuseIrradiance.X * 0.1f, 7071.068f, 0.02f)
+            && near(full.LowerDiffuseIrradiance.Y - full.UpperDiffuseIrradiance.Y * 0.1f, 7071.068f, 0.02f)
+            && near(full.LowerDiffuseIrradiance.Z - full.UpperDiffuseIrradiance.Z * 0.1f, 7071.068f, 0.02f)
+            && near(full.GroundRadiance.X * 3.14159265f, full.LowerDiffuseIrradiance.X, 0.02f)
             && IsValidSceneSkyAtmosphereFrame(full);
+
+        // By hand: Rec.709 luminance of (1, 0.5, 0.25) is 0.2126 + 0.3576 + 0.01805
+        // = 0.58825, so the ground bounce is 7071.0678 / 0.58825 = 12020.51 times the tint.
+        SceneRenderSnapshot tintedSnapshot = snapshot;
+        tintedSnapshot.Lights[1].Color = { 1.0f, 0.5f, 0.25f };
+        SceneSkyAtmosphereFrame tinted;
+        const bool tintedBounce = TryPrepareSceneSkyAtmosphere(tintedSnapshot, 0, tinted, error)
+            && near(tinted.LowerDiffuseIrradiance.X - tinted.UpperDiffuseIrradiance.X * 0.1f, 12020.51f, 0.05f)
+            && near(tinted.LowerDiffuseIrradiance.Y - tinted.UpperDiffuseIrradiance.Y * 0.1f, 6010.26f, 0.05f)
+            && near(tinted.LowerDiffuseIrradiance.Z - tinted.UpperDiffuseIrradiance.Z * 0.1f, 3005.13f, 0.05f);
 
         SceneRenderSnapshot halfSnapshot = snapshot;
         halfSnapshot.Lights[1].PhotometricValue = 50000.0;
@@ -7285,6 +7295,7 @@ namespace
 
         return Expect(model,
                 "the first directional produces the fixed Preetham daylight and finite upper/lower irradiance")
+            && Expect(tintedBounce, "the ground returns the tinted sun as well as the sky")
             && Expect(scales,
                 "analytic sky luminance, sun radiance, and diffuse irradiance scale linearly with authored lux")
             && Expect(gpuBuilt && surfaceApplied,

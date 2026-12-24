@@ -117,7 +117,8 @@ float4 PSMain(VSOutput input) : SV_Target0
         ndc.y * ProjectionAndExposure.x, 1.0f));
     const float height = dot(viewDirection, ViewUpAndEnabled.xyz);
     const float3 sky = EvaluateSky(viewDirection, max(height, 0.0f));
-    const float horizonBlend = smoothstep(-0.02f, 0.02f, height);
+    // Everything above the horizon is sky; blending the ground upward drew a dark line over it.
+    const float horizonBlend = smoothstep(-0.02f, 0.0f, height);
     float3 radiance = lerp(GroundRadiance.rgb, sky, horizonBlend);
     if (height > 0.0f
         && dot(viewDirection, SunDirectionAndCosRadius.xyz)
