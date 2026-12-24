@@ -2,6 +2,7 @@
 
 #include "Engine/Core/Application.h"
 #include "Engine/Core/Log.h"
+#include "Engine/Core/LongPaths.h"
 #include "Engine/Diagnostics/CrashHandler.h"
 #include "Engine/Jobs/JobSystem.h"
 
@@ -12,6 +13,8 @@ extern Engine::Application* Engine::CreateApplication(ApplicationCommandLineArgs
 int main(int argc, char** argv)
 {
     Engine::Log::Init();
+    if (!Engine::EnableLongPaths())
+        Engine::Log::Warn("This Windows version cannot use paths longer than 259 characters");
     Engine::CrashHandler::Install();
 
     int exitCode = 0;

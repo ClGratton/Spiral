@@ -6,6 +6,8 @@
 #include "Engine/Core/AtomicFile.h"
 #include "Engine/Core/Layer.h"
 #include "Engine/Core/LayerStack.h"
+#include "Engine/Core/LongPaths.h"
+#include "Engine/Assets/NativeFile.h"
 #include "Engine/Diagnostics/Profiler.h"
 #include "Engine/Jobs/FrameTaskGraph.h"
 #include "Engine/Jobs/JobSystem.h"
@@ -457,7 +459,14 @@ namespace SpiralTests
         followUp.Execute = [] {};
         busyGraph.AddTask(std::move(followUp));
 
-        const FrameTaskGraphResult busyResult = busyGraph.Execute(system);
+        bool reportedFallback = false;
+        FrameTaskExecutionOptions busyOptions;
+        busyOptions.ProfileHook = [&](const FrameTaskProfileEvent& event)
+        {
+            if (event.Phase == FrameTaskProfilePhase::End && event.Task == first)
+                reportedFallback = event.CallerFallback && event.WorkerIndex == kInvalidJobWorkerIndex;
+        };
+        const FrameTaskGraphResult busyResult = busyGraph.Execute(system, busyOptions);
         const u32 endedBlockers = blockers->Ended.load(std::memory_order_acquire);
 
         blockers->Release.store(true, std::memory_order_release);
@@ -465,7 +474,8 @@ namespace SpiralTests
 
         bool ok = Check(busyResult.Succeeded() && workerTaskRan.load(), "the graph completes while every worker is busy")
             && Check(endedBlockers == 0, "Execute did not queue behind the blockers")
-            && Check(workerTaskOnCaller.load(), "the starved worker task ran on the calling thread");
+            && Check(workerTaskOnCaller.load(), "the starved worker task ran on the calling thread")
+            && Check(reportedFallback, "the profile event reports the caller fallback");
 
         // With free workers the task still goes to a worker.
         size_t onWorker = 0;
@@ -481,10 +491,13 @@ namespace SpiralTests
             FrameTaskExecutionOptions options;
             options.ProfileHook = [&](const FrameTaskProfileEvent& event)
             {
-                if (event.Phase == FrameTaskProfilePhase::End && event.WorkerIndex != kInvalidJobWorkerIndex)
+                if (event.Phase == FrameTaskProfilePhase::End && event.WorkerIndex != kInvalidJobWorkerIndex
+                    && !event.CallerFallback)
                     ++onWorker;
             };
             ok &= Check(freeGraph.Execute(system, options).Succeeded(), "free-worker graph succeeds");
+            // A worker still accounting for this job counts as busy to the next graph.
+            system.WaitIdle();
         }
         ok &= Check(onWorker == iterations, "with idle workers every worker-lane task runs on a worker ("
             + std::to_string(onWorker) + "/" + std::to_string(iterations) + ")");
@@ -524,6 +537,61 @@ namespace SpiralTests
         return ok;
     }
 
+    // Behavior: a job's work can be finished and visible to another thread while
+    // the job is still pending and not yet counted as completed; WaitIdle closes
+    // that window. Callers must not read completion statistics before it.
+    // Oracle: the worker is held between the two points by a capture whose
+    // destructor blocks until the test releases it.
+    bool TestJobSystemAccountsForJobAfterItsWorkFinished()
+    {
+        struct Gate
+        {
+            std::atomic<bool> Finished { false };
+            std::atomic<bool> Release { false };
+        };
+        struct BlockingDestroy
+        {
+            explicit BlockingDestroy(std::shared_ptr<Gate> gate) : State(std::move(gate)) {}
+            ~BlockingDestroy()
+            {
+                State->Finished.store(true, std::memory_order_release);
+                const auto deadline = Clock::now() + SpiralTests::kHangGuard;
+                while (!State->Release.load(std::memory_order_acquire) && Clock::now() < deadline)
+                    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            }
+            std::shared_ptr<Gate> State;
+        };
+
+        ScopedJobSystem jobs(1);
+        JobSystem& system = JobSystem::Get();
+        system.WaitIdle();
+        const JobSystemStatistics before = system.GetStatistics();
+
+        const auto gate = std::make_shared<Gate>();
+        std::atomic<bool> ran { false };
+        {
+            auto capture = std::make_shared<BlockingDestroy>(gate);
+            system.Submit([capture = std::move(capture), &ran] { ran.store(true); }, "AccountingWindow");
+        }
+        for (const auto deadline = Clock::now() + SpiralTests::kHangGuard;
+            !gate->Finished.load(std::memory_order_acquire) && Clock::now() < deadline;)
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+
+        const bool workFinished = gate->Finished.load(std::memory_order_acquire) && ran.load();
+        const JobSystemStatistics during = system.GetStatistics();
+        const size_t pendingDuring = system.GetPendingJobCount();
+        gate->Release.store(true, std::memory_order_release);
+        system.WaitIdle();
+        const JobSystemStatistics after = system.GetStatistics();
+
+        return Check(workFinished, "the job's work finished while its worker was held")
+            && Check(during.SubmittedJobs == before.SubmittedJobs + 1 && during.CompletedJobs == before.CompletedJobs
+                    && pendingDuring == 1,
+                "a finished job stays pending and uncounted until its worker accounts for it")
+            && Check(after.CompletedJobs == before.CompletedJobs + 1 && system.GetPendingJobCount() == 0,
+                "WaitIdle returns only after the job is counted");
+    }
+
     // Behavior: several profile scopes (and a function scope) can share one
     // block, and the scope name may be a temporary string. Pre-fix this did not
     // compile because ## pasted the token __LINE__ instead of its value.
@@ -533,5 +601,70 @@ namespace SpiralTests
         GE_PROFILE_SCOPE(std::string("Job:") + "second");
         GE_PROFILE_FUNCTION();
         return true;
+    }
+
+    bool TestLongPathsWorkWithoutTheRegistrySetting()
+    {
+#if !defined(_WIN32)
+        return true;
+#else
+        namespace fs = std::filesystem;
+        std::vector<std::string> failures;
+        const auto check = [&failures](bool passed, const char* what) { if (!passed) failures.push_back(what); };
+        std::error_code error;
+        const fs::path top = fs::temp_directory_path() / ("spiral-long-path-"
+            + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
+        fs::path deep = top;
+        while (deep.native().size() < 300)
+            deep /= std::string(60, 'd');
+
+        // Without the process flag Windows refuses, whatever LongPathsEnabled says: this program has no
+        // longPathAware manifest, so only EnableLongPaths can have set it.
+        check(!EnableLongPaths(false), "the flag can be cleared");
+        check(!fs::create_directories(deep, error) && error, "a long path is refused without the flag");
+        check(EnableLongPaths(), "long paths are turned on");
+
+        const auto exercise = [&check](const fs::path& directory)
+        {
+            std::error_code error;
+            std::string why;
+            fs::create_directories(directory, error);
+            check(!error, "long directories are created");
+            const fs::path file = directory / "value.txt";
+            check(WriteFileAtomically(file, "first", why) && WriteFileAtomically(file, "second", why),
+                "a long path is written and replaced atomically");
+            std::ifstream input = OpenAtomicallyReplacedFile(file, std::ios::binary);
+            std::string text;
+            check(static_cast<bool>(input >> text) && text == "second", "a long path is read back");
+            input.close();
+            fs::create_directories(directory / "staged", error);
+            const DirectoryPublishStatus published = PublishDirectoryNoReplace(directory / "staged", directory / "final", why);
+            check(published == DirectoryPublishStatus::Published
+                    || published == DirectoryPublishStatus::PublishedDurabilityUnconfirmed,
+                "a long directory is published");
+            const NativeFile owned = CreateOwnerOnlyDirectoryPath(directory / "private");
+            check(owned.IsOpen() && owned.IsOwnerOnlyDirectory(), "a long directory is created owner-only");
+            const NativeFile parent = OpenDirectoryPath(directory, false, NativeShare::Pinned);
+            check(parent.IsOpen(), "a long directory is pinned");
+            for (const char* name : { "CON", "nul.txt", "x:stream", "trailing.", "trailing ", "..", "a\\b" })
+                check(!CreateFileAt(parent, name).IsOpen(), "a device, stream or reinterpreted name is refused");
+        };
+        exercise(deep);
+
+        // The same through a network path. The drive's administrative share needs no configuration, but
+        // Windows only offers it to an elevated account.
+        const std::wstring drive = top.root_name().native();
+        const fs::path share = L"\\\\localhost\\" + drive.substr(0, 1) + L"$";
+        if (drive.size() == 2 && fs::is_directory(share, error))
+            exercise(share / deep.relative_path().parent_path() / "network" / deep.filename());
+        else
+            std::cout << "  network share not reachable from this account; UNC not exercised\n";
+
+        fs::remove_all(top, error);
+        check(!error, "long trees are removed");
+        for (const std::string& failure : failures)
+            std::cerr << "  Long path test failed: " << failure << '\n';
+        return failures.empty();
+#endif
     }
 }

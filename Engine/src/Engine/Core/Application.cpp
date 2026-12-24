@@ -566,7 +566,9 @@ namespace Engine
                     const bool expectedWorker = taskOptions.Mode == FrameTaskExecutionMode::Parallel;
                     if (!snapshot || !prepared || !sceneRasterPreparationEvent
                         || prepared->SnapshotFrameIndex != snapshot->FrameIndex
-                        || (expectedWorker && sceneRasterPreparationEvent->WorkerIndex == kInvalidJobWorkerIndex)
+                        // In parallel the caller may run it only as the graph's fallback for busy workers.
+                        || (expectedWorker && sceneRasterPreparationEvent->WorkerIndex == kInvalidJobWorkerIndex
+                            && !sceneRasterPreparationEvent->CallerFallback)
                         || (!expectedWorker && sceneRasterPreparationEvent->WorkerIndex != kInvalidJobWorkerIndex))
                     {
                         throw std::runtime_error("scene raster preparation smoke did not use the declared task lane or publish its immutable frame");

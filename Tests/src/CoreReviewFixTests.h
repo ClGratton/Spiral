@@ -8,5 +8,7 @@ namespace SpiralTests
     bool TestAtomicFilePreservesModeFollowsSymlinkedParentAndBoundsTemporaryNames();
     bool TestFrameTaskGraphRunsWorkerTasksWhenEveryWorkerIsBusy();
     bool TestJobSystemWaitIdleOutlastsJobCaptureDestruction();
+    bool TestJobSystemAccountsForJobAfterItsWorkFinished();
     bool TestProfileScopesCanShareABlock();
+    bool TestLongPathsWorkWithoutTheRegistrySetting();
 }

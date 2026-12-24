@@ -10,6 +10,7 @@ From the user, for the coordinator only (2026-12-24). These do not go into agent
 - Never patch in panic after a mistake. No new rule, hook, gate, agent, or document edit as a reflex. Stop, find the real cause, look at the whole, and make one coherent change. Often the right change is to remove something or to change nothing.
 - Think before a big change: what goal it serves, what it touches, the simplest alternative, and what it costs later.
 - Judge a result against the goal and the contract, not against the brief that asked for it.
+- Never keep a defect as a "known limit" (user, 2026-12-24). A flaw or untested path found in our own work is fixed in the same slice, or its fix starts in the same turn. Only a feature not built yet, or something this machine cannot run, may be listed as open, with what unblocks it.
 
 ## Using The Research
 
