@@ -250,13 +250,19 @@ namespace
         {
             std::error_code error;
             const std::filesystem::path base = std::filesystem::temp_directory_path(error);
-            const auto tick = std::chrono::steady_clock::now().time_since_epoch().count();
-            m_Path = base / ("spiral-tests-" + std::to_string(tick));
-            if (error || !std::filesystem::create_directory(m_Path, error) || error)
+            // Short: imports under it must stay below the 260 characters Windows allows a path.
+            const auto tick = static_cast<unsigned long long>(
+                std::chrono::duration_cast<std::chrono::microseconds>(
+                    std::chrono::system_clock::now().time_since_epoch()).count());
+            for (unsigned attempt = 0; attempt < 100 && !error && m_Path.empty(); ++attempt)
             {
-                m_Path.clear();
-                return;
+                char name[16] {};
+                std::to_chars(name, name + sizeof(name) - 1, (tick + attempt) % 78364164096ull, 36);
+                if (std::filesystem::create_directory(base / (std::string("spiral-") + name), error))
+                    m_Path = base / (std::string("spiral-") + name);
             }
+            if (m_Path.empty())
+                return;
 #if defined(_WIN32)
             _wputenv_s(L"TMP", m_Path.c_str());
             _wputenv_s(L"TEMP", m_Path.c_str());
