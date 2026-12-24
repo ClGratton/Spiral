@@ -9,17 +9,18 @@ param(
 
 $ErrorActionPreference = "Stop"
 if ($Behavior -eq "failure-before-ready") { [Console]::Error.WriteLine("fake collector failed before readiness"); exit 9 }
-Write-Output "Started recording."
-
-if ($Behavior -eq "exit-during-settle") { Start-Sleep -Milliseconds 500; exit 8 }
-
+# Before readiness: the supervisor starts its time limit only after that.
 if ($Behavior -eq "timeout") {
     $processPath = (Get-Process -Id $PID).Path
-    $child = Start-Process -FilePath $processPath -ArgumentList @("-NoProfile", "-Command", "Start-Sleep -Seconds 60") -PassThru
+    $child = Start-Process -FilePath $processPath -ArgumentList @("-NoProfile", "-Command", "Start-Sleep -Seconds 600") -PassThru
     $outputRoot = Split-Path -Parent (Split-Path -Parent $CsvPath)
     [IO.File]::WriteAllText((Join-Path $outputRoot "collector-child.pid"), [string]$child.Id)
-    while ($true) { Start-Sleep -Seconds 1 }
 }
+Write-Output "Started recording."
+
+if ($Behavior -eq "exit-during-settle") { Start-Sleep -Seconds 5; exit 8 }
+
+if ($Behavior -eq "timeout") { while ($true) { Start-Sleep -Seconds 1 } }
 
 $deadline = [Diagnostics.Stopwatch]::StartNew()
 while (!(Test-Path -LiteralPath $ReleasePath) -and $deadline.Elapsed.TotalSeconds -lt 20) { Start-Sleep -Milliseconds 10 }

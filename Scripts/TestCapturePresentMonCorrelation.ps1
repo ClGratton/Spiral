@@ -14,7 +14,7 @@ function Invoke-Supervisor([string]$Name, [hashtable]$Overrides = @{}) {
         PresentMonPath = $PowerShell; ExpectedPresentMonSha256 = $PowerShellHash; EditorPath = $PowerShell; OutputDirectory = $output
         TestMode = $true; TestEditorScriptPath = $FakeEditor; TestCollectorScriptPath = $FakeCollector
         # These only end a hang; a case that expects a timeout sets its own.
-        ReadinessTimeoutSeconds = 60; CollectorReadyTimeoutSeconds = 60; EditorTimeoutSeconds = 60; PresentMonTimeoutSeconds = 60
+        ReadinessTimeoutSeconds = 60; CollectorReadyTimeoutSeconds = 60; EditorTimeoutSeconds = 60; PresentMonTimeoutSeconds = 60; PresentMonFinalizationTimeoutSeconds = 60
         TestCollectorSettleMilliseconds = 50
         FinalQpcTolerance = 2000
     }
@@ -84,7 +84,7 @@ try {
     }
 
     $lingerOutput = Join-Path $Temporary "linger-holding-csv"
-    Assert-Fails { Invoke-Supervisor "linger-holding-csv" @{ TestCollectorBehavior = "linger-holding-csv"; PresentMonTimeoutSeconds = 2 } } "finalization timed out"
+    Assert-Fails { Invoke-Supervisor "linger-holding-csv" @{ TestCollectorBehavior = "linger-holding-csv"; PresentMonFinalizationTimeoutSeconds = 2 } } "finalization timed out"
     $linger = Assert-FailureReceipt $lingerOutput "finalization timed out"
     if (!$linger.process.presentMonTimedOut -or $null -ne $linger.hashes.presentMonCsvSha256 -or
         $null -ne $linger.hashes.presentMonCsvSha256AfterCleanup -or $null -ne $linger.hashes.reportSha256) {
@@ -125,7 +125,7 @@ try {
     if (Test-Path -LiteralPath (Join-Path $failureOutput "release.txt")) { throw "Failed collector was released" }
 
     $settleExitOutput = Join-Path $Temporary "collector-settle-exit"
-    Assert-Fails { Invoke-Supervisor "collector-settle-exit" @{ TestCollectorBehavior = "exit-during-settle"; TestCollectorSettleMilliseconds = 1000 } } "exited during collector settle"
+    Assert-Fails { Invoke-Supervisor "collector-settle-exit" @{ TestCollectorBehavior = "exit-during-settle"; TestCollectorSettleMilliseconds = 60000 } } "exited during collector settle"
     [void](Assert-FailureReceipt $settleExitOutput "exited during collector settle")
     if (Test-Path -LiteralPath (Join-Path $settleExitOutput "release.txt")) { throw "Collector that died during settle was released" }
 
@@ -134,7 +134,7 @@ try {
     [void](Assert-FailureReceipt $editorFailureOutput "Editor failed with exit code 7")
 
     $missingRawOutput = Join-Path $Temporary "collector-missing-raw-after-editor"
-    Assert-Fails { Invoke-Supervisor "collector-missing-raw-after-editor" @{ TestCollectorBehavior = "timeout"; PresentMonTimeoutSeconds = 2 } } "finalization timed out"
+    Assert-Fails { Invoke-Supervisor "collector-missing-raw-after-editor" @{ TestCollectorBehavior = "timeout"; PresentMonFinalizationTimeoutSeconds = 2 } } "finalization timed out"
     $missingRaw = Assert-FailureReceipt $missingRawOutput "finalization timed out"
     if (!$missingRaw.process.presentMonTimedOut -or $null -ne $missingRaw.hashes.presentMonCsvSha256 -or $null -ne $missingRaw.hashes.reportSha256) {
         throw "Non-finalizing collector without raw output did not fail before hash/join acceptance"

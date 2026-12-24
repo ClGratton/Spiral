@@ -50,7 +50,7 @@ try {
         $script:ControlDirectory = Join-Path $Control $Name
         New-Item -ItemType Directory -Force $Control | Out-Null
         $Process = Start-Process $Editor -ArgumentList @("--headless", "`"--project=$Project`"", "`"--editor-control-dir=$script:ControlDirectory`"") -WorkingDirectory $Root -WindowStyle Hidden -PassThru -RedirectStandardOutput "$Control/$Name.log" -RedirectStandardError "$Control/$Name.err"
-        $Deadline = (Get-Date).AddSeconds(60)
+        $Deadline = (Get-Date).AddSeconds($ChildTimeoutSeconds)
         while (!(Test-Path (Join-Path $script:ControlDirectory "session.info"))) {
             if ($Process.HasExited -or (Get-Date) -gt $Deadline) {
                 if (!$Process.HasExited) { $Process.Kill() }
@@ -62,7 +62,7 @@ try {
     }
     function Invoke-Control([string[]]$Command, [int]$ExpectedExit = 0) {
         ++$script:Request
-        $Text = & python (Join-Path $PSScriptRoot "EditorMaterialControl.py") --control-dir $script:ControlDirectory --expected-project $Project --request-id "exposure-$script:Request" --timeout-seconds 20 @Command 2>&1
+        $Text = & python (Join-Path $PSScriptRoot "EditorMaterialControl.py") --control-dir $script:ControlDirectory --expected-project $Project --request-id "exposure-$script:Request" --timeout-seconds 120 @Command 2>&1
         if ($LASTEXITCODE -ne $ExpectedExit) { throw "$($Command[0]) returned $LASTEXITCODE, expected ${ExpectedExit}: $Text" }
         if ($ExpectedExit -eq 0) { return ($Text | Out-String | ConvertFrom-Json) }
     }

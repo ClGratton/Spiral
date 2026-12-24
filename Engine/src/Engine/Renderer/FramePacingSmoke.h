@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <cmath>
 #include <string>
+#include <utility>
 
 namespace Engine
 {
@@ -19,10 +20,11 @@ namespace Engine
         explicit FramePacingSmoke(double firstTargetFramesPerSecond)
             : FirstTargetFramesPerSecond(firstTargetFramesPerSecond) {}
 
-        // A quarter of the first cadence; the fourth frame takes longer than the cadence in force.
+        // More than the first frames of a Debug Editor need (90 ms at 5 fps), so that an idle computer
+        // delivers on time; the fourth frame takes longer than the cadence in force.
         double NextFrameMilliseconds(double targetFramesPerSecond)
         {
-            m_FrameMilliseconds = 250.0 / FirstTargetFramesPerSecond
+            m_FrameMilliseconds = 600.0 / FirstTargetFramesPerSecond
                 + (m_Frames == 3 ? 1000.0 / targetFramesPerSecond : 0.0);
             return m_FrameMilliseconds;
         }
@@ -33,7 +35,8 @@ namespace Engine
             const bool interFrame = timing.FramePacingPolicy.Candidate == SmoothFrametimeCandidate::InterFrame;
             const double cadence = 1000.0 / targetFramesPerSecond;
             const Interval previous = m_Previous;
-            m_Previous = { false, cadence, PhaseOffset(timing, RendererFrameLifecyclePhase::PresentEnd) };
+            const std::optional<RendererFrameTiming> previousTiming = std::exchange(m_PreviousTiming, timing);
+            m_Previous = { false, cadence, m_FrameMilliseconds, PhaseOffset(timing, RendererFrameLifecyclePhase::PresentEnd) };
 
             // The first record of every frame only says that Responsive does not wait.
             const auto isPacing = [](const RendererFrameWaitTiming& wait) { return wait.Kind == RendererFrameWaitKind::IntentionalPacing; };
@@ -45,10 +48,13 @@ namespace Engine
                 return "it has " + std::to_string(records) + " pacing records instead of one";
             const RendererFrameWaitTiming& wait = *std::find_if(begin, timing.Waits.end(), isPacing);
 
+            m_Previous.Released = wait.ReleasedMillisecondsFromFrameStart;
+
             const bool first = m_Frames++ == 0;
             const double expected = first ? 0.0 : std::max(0.0, cadence - m_FrameMilliseconds);
             const bool waited = expected > 0.0;
             m_Previous.Waited = waited;
+            m_Previous.Milliseconds += expected;
             if (m_Frames <= kScriptedFrames && !first)
                 ++(waited ? m_WaitedFrames : m_LateFrames);
 
@@ -72,14 +78,32 @@ namespace Engine
                 return "its wait of " + std::to_string(expected) + " ms did not really pass";
 
             // What limited the interval that ends here. Its wait is this frame's, or the gate wait of
-            // the previous one. A busy computer may deliver late, and then the target must not be named.
+            // the previous one.
             const double requested = interFrame ? cadence : previous.Cadence;
             const bool intervalWaited = interFrame ? waited : previous.Waited;
             const u64 source = interFrame ? timing.FrameIndex : timing.FrameIndex - 1;
+            // The live records of both frames, with the times that were scripted instead of what this
+            // computer needed: the limiter must be the target exactly when there was a wait.
+            if (previousTiming && previousTiming->FrameIndex + 1 == timing.FrameIndex)
+            {
+                RendererFrameTiming scripted = timing;
+                RendererFrameTiming work = *previousTiming;
+                scripted.StartToStartMilliseconds = interFrame ? m_Previous.Milliseconds : previous.Milliseconds;
+                work.CpuActiveMilliseconds = work.GpuMilliseconds = 0.0;
+                const auto limiter = ClassifyEffectiveLimitingSource(scripted, &work, RendererBackend::NVRHID3D12);
+                const bool named = limiter.Source == RendererEffectiveLimitingSource::RequestedTargetCadence;
+                if (named != intervalWaited || (named && limiter.SourceFrameIndex != source))
+                    return "a delivery without delay would have made the limiter " + std::string(ToString(limiter.Source));
+            }
+            // What this computer delivered. If that was late, the target must not be named.
             const bool target = timing.EffectiveLimitingSource == RendererEffectiveLimitingSource::RequestedTargetCadence;
             const bool onTime = intervalWaited && gpuMilliseconds < 0.5 * requested
                 && std::abs(timing.StartToStartMilliseconds - requested) <= 0.05 * requested;
             m_OnTimeFrames += onTime ? 1 : 0;
+            if (m_Frames <= kScriptedFrames)
+                m_Deliveries += (m_Deliveries.empty() ? "" : ",") + std::to_string(static_cast<int>(
+                    timing.StartToStartMilliseconds - previous.Released + wait.BeganMillisecondsFromFrameStart)) + "/"
+                    + std::to_string(static_cast<int>(m_FrameMilliseconds)) + ">" + std::to_string(static_cast<int>(timing.StartToStartMilliseconds));
             if ((onTime && (!target || timing.EffectiveLimitingSourceFrameIndex != source))
                 || (target && (!intervalWaited || timing.StartToStartMilliseconds > 1.5 * requested)))
                 return "it started " + std::to_string(timing.StartToStartMilliseconds) + " ms after the previous one, "
@@ -93,7 +117,7 @@ namespace Engine
         std::string Describe() const
         {
             return "waited=" + std::to_string(m_WaitedFrames) + " late=" + std::to_string(m_LateFrames)
-                + " onTime=" + std::to_string(m_OnTimeFrames);
+                + " onTime=" + std::to_string(m_OnTimeFrames) + " workMs/scriptedMs>startToStartMs=" + m_Deliveries;
         }
 
         const double FirstTargetFramesPerSecond;
@@ -106,7 +130,9 @@ namespace Engine
         {
             bool Waited = false;
             double Cadence = 0.0;
+            double Milliseconds = 0.0; // Scripted: the frame and its wait.
             std::optional<double> PresentEnd;
+            double Released = 0.0;
         };
 
         static std::optional<double> PhaseOffset(const RendererFrameTiming& timing, RendererFrameLifecyclePhase phase)
@@ -124,6 +150,8 @@ namespace Engine
         size_t m_WaitedFrames = 0;
         size_t m_LateFrames = 0;
         size_t m_OnTimeFrames = 0;
+        std::string m_Deliveries;
         Interval m_Previous;
+        std::optional<RendererFrameTiming> m_PreviousTiming;
     };
 }
