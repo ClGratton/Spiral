@@ -162,7 +162,8 @@ namespace Fab
         std::function<Engine::ProjectCommitHookAction(Engine::ProjectCommitHook, std::string_view)> CommitTestHook;
     };
 
-    // ${XDG_CACHE_HOME:-$HOME/.cache}/Spiral/FabStaging; empty when neither exists.
+    // ${XDG_CACHE_HOME:-$HOME/.cache}/Spiral/FabStaging, on Windows %LOCALAPPDATA%/Spiral/FabStaging;
+    // empty when no base directory exists.
     std::filesystem::path DefaultFabPackageStagingRoot();
 
     struct FabImportTextureSummary

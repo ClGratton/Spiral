@@ -339,9 +339,11 @@ namespace Engine
         {
             for (const std::filesystem::directory_entry& entry : std::filesystem::directory_iterator(generationParent, error))
             {
-                // On a case-insensitive filesystem the receipts' "Fab" directory is this same directory.
+#if defined(_WIN32)
+                // Names ignore case here, so the receipts' "Fab" directory is this same directory.
                 if (entry.path().extension() == ".spiralfab" && entry.is_regular_file(error))
                     continue;
+#endif
                 if (!referenced.contains(entry.path().filename().string()))
                     report.UnreferencedGenerations.push_back(entry.path().filename().string());
             }
