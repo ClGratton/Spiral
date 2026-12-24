@@ -1,3 +1,4 @@
+#include "Engine/Core/LongPaths.h"
 #include "Engine/Core/Log.h"
 #include "TestSupport/StructuredFuzz.h"
 
@@ -27,6 +28,7 @@ namespace
 extern "C" int LLVMFuzzerInitialize(int*, char***)
 {
     Engine::Log::Init();
+    Engine::EnableLongPaths();
     std::atexit([] { Engine::Log::Shutdown(); });
     return 0;
 }

@@ -12,6 +12,7 @@
 
 #include "Engine/Platform/WindowBackgroundPolicy.h"
 #include "Engine/Core/Log.h"
+#include "Engine/Core/LongPaths.h"
 #include "Engine/Core/LayerStack.h"
 #include "Engine/Core/Sha256.h"
 #include "Engine/Diagnostics/CrashHandler.h"
@@ -14028,6 +14029,7 @@ int main(int argc, char** argv)
     _CrtSetReportMode(_CRT_ERROR, _CRTDBG_MODE_FILE);
     _CrtSetReportFile(_CRT_ERROR, _CRTDBG_FILE_STDERR);
 #endif
+    Engine::EnableLongPaths(); // as EntryPoint.h does for the engine
 #if defined(GE_PLATFORM_LINUX)
     if (argc >= 2 && std::string_view(argv[1]) == kLinuxFatalSignalProbeArgument)
         return RunLinuxFatalSignalProbe(argc, argv);
@@ -14080,6 +14082,7 @@ int main(int argc, char** argv)
         INTEGRATION_TEST("Fab project validation always finishes with a result", SpiralTests::TestFabProjectValidatorAlwaysFinishes),
         INTEGRATION_TEST("Fab immutable materials load from their generation root", SpiralTests::TestFabImmutableMaterialLoad),
         INTEGRATION_TEST("Fab ZIP staging sink writes owner-only exact trees and removes only what it owns", SpiralTests::TestFabZipStagingSinkWritesOwnerOnlyExactTrees),
+        INTEGRATION_TEST("Fab import controller works in project paths around and past MAX_PATH", SpiralTests::TestFabImportControllerWorksInLongProjectPaths),
         INTEGRATION_TEST("Fab import controller imports folder ZIP and bare GLB packages end to end", SpiralTests::TestFabImportControllerImportsFolderZipAndGlbPackages),
         INTEGRATION_TEST("Fab import controller classifies reimport replacement update and conflict", SpiralTests::TestFabImportControllerClassifiesReimportReplacementAndConflict),
         INTEGRATION_TEST("Fab import controller rejects hostile packages without changing the project", SpiralTests::TestFabImportControllerRejectsHostilePackagesWithoutChangingTheProject),
@@ -14334,6 +14337,7 @@ int main(int argc, char** argv)
         INTEGRATION_TEST("JobSystem WaitIdle outlasts the destruction of a job's captured state", SpiralTests::TestJobSystemWaitIdleOutlastsJobCaptureDestruction),
         INTEGRATION_TEST("JobSystem accounts for a job only after its work and captured state are finished", SpiralTests::TestJobSystemAccountsForJobAfterItsWorkFinished),
         INTEGRATION_TEST("Atomic file replacement keeps the mode, follows a symlinked directory and bounds temporary names", SpiralTests::TestAtomicFilePreservesModeFollowsSymlinkedParentAndBoundsTemporaryNames),
+        INTEGRATION_TEST("Long paths work without the registry setting and keep the name refusals", SpiralTests::TestLongPathsWorkWithoutTheRegistrySetting),
         INTEGRATION_TEST("Frame task graph runs worker tasks on the caller when every worker is busy", SpiralTests::TestFrameTaskGraphRunsWorkerTasksWhenEveryWorkerIsBusy),
         INTEGRATION_TEST("Minimized application loop runs no UI phase, latches one decision and waits instead of spinning", SpiralTests::TestApplicationMinimizeLatchesOneUiDecisionAndBacksOff),
         INTEGRATION_TEST("Application teardown cancels layer jobs before the job system joins its workers", SpiralTests::TestApplicationShutdownCancelsLayerJobsBeforeJoiningWorkers),

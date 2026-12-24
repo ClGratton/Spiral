@@ -27,17 +27,6 @@ namespace Engine
 #if defined(_WIN32)
     namespace
     {
-        // shortcut: network paths keep the MAX_PATH limit; add the UNC extended form when one needs it.
-        std::filesystem::path ExtendedLengthPath(const std::filesystem::path& path)
-        {
-            std::error_code error;
-            const std::filesystem::path absolute = std::filesystem::absolute(path, error);
-            const std::wstring& text = absolute.native();
-            if (error || text.size() < 3 || text[1] != L':')
-                return path;
-            return L"\\\\?\\" + absolute.lexically_normal().make_preferred().native();
-        }
-
         // Bounds a retry by time: Sleep(1) lasts up to one 15.6 ms timer tick, so a count of 2000
         // was half a minute. The minimum count keeps a starved process trying.
         class RetryWindow
@@ -105,13 +94,11 @@ namespace Engine
         static std::atomic<u64> sequence { 0 };
         bool directoryDurable = false;
 #if defined(_WIN32)
-        // The temporary name is longer than the target's, so it must not be what crosses MAX_PATH.
-        const std::filesystem::path target = ExtendedLengthPath(path);
         std::filesystem::path temporary;
         HANDLE output = INVALID_HANDLE_VALUE;
         for (u32 attempt = 0; attempt < 128; ++attempt)
         {
-            temporary = target.parent_path() / (L"." + target.filename().wstring().substr(0, 120) + L".tmp."
+            temporary = path.parent_path() / (L"." + path.filename().wstring().substr(0, 120) + L".tmp."
                 + std::to_wstring(GetCurrentProcessId()) + L"."
                 + std::to_wstring(sequence.fetch_add(1, std::memory_order_relaxed)));
             output = ::CreateFileW(temporary.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_NEW,
@@ -151,12 +138,12 @@ namespace Engine
         // One rename, so a reader never finds the name missing (ReplaceFileW has that window).
         // A reader that holds the old file without delete sharing blocks it briefly; retry for ~2 s.
         bool published = false;
-        if (CopyExistingDacl(target, temporary))
+        if (CopyExistingDacl(path, temporary))
         {
             RetryWindow retry;
             do
             {
-                published = ::MoveFileExW(temporary.c_str(), target.c_str(),
+                published = ::MoveFileExW(temporary.c_str(), path.c_str(),
                     MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH) != FALSE;
                 if (published)
                     break;
@@ -176,7 +163,7 @@ namespace Engine
         {
             // MOVEFILE_WRITE_THROUGH is only documented for copying moves. Flushing the renamed file
             // writes its metadata, the rename included, to disk.
-            const HANDLE renamed = ::CreateFileW(target.c_str(), GENERIC_WRITE,
+            const HANDLE renamed = ::CreateFileW(path.c_str(), GENERIC_WRITE,
                 FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING,
                 FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
             directoryDurable = renamed != INVALID_HANDLE_VALUE && ::FlushFileBuffers(renamed);
