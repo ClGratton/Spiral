@@ -183,7 +183,7 @@ namespace Fab
         Engine::u32 PrimitiveInstanceCount = 0;
         // The name, or "3 materials: A, B, C" for a model with several.
         std::string MaterialName;
-        // What will not look like the source; empty when nothing is worth saying.
+        // What will not look like the source, one line each; empty when nothing is worth saying.
         std::string MaterialNote;
         std::vector<FabImportTextureSummary> Textures;
     };

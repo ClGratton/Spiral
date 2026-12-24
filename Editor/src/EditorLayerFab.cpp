@@ -15,6 +15,7 @@
 #include <cstdlib>
 #include <filesystem>
 #include <set>
+#include <sstream>
 #include <stdexcept>
 #include <system_error>
 
@@ -481,6 +482,12 @@ bool EditorLayer::AdoptFabImportCommit(std::string& error)
     const std::string summary = "Fab import adopted: project revision " + std::to_string(m_FabProject.Revision);
     m_ConsoleLines.emplace_back(summary);
     Engine::Log::Info(summary, " generation=", status.GenerationId);
+    std::istringstream differences(status.Summary.MaterialNote);
+    for (std::string line; std::getline(differences, line);)
+    {
+        m_ConsoleLines.emplace_back("Fab import difference: " + line);
+        Engine::Log::Warn("Fab import difference: ", line);
+    }
     return true;
 }
 

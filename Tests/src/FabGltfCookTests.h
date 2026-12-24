@@ -4,6 +4,7 @@ namespace SpiralTests
 {
     bool TestFabGltfPrepareBakesGeometryAgainstIndependentOracles();
     bool TestFabGltfPrepareMapsMaterialsTexturesRolesAndColorSpaces();
+    bool TestFabGltfPrepareAcceptsOptionalContentAndNamesWhatIsLost();
     bool TestFabGltfPrepareRejectsUnsupportedAndHostilePackagesWithoutOutput();
     bool TestFabGltfImportsEveryMaterialOfAModel();
     bool TestGltfImportersBringSurfaceDetailThrough();

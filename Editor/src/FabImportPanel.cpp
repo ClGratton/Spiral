@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <cstdio>
 #include <cstring>
+#include <sstream>
 #include <system_error>
 #include <utility>
 
@@ -537,7 +538,15 @@ void FabImportPanel::DrawJob(const Fab::FabImportStatus& status)
 
     // Shown from the preview to the result, so it is read before and after committing.
     if (!status.Summary.MaterialNote.empty())
-        ImGui::TextWrapped("Note: %s", status.Summary.MaterialNote.c_str());
+    {
+        ImGui::TextUnformatted("Differences from the original:");
+        std::istringstream lines(status.Summary.MaterialNote);
+        for (std::string line; std::getline(lines, line);)
+        {
+            ImGui::Bullet();
+            ImGui::TextWrapped("%s", line.c_str());
+        }
+    }
     if (!status.LastRejection.empty())
         ImGui::TextColored(ImVec4(1.0f, 0.55f, 0.35f, 1.0f), "%s", status.LastRejection.c_str());
     if (!m_Note.empty())

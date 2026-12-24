@@ -527,6 +527,20 @@ namespace
         return Near(vertex.UV[0], uv[0]) && Near(vertex.UV[1], uv[1]);
     }
 
+    // The hand-computed values in these fixtures are in the file's right-handed space. The engine is
+    // left-handed, so the cook mirrors X and turns every triangle; this undoes exactly that.
+    MeshArtifact InGltfSpace(MeshArtifact mesh)
+    {
+        for (MeshArtifactVertex& vertex : mesh.Vertices)
+        {
+            vertex.Position[0] = -vertex.Position[0];
+            vertex.Normal[0] = -vertex.Normal[0];
+        }
+        for (size_t index = 0; index + 2 < mesh.Indices.size(); index += 3)
+            std::swap(mesh.Indices[index + 1], mesh.Indices[index + 2]);
+        return mesh;
+    }
+
     std::string StreamIdOf(const FabImportReceipt& declaration)
     {
         return ComputeFabStreamId(declaration.ProductIdentity, declaration.VersionOrDownloadLabel,
@@ -597,7 +611,7 @@ namespace
         bool passed = Expect(prepared, "transform chain");
         if (!passed)
             return false;
-        const MeshArtifact& mesh = prepared.Package.Mesh;
+        const MeshArtifact mesh = InGltfSpace(prepared.Package.Mesh);
         passed &= Check(mesh.Vertices.size() == 4 && mesh.Indices == kQuadIndices && mesh.Primitives.size() == 1,
             "transform chain keeps the quad topology");
         // Hand arithmetic: T(10,0,0) * S(2,3,4) * (1,1,0) = (12,3,0); the inverse transpose of
@@ -619,6 +633,23 @@ namespace
         return passed;
     }
 
+    // Read off the model: a face towards +Z with its first edge towards glTF +X, which is to the
+    // right of someone looking at the front. In the engine that person's right is -X.
+    bool GeometryIsNotMirroredInTheEngine(ScopedFixtureRoot& fixture)
+    {
+        Prepared prepared;
+        PrepareFixture(fixture, MakeQuadPackage(), prepared);
+        if (!Expect(prepared, "handedness"))
+            return false;
+        const MeshArtifact& mesh = prepared.Package.Mesh;
+        bool passed = Check(mesh.Vertices.size() == 4 && NearVertex(mesh.Vertices[1], { -1, 0, 0 }, { 0, 0, 1 }, { 1, 0 })
+            && NearVertex(mesh.Vertices[3], { 0, 1, 0 }, { 0, 0, 1 }, { 0, 1 }), "up and front stay, right becomes -X");
+        passed &= Check(mesh.Indices == std::vector<u32> { 0, 2, 1, 0, 3, 2 }, "every triangle is turned with the mirror");
+        // U grows towards -X, V towards +Y: cross(+Z, -X) * W = -V gives W = +1.
+        passed &= Check(Near(mesh.Vertices[0].Tangent[0], -1) && Near(mesh.Vertices[0].Tangent[3], 1), "the tangent basis follows");
+        return passed;
+    }
+
     bool GeometryExplicitMatrix(ScopedFixtureRoot& fixture)
     {
         Package package;
@@ -632,7 +663,7 @@ namespace
         bool passed = Expect(prepared, "explicit matrix");
         if (!passed)
             return false;
-        const MeshArtifact& mesh = prepared.Package.Mesh;
+        const MeshArtifact mesh = InGltfSpace(prepared.Package.Mesh);
         passed &= Check(mesh.Vertices.size() == 4 && NearVertex(mesh.Vertices[1], { 5, 7, 7 }, { 0, 1, 0 }, { 1, 0 }),
             "(1,0,0) rotates to (0,1,0) then translates to (5,7,7); normal (1,0,0) rotates to (0,1,0)");
         passed &= Check(mesh.Vertices.size() == 4 && NearVertex(mesh.Vertices[3], { 4, 6, 7 }, { 0, 1, 0 }, { 0, 1 }),
@@ -660,7 +691,7 @@ namespace
                 passed = false;
                 continue;
             }
-            const MeshArtifact& mesh = prepared.Package.Mesh;
+            const MeshArtifact mesh = InGltfSpace(prepared.Package.Mesh);
             // Mirroring keeps the triangle counter-clockwise from +Z only if two indices swap:
             // (b-a)x(c-a) with b=(0,1,0), c=(-1,0,0) is (0,0,1).
             passed &= Check(mesh.Indices == std::vector<u32> { 0, 2, 1 }, label + " swaps indices 1 and 2");
@@ -681,7 +712,7 @@ namespace
         PrepareFixture(fixture, package, prepared);
         if (!Expect(prepared, "derived normals"))
             return false;
-        const MeshArtifact& mesh = prepared.Package.Mesh;
+        const MeshArtifact mesh = InGltfSpace(prepared.Package.Mesh);
         // Face vectors (unnormalised cross products): (0,0,4) and (1,0,0). Vertex 0 is shared:
         // (1,0,4)/sqrt(17) = (0.2425356, 0, 0.9701425).
         bool passed = Check(mesh.Vertices.size() == 5, "derived-normal vertex count");
@@ -703,7 +734,7 @@ namespace
             PrepareFixture(fixture, package, prepared);
             if (!Expect(prepared, "instanced mesh"))
                 return false;
-            const MeshArtifact& mesh = prepared.Package.Mesh;
+            const MeshArtifact mesh = InGltfSpace(prepared.Package.Mesh);
             passed &= Check(mesh.Vertices.size() == 8 && mesh.Indices.size() == 12 && mesh.Primitives.size() == 2,
                 "two nodes bake two primitive ranges into one artifact");
             passed &= Check(mesh.Primitives.size() == 2 && mesh.Primitives[0].SourceMeshIndex == mesh.Primitives[1].SourceMeshIndex
@@ -778,8 +809,8 @@ namespace
             PrepareFixture(fixture, package, prepared);
             if (Expect(prepared, "sparse positions"))
                 passed &= Check(prepared.Package.Mesh.Vertices.size() == 4
-                    && NearVertex(prepared.Package.Mesh.Vertices[2], { 5, 6, 7 }, { 0, 0, 1 }, { 0, 0 })
-                    && NearVertex(prepared.Package.Mesh.Vertices[1], { 1, 0, 0 }, { 0, 0, 1 }, { 0, 0 }),
+                    && NearVertex(InGltfSpace(prepared.Package.Mesh).Vertices[2], { 5, 6, 7 }, { 0, 0, 1 }, { 0, 0 })
+                    && NearVertex(InGltfSpace(prepared.Package.Mesh).Vertices[1], { 1, 0, 0 }, { 0, 0, 1 }, { 0, 0 }),
                     "sparse substitution replaces exactly the named vertex");
             else
                 passed = false;
@@ -804,8 +835,8 @@ namespace
             PrepareFixture(fixture, package, prepared);
             if (Expect(prepared, "normalized UV"))
                 passed &= Check(prepared.Package.Mesh.Vertices.size() == 4
-                    && Near(prepared.Package.Mesh.Vertices[2].UV[0], 1.0) && Near(prepared.Package.Mesh.Vertices[2].UV[1], 32768.0 / 65535.0)
-                    && Near(prepared.Package.Mesh.Vertices[3].UV[1], 1.0), "normalized unsigned UVs convert to 0..1");
+                    && Near(InGltfSpace(prepared.Package.Mesh).Vertices[2].UV[0], 1.0) && Near(InGltfSpace(prepared.Package.Mesh).Vertices[2].UV[1], 32768.0 / 65535.0)
+                    && Near(InGltfSpace(prepared.Package.Mesh).Vertices[3].UV[1], 1.0), "normalized unsigned UVs convert to 0..1");
             else
                 passed = false;
         }
@@ -814,8 +845,8 @@ namespace
             Prepared prepared;
             PrepareFixture(fixture, package, prepared);
             if (Expect(prepared, "untextured mesh without UV"))
-                passed &= Check(prepared.Package.Mesh.Vertices.size() == 4 && prepared.Package.Mesh.Vertices[2].UV[0] == 0.0f
-                    && prepared.Package.Mesh.Vertices[2].UV[1] == 0.0f, "missing UVs are zero for an untextured material");
+                passed &= Check(prepared.Package.Mesh.Vertices.size() == 4 && InGltfSpace(prepared.Package.Mesh).Vertices[2].UV[0] == 0.0f
+                    && InGltfSpace(prepared.Package.Mesh).Vertices[2].UV[1] == 0.0f, "missing UVs are zero for an untextured material");
             else
                 passed = false;
         }
@@ -840,8 +871,8 @@ namespace
             Prepared prepared;
             PrepareFixture(fixture, package, prepared);
             if (Expect(prepared, "non-indexed primitive"))
-                passed &= Check(prepared.Package.Mesh.Indices == std::vector<u32> { 0, 1, 2 } && prepared.Package.TriangleCount == 1
-                    && NearVertex(prepared.Package.Mesh.Vertices[0], { 0, 0, 0 }, { 0, 0, 1 }, { 0, 0 }),
+                passed &= Check(InGltfSpace(prepared.Package.Mesh).Indices == std::vector<u32> { 0, 1, 2 } && prepared.Package.TriangleCount == 1
+                    && NearVertex(InGltfSpace(prepared.Package.Mesh).Vertices[0], { 0, 0, 0 }, { 0, 0, 1 }, { 0, 0 }),
                     "non-indexed triangles use the identity index list");
             else
                 passed = false;
@@ -868,7 +899,7 @@ namespace
         std::cout << "note: 65536-node chain snapshot+prepare took " << milliseconds << " CPU ms\n";
         if (!Expect(prepared, "deep node chain"))
             return false;
-        const MeshArtifact& mesh = prepared.Package.Mesh;
+        const MeshArtifact mesh = InGltfSpace(prepared.Package.Mesh);
         bool passed = Check(mesh.Vertices.size() == kChain * 3 && prepared.Package.PrimitiveInstanceCount == kChain,
             "every chained node contributes one primitive instance");
         if (mesh.Vertices.size() == kChain * 3)
@@ -1226,40 +1257,17 @@ namespace
 
     const char* const kBaseColorMaterial = "{\"pbrMetallicRoughness\":{\"baseColorTexture\":{\"index\":0}}}";
 
-    Package WithMaterialExtension(std::string_view extension, std::string_view body)
-    {
-        Package package = MakeQuadPackage(0);
-        package.Doc.Materials.push_back("{\"extensions\":{\"" + std::string(extension) + "\":" + std::string(body) + "}}");
-        package.Doc.Used = "[\"" + std::string(extension) + "\"]";
-        return package;
-    }
-
     bool RejectFeatureFixtures(ScopedFixtureRoot& fixture)
     {
         bool passed = true;
         {
             Package package = MakeQuadPackage();
+            package.Doc.Nodes[0] = "{\"mesh\":0,\"skin\":0}";
             package.Doc.Extra = "\"skins\":[{\"joints\":[0]}]";
             passed &= ExpectReject(fixture, "R-SKIN", package, "skins are not supported");
         }
-        {
-            Package package = MakeQuadPackage();
-            const int input = package.Doc.AddFloats({ 0.0f }, "SCALAR", 1);
-            const int output = package.Doc.AddFloats({ 1.0f, 2.0f, 3.0f }, "VEC3", 3);
-            package.Doc.Extra = "\"animations\":[{\"samplers\":[{\"input\":" + std::to_string(input) + ",\"output\":"
-                + std::to_string(output) + "}],\"channels\":[{\"sampler\":0,\"target\":{\"node\":0,\"path\":\"translation\"}}]}]";
-            passed &= ExpectReject(fixture, "R-ANIM", package, "animations are not supported");
-        }
-        {
-            Package package = MakeQuadPackage(-1, true, true, ",\"targets\":[{\"POSITION\":0}]");
-            passed &= ExpectReject(fixture, "R-MORPH primitive target", package, "morph targets are not supported");
-        }
-        {
-            Package package = MakeQuadPackage(-1, true, true, ",\"targets\":[{\"POSITION\":0}]");
-            package.Doc.Meshes[0].insert(package.Doc.Meshes[0].size() - 1, ",\"weights\":[0.5]");
-            passed &= ExpectReject(fixture, "R-MORPH mesh weights", package, "morph targets are not supported");
-        }
-        for (const char* extension : { "KHR_draco_mesh_compression", "EXT_meshopt_compression", "KHR_mesh_quantization", "EXT_foo" })
+        for (const char* extension : { "KHR_draco_mesh_compression", "EXT_meshopt_compression", "KHR_texture_basisu",
+                 "EXT_texture_webp", "EXT_mesh_gpu_instancing", "KHR_node_visibility", "EXT_foo" })
         {
             Package package = MakeQuadPackage();
             package.Doc.Required = std::string("[\"") + extension + "\"]";
@@ -1268,17 +1276,12 @@ namespace
                 std::string("required glTF extension is not supported: ") + extension);
         }
         {
+            // Optional Draco data whose plain copy is missing: the accessor has no bytes.
             Package package = MakeQuadPackage(-1, true, true,
                 ",\"extensions\":{\"KHR_draco_mesh_compression\":{\"bufferView\":0,\"attributes\":{\"POSITION\":0}}}");
             package.Doc.Used = "[\"KHR_draco_mesh_compression\"]";
-            passed &= ExpectReject(fixture, "R-DRACO used with fallback", package, "compressed geometry is not supported");
-        }
-        {
-            Package package = MakeQuadPackage();
-            package.Doc.BufferViews.push_back("{\"buffer\":0,\"byteOffset\":0,\"byteLength\":4,\"extensions\":{\"EXT_meshopt_compression\":"
-                "{\"buffer\":0,\"byteOffset\":0,\"byteLength\":4,\"byteStride\":4,\"count\":1,\"mode\":\"ATTRIBUTES\"}}}");
-            package.Doc.Used = "[\"EXT_meshopt_compression\"]";
-            passed &= ExpectReject(fixture, "R-MESHOPT used with fallback", package, "compressed geometry is not supported");
+            package.Doc.Accessors[0] = "{\"componentType\":5126,\"count\":4,\"type\":\"VEC3\",\"min\":[0,0,0],\"max\":[1,1,0]}";
+            passed &= ExpectReject(fixture, "R-DRACO without fallback", package, "compressed geometry is not supported");
         }
         {
             Package package = MakeQuadPackage();
@@ -1286,27 +1289,7 @@ namespace
             package.Doc.Used = "[\"EXT_mesh_gpu_instancing\"]";
             passed &= ExpectReject(fixture, "R-GPU-INSTANCING", package, "EXT_mesh_gpu_instancing");
         }
-        {
-            Package package = TexturedQuad("{\"pbrMetallicRoughness\":{\"baseColorTexture\":{\"index\":0,\"extensions\":"
-                "{\"KHR_texture_transform\":{\"offset\":[0.5,0]}}}}}");
-            package.Doc.Used = "[\"KHR_texture_transform\"]";
-            passed &= ExpectReject(fixture, "R-TEXXFORM", package, "KHR_texture_transform");
-        }
-        const std::pair<const char*, const char*> materialExtensions[] = {
-            { "KHR_materials_clearcoat", "{\"clearcoatFactor\":1.0}" },
-            { "KHR_materials_transmission", "{\"transmissionFactor\":0.5}" },
-            { "KHR_materials_specular", "{\"specularFactor\":0.5}" },
-            { "KHR_materials_ior", "{\"ior\":1.4}" },
-            { "KHR_materials_sheen", "{\"sheenRoughnessFactor\":0.5}" },
-            { "KHR_materials_unlit", "{}" },
-            { "KHR_materials_pbrSpecularGlossiness", "{\"glossinessFactor\":0.5}" },
-            { "KHR_materials_emissive_strength", "{\"emissiveStrength\":2.0}" },
-            { "KHR_materials_iridescence", "{\"iridescenceFactor\":1.0}" },
-            { "KHR_materials_anisotropy", "{\"anisotropyStrength\":0.5}" } };
-        for (const auto& [extension, body] : materialExtensions)
-            passed &= ExpectReject(fixture, std::string("R-MATEXT ") + extension, WithMaterialExtension(extension, body),
-                "unsupported material extension");
-        for (const char* mode : { "1", "5" })
+        for (const char* mode : { "0", "1", "3" })
         {
             Package package = MakeQuadPackage(-1, true, true, std::string(",\"mode\":") + mode);
             passed &= ExpectReject(fixture, std::string("R-MODE ") + mode, package, "only triangle primitives are supported");
@@ -1349,34 +1332,16 @@ namespace
         {
             Package package;
             Gltf& doc = package.Doc;
-            doc.Materials = { "{\"name\":\"A\"}", "{\"name\":\"B\",\"extensions\":{\"KHR_materials_unlit\":{}}}" };
+            doc.Materials = { "{\"name\":\"A\"}", "{\"name\":\"B\",\"pbrMetallicRoughness\":{\"baseColorTexture\":{\"index\":0}}}" };
+            doc.Textures = { "{}" };
             doc.Meshes.push_back("{\"primitives\":[" + AddPrimitive(doc, kQuadPositions, &kQuadNormals, &kQuadUv, kQuadIndices, 0)
                 + "," + AddPrimitive(doc, kQuadPositions, &kQuadNormals, &kQuadUv, kQuadIndices, 1) + "]}");
             doc.Nodes.push_back("{\"mesh\":0}");
-            passed &= ExpectReject(fixture, "R-SECONDMAT", package, "material \"B\": unsupported material extension");
+            passed &= ExpectReject(fixture, "R-SECONDMAT", package, "material \"B\": base color texture has no PNG or JPEG image source");
         }
         passed &= ExpectReject(fixture, "R-TOOMANYMAT", ManyMaterials(257), "more than 256 materials");
         passed &= ExpectReject(fixture, "R-NOUV with a texture", TexturedQuad(kBaseColorMaterial, {}, false),
             "textured material requires TEXCOORD_0");
-        {
-            Package package;
-            Gltf& doc = package.Doc;
-            const std::vector<float> tint(16, 0.5f);
-            std::string primitive = AddPrimitive(doc, kQuadPositions, &kQuadNormals, &kQuadUv, kQuadIndices);
-            primitive = WithAttribute(primitive, "COLOR_0", doc.AddFloats(tint, "VEC4", 4));
-            doc.Meshes.push_back("{\"primitives\":[" + primitive + "]}");
-            doc.Nodes.push_back("{\"mesh\":0}");
-            passed &= ExpectReject(fixture, "R-COLOR0 tint", package, "COLOR_0 vertex tint is not supported");
-        }
-        {
-            Package package;
-            Gltf& doc = package.Doc;
-            const std::string primitive = WithAttribute(AddPrimitive(doc, kQuadPositions, &kQuadNormals, &kQuadUv, kQuadIndices),
-                "JOINTS_0", 0);
-            doc.Meshes.push_back("{\"primitives\":[" + primitive + "]}");
-            doc.Nodes.push_back("{\"mesh\":0}");
-            passed &= ExpectReject(fixture, "R-JOINTS", package, "skinned vertex attributes are not supported");
-        }
         {
             Package package;
             Gltf& doc = package.Doc;
@@ -1390,19 +1355,16 @@ namespace
         }
         passed &= ExpectReject(fixture, "R-TEXCOORD1",
             TexturedQuad("{\"pbrMetallicRoughness\":{\"baseColorTexture\":{\"index\":0,\"texCoord\":1}}}"),
-            "TEXCOORD set other than 0");
+            "textured material requires TEXCOORD_1");
         const std::pair<const char*, const char*> samplers[] = {
-            { "R-SAMPLER mirrored repeat", "{\"wrapS\":33648,\"wrapT\":33648}" },
-            { "R-SAMPLER mixed wrap", "{\"wrapS\":33071,\"wrapT\":10497}" },
-            { "R-SAMPLER nearest magnify with linear minify", "{\"magFilter\":9728,\"minFilter\":9987}" },
-            { "R-SAMPLER linear magnify with nearest minify", "{\"magFilter\":9729,\"minFilter\":9984}" } };
+            { "R-SAMPLER unknown wrap", "{\"wrapS\":10497,\"wrapT\":12345}" },
+            { "R-SAMPLER unknown magnify", "{\"magFilter\":9987}" },
+            { "R-SAMPLER unknown minify", "{\"magFilter\":9729,\"minFilter\":12345}" } };
         for (const auto& [label, sampler] : samplers)
             passed &= ExpectReject(fixture, label, TexturedQuad(kBaseColorMaterial, sampler), "unsupported texture sampler");
         {
             Package package = MakeQuadPackage();
             package.Doc.Scene.clear();
-            package.Doc.Scenes = "[{\"nodes\":[0]},{\"nodes\":[0]}]";
-            passed &= ExpectReject(fixture, "R-SCENE two scenes without a default", package, "no default scene");
             package.Doc.Scenes.clear();
             passed &= ExpectReject(fixture, "R-SCENE zero scenes", package, "no default scene");
         }
@@ -1420,26 +1382,6 @@ namespace
             std::string error;
             passed &= Check(!CreateSnapshot(fixture, package, snapshot, error) && Contains(error, "glTF structure is invalid"),
                 "an unreachable node cycle is rejected");
-        }
-        {
-            Package package = MakeQuadPackage(0);
-            Gltf& doc = package.Doc;
-            doc.AddImage(PngOf(2, 2, std::vector<Pixel>(4, Pixel { 1, 2, 3, 255 })), "image/png");
-            doc.AddImage(PngOf(4, 2, std::vector<Pixel>(8, Pixel { 1, 2, 3, 255 })), "image/png");
-            doc.Textures = { "{\"source\":0}", "{\"source\":1}" };
-            doc.Materials.push_back("{\"pbrMetallicRoughness\":{\"metallicRoughnessTexture\":{\"index\":0}},"
-                "\"occlusionTexture\":{\"index\":1}}");
-            passed &= ExpectReject(fixture, "R-ORM-DIMS", package, "differ in size");
-        }
-        {
-            Package package = MakeQuadPackage(0);
-            Gltf& doc = package.Doc;
-            doc.AddImage(PngOf(2, 2, std::vector<Pixel>(4, Pixel { 1, 2, 3, 255 })), "image/png");
-            doc.Samplers = { "{\"wrapS\":33071,\"wrapT\":33071}" };
-            doc.Textures = { "{\"source\":0}", "{\"source\":0,\"sampler\":0}" };
-            doc.Materials.push_back("{\"pbrMetallicRoughness\":{\"metallicRoughnessTexture\":{\"index\":0}},"
-                "\"occlusionTexture\":{\"index\":1}}");
-            passed &= ExpectReject(fixture, "R-ORM-SAMPLERS", package, "use different samplers");
         }
         {
             Package package = MakeQuadPackage(0);
@@ -1600,8 +1542,369 @@ namespace
             PrepareFixture(fixture, package, prepared);
             if (Expect(prepared, "interleaved position and normal view"))
                 passed &= Check(prepared.Package.Mesh.Vertices.size() == 4
-                    && NearVertex(prepared.Package.Mesh.Vertices[2], { 1, 1, 0 }, { 0, 0, 1 }, { 0, 0 }),
+                    && NearVertex(InGltfSpace(prepared.Package.Mesh).Vertices[2], { 1, 1, 0 }, { 0, 0, 1 }, { 0, 0 }),
                     "interleaved view bakes the per-vertex positions and normals");
+            else
+                passed = false;
+        }
+        return passed;
+    }
+
+    // ---------------------------------------------------------------- tolerated content
+    bool HasNotice(const FabGltfPreparedPackage& package, std::string_view text)
+    {
+        return std::any_of(package.Notices.begin(), package.Notices.end(),
+            [text](const std::string& notice) { return Contains(notice, text); });
+    }
+
+    bool UvIs(const MeshArtifactVertex& vertex, double u, double v)
+    {
+        return Near(vertex.UV[0], u) && Near(vertex.UV[1], v);
+    }
+
+    std::string MaterialWithExtensions(std::string_view name, std::string_view extensions, std::string_view more = {})
+    {
+        return "{\"name\":\"" + std::string(name) + "\"," + std::string(more) + "\"extensions\":{" + std::string(extensions) + "}}";
+    }
+
+    bool ToleratedMaterialFixtures(ScopedFixtureRoot& fixture)
+    {
+        bool passed = true;
+        {
+            // Listed as required, because a material extension never makes the shape wrong.
+            Package package = MakeQuadPackage(0);
+            package.Doc.Materials.push_back(MaterialWithExtensions("Lamp", "\"KHR_materials_emissive_strength\":{\"emissiveStrength\":7.5}",
+                "\"emissiveFactor\":[1,0.5,0],"));
+            package.Doc.Used = package.Doc.Required = "[\"KHR_materials_emissive_strength\"]";
+            Prepared prepared;
+            PrepareFixture(fixture, package, prepared);
+            if (Expect(prepared, "emissive strength"))
+                passed &= Check(Near(prepared.Package.Materials[0].EmissiveStrength, 7.5)
+                    && Near(prepared.Package.Materials[0].EmissiveColor.Y, 0.5) && prepared.Package.Notices.empty(),
+                    "emissive strength reaches the material and is no difference");
+            else
+                passed = false;
+        }
+        {
+            Package package = TexturedQuad(MaterialWithExtensions("Sign", "\"KHR_materials_unlit\":{}",
+                "\"emissiveFactor\":[1,1,1],\"normalTexture\":{\"index\":0},\"pbrMetallicRoughness\":"
+                "{\"baseColorFactor\":[0.25,0.5,1,1],\"baseColorTexture\":{\"index\":0}},"));
+            package.Doc.Used = "[\"KHR_materials_unlit\"]";
+            Prepared prepared;
+            PrepareFixture(fixture, package, prepared);
+            if (Expect(prepared, "unlit"))
+            {
+                const MaterialAsset& material = prepared.Package.Materials[0];
+                passed &= Check(material.ShadingModel == MaterialShadingModel::Unlit && Near(material.BaseColor.X, 0.25)
+                    && material.Textures.BaseColor != kInvalidAssetHandle && material.Textures.Normal == kInvalidAssetHandle
+                    && Near(material.EmissiveColor.X, 0), "an unlit material keeps only its base colour");
+            }
+            else
+                passed = false;
+        }
+        const std::tuple<const char*, const char*, const char*, const char*> ignored[] = {
+            { "KHR_materials_clearcoat", "{\"clearcoatFactor\":1.0}", "{\"clearcoatFactor\":0}", "clear coat" },
+            { "KHR_materials_transmission", "{\"transmissionFactor\":0.5}", "{}", "glass is drawn solid" },
+            { "KHR_materials_specular", "{\"specularFactor\":0.5}", "{}", "reflection strength" },
+            { "KHR_materials_ior", "{\"ior\":1.4}", "{\"ior\":1.5}", "reflection strength" },
+            { "KHR_materials_sheen", "{\"sheenColorFactor\":[1,0,0]}", "{}", "sheen" },
+            { "KHR_materials_volume", "{\"thicknessFactor\":1}", "{}", "thickness of glass" },
+            { "KHR_materials_iridescence", "{\"iridescenceFactor\":1.0}", "{}", "iridescence" },
+            { "KHR_materials_diffuse_transmission", "{\"diffuseTransmissionFactor\":1.0}", "{}", "thin parts" },
+            { "KHR_materials_dispersion", "{\"dispersion\":1.0}", "{}", "colour splitting" },
+            { "KHR_materials_anisotropy", "{\"anisotropyStrength\":0.5}", "{}", "highlights" },
+            { "KHR_materials_made_up", "{\"x\":1}", nullptr, "KHR_materials_made_up" } };
+        for (const auto& [extension, body, neutral, notice] : ignored)
+            for (const char* value : { body, neutral })
+            {
+                if (!value)
+                    continue;
+                Package package = MakeQuadPackage(0);
+                package.Doc.Materials.push_back(MaterialWithExtensions("Paint", "\"" + std::string(extension) + "\":" + value,
+                    "\"pbrMetallicRoughness\":{\"baseColorFactor\":[0.5,0.25,0.125,1],\"metallicFactor\":0.5,\"roughnessFactor\":0.75},"));
+                package.Doc.Used = "[\"" + std::string(extension) + "\"]";
+                Prepared prepared;
+                PrepareFixture(fixture, package, prepared);
+                if (!Expect(prepared, extension))
+                {
+                    passed = false;
+                    continue;
+                }
+                const MaterialAsset& material = prepared.Package.Materials[0];
+                passed &= Check(Near(material.BaseColor.X, 0.5) && Near(material.Metallic, 0.5) && Near(material.Roughness, 0.75),
+                    std::string(extension) + " leaves the standard values alone");
+                passed &= Check(value == body ? prepared.Package.Notices.size() == 1 && HasNotice(prepared.Package, notice)
+                        && HasNotice(prepared.Package, ": \"Paint\"") : prepared.Package.Notices.empty(),
+                    std::string(extension) + (value == body ? " is announced with its material" : " without effect is not announced"));
+            }
+        for (const bool standardToo : { false, true })
+        {
+            Package package = TexturedQuad(MaterialWithExtensions("Old", "\"KHR_materials_pbrSpecularGlossiness\":"
+                "{\"diffuseFactor\":[0.5,0.25,1,1],\"diffuseTexture\":{\"index\":0},\"glossinessFactor\":0.75}",
+                standardToo ? "\"pbrMetallicRoughness\":{\"metallicFactor\":0.125}," : ""));
+            package.Doc.Used = "[\"KHR_materials_pbrSpecularGlossiness\"]";
+            Prepared prepared;
+            PrepareFixture(fixture, package, prepared);
+            if (!Expect(prepared, "specular-glossiness"))
+            {
+                passed = false;
+                continue;
+            }
+            const MaterialAsset& material = prepared.Package.Materials[0];
+            passed &= Check(standardToo
+                    ? Near(material.Metallic, 0.125) && material.Textures.BaseColor == kInvalidAssetHandle
+                    : Near(material.BaseColor.X, 0.5) && Near(material.BaseColor.Y, 0.25) && Near(material.Metallic, 0)
+                        && Near(material.Roughness, 0.25) && material.Textures.BaseColor != kInvalidAssetHandle,
+                "specular-glossiness becomes a non-metal unless the file has a standard version");
+            passed &= Check(HasNotice(prepared.Package, "specular-glossiness"), "specular-glossiness is announced");
+        }
+        const std::tuple<const char*, MaterialTextureSampler, const char*> samplers[] = {
+            { "{\"wrapS\":33648,\"wrapT\":33648}", MaterialTextureSampler::LinearWrap, "mirrored" },
+            { "{\"wrapS\":33071,\"wrapT\":10497}", MaterialTextureSampler::LinearWrap, "one direction" },
+            { "{\"magFilter\":9728,\"minFilter\":9987}", MaterialTextureSampler::PointWrap, "filtering" },
+            { "{\"magFilter\":9729,\"minFilter\":9984,\"wrapS\":33071,\"wrapT\":33071}", MaterialTextureSampler::LinearClamp, "filtering" } };
+        for (const auto& [sampler, mapped, notice] : samplers)
+        {
+            Prepared prepared;
+            PrepareFixture(fixture, TexturedQuad(kBaseColorMaterial, sampler), prepared);
+            passed &= Expect(prepared, sampler) && Check(prepared.Package.Materials[0].Samplers.BaseColor == mapped
+                && prepared.Package.Notices.size() == 1 && HasNotice(prepared.Package, notice), std::string("sampler is simplified: ") + sampler);
+        }
+        {
+            // Roughness 2x1, occlusion 1x2 with another wrap: 2x2 after the resize, by hand.
+            Package package = MakeQuadPackage(0);
+            Gltf& doc = package.Doc;
+            doc.AddImage(PngOf(2, 1, { { 9, 10, 20, 255 }, { 9, 30, 40, 255 } }), "image/png");
+            doc.AddImage(PngOf(1, 2, { { 100, 1, 1, 255 }, { 200, 1, 1, 255 } }), "image/png");
+            doc.Samplers = { "{\"wrapS\":33071,\"wrapT\":33071}" };
+            doc.Textures = { "{\"source\":0,\"sampler\":0}", "{\"source\":1}" };
+            doc.Materials.push_back("{\"pbrMetallicRoughness\":{\"metallicRoughnessTexture\":{\"index\":0}},"
+                "\"occlusionTexture\":{\"index\":1}}");
+            Prepared prepared;
+            PrepareFixture(fixture, package, prepared);
+            if (Expect(prepared, "occlusion of another size"))
+                passed &= CheckTexture(prepared.Package, prepared.Declaration, TextureRole::Orm, "texture.orm", TextureColorSpace::Linear,
+                    2, 2, 2, Flatten({ { 100, 10, 20, 255 }, { 100, 30, 40, 255 }, { 200, 10, 20, 255 }, { 200, 30, 40, 255 } }), "resized ORM")
+                    && Check(prepared.Package.Materials[0].Samplers.Orm == MaterialTextureSampler::LinearClamp
+                        && HasNotice(prepared.Package, "different sizes") && HasNotice(prepared.Package, "tiling and filtering"),
+                        "the resize and the shared sampler are announced");
+            else
+                passed = false;
+        }
+        return passed;
+    }
+
+    bool ToleratedMappingFixtures(ScopedFixtureRoot& fixture)
+    {
+        bool passed = true;
+        const std::string transform = ",\"extensions\":{\"KHR_texture_transform\":{\"offset\":[0.5,0.25],\"rotation\":1.5707963267948966,\"scale\":[2,3]}}";
+        {
+            // By hand from the extension: (u,v) -> (0.5 + 3v, 0.25 - 2u) for a quarter turn.
+            Package package = TexturedQuad("{\"pbrMetallicRoughness\":{\"baseColorTexture\":{\"index\":0" + transform + "}},"
+                "\"normalTexture\":{\"index\":0" + transform + "}}");
+            package.Doc.Used = package.Doc.Required = "[\"KHR_texture_transform\"]";
+            Prepared prepared;
+            PrepareFixture(fixture, package, prepared);
+            if (Expect(prepared, "texture transform"))
+            {
+                const std::vector<MeshArtifactVertex>& vertices = prepared.Package.Mesh.Vertices;
+                passed &= Check(vertices.size() == 4 && UvIs(vertices[0], 0.5, 0.25) && UvIs(vertices[1], 0.5, -1.75)
+                    && UvIs(vertices[2], 3.5, -1.75) && UvIs(vertices[3], 3.5, 0.25), "the transform is baked into the UVs");
+                // u grows towards +Y of the quad after the turn.
+                passed &= Check(Near(vertices[0].Tangent[0], 0, 1e-5) && Near(vertices[0].Tangent[1], 1, 1e-5),
+                    "tangents follow the turned texture");
+                passed &= Check(prepared.Package.Notices.empty() && prepared.Package.Materials[0].Textures.Normal != kInvalidAssetHandle,
+                    "one transform for every texture loses nothing");
+            }
+            else
+                passed = false;
+        }
+        {
+            // The extension's own example: "only the lower left quadrant of the source image".
+            Package package = TexturedQuad("{\"pbrMetallicRoughness\":{\"baseColorTexture\":{\"index\":0,\"extensions\":{\"KHR_texture_transform\":"
+                "{\"offset\":[0,1],\"rotation\":1.57079632679,\"scale\":[0.5,0.5]}}}}}");
+            package.Doc.Used = "[\"KHR_texture_transform\"]";
+            Prepared prepared;
+            PrepareFixture(fixture, package, prepared);
+            if (Expect(prepared, "texture transform example"))
+                for (const MeshArtifactVertex& vertex : prepared.Package.Mesh.Vertices)
+                    passed &= Check(vertex.UV[0] >= -1e-6f && vertex.UV[0] <= 0.500001f && vertex.UV[1] >= 0.499999f && vertex.UV[1] <= 1.000001f,
+                        "the extension's example stays in the lower left quadrant");
+            else
+                passed = false;
+        }
+        {
+            // The base colour is placed by TEXCOORD_1; everything still on TEXCOORD_0 cannot be.
+            Package package = MakeQuadPackage(0);
+            Gltf& doc = package.Doc;
+            const int second = doc.AddFloats({ 0.25f, 0, 0.5f, 0, 0.5f, 0.75f, 0.25f, 0.75f }, "VEC2", 2);
+            doc.Meshes[0].insert(doc.Meshes[0].find("\"POSITION\""), "\"TEXCOORD_1\":" + std::to_string(second) + ",");
+            doc.AddImage(PngOf(2, 1, { { 9, 51, 0, 255 }, { 9, 153, 255, 255 } }), "image/png");
+            doc.Textures = { "{\"source\":0}" };
+            doc.Materials.push_back("{\"name\":\"Wall\",\"pbrMetallicRoughness\":{\"baseColorTexture\":{\"index\":0,\"texCoord\":1},"
+                "\"metallicRoughnessTexture\":{\"index\":0},\"roughnessFactor\":0.5},\"normalTexture\":{\"index\":0},"
+                "\"emissiveTexture\":{\"index\":0},\"emissiveFactor\":[1,1,1],\"occlusionTexture\":{\"index\":0}}");
+            Prepared prepared;
+            PrepareFixture(fixture, package, prepared);
+            if (Expect(prepared, "second UV set"))
+            {
+                const MaterialAsset& material = prepared.Package.Materials[0];
+                passed &= Check(UvIs(prepared.Package.Mesh.Vertices[2], 0.5, 0.75), "the UVs come from the set the base colour names");
+                // Averages by hand: roughness (51+153)/2/255 = 0.4 of 0.5, metallic 0.5.
+                passed &= Check(Near(material.Roughness, 0.2, 1e-5) && Near(material.Metallic, 0.5, 1e-5)
+                    && material.Textures.Orm == kInvalidAssetHandle, "the roughness texture becomes its average");
+                passed &= Check(material.Textures.Normal == kInvalidAssetHandle && material.Textures.Emissive == kInvalidAssetHandle
+                    && Near(material.EmissiveColor.X, 0) && prepared.Package.Notices.size() == 4
+                    && HasNotice(prepared.Package, "occlusion texture is left out") && HasNotice(prepared.Package, "\"Wall\""),
+                    "textures that would land in the wrong place are left out and named");
+            }
+            else
+                passed = false;
+        }
+        for (const bool uniform : { true, false })
+        {
+            Package package = MakeQuadPackage(0);
+            Gltf& doc = package.Doc;
+            const float last = uniform ? 0.5f : 1.0f;
+            const int color = doc.AddFloats({ 0.5f, 0.25f, 0, 1, 0.5f, 0.25f, 0, 1, last, 0.25f, 0, 1, last, 0.25f, 0, 1 }, "VEC4", 4);
+            doc.Meshes[0].insert(doc.Meshes[0].find("\"POSITION\""), "\"COLOR_0\":" + std::to_string(color) + ",");
+            doc.Materials.push_back("{\"pbrMetallicRoughness\":{\"baseColorFactor\":[0.5,1,1,1]}}");
+            Prepared prepared;
+            PrepareFixture(fixture, package, prepared);
+            if (Expect(prepared, "vertex colours"))
+                passed &= Check(Near(prepared.Package.Materials[0].BaseColor.X, uniform ? 0.25 : 0.375, 1e-6)
+                    && Near(prepared.Package.Materials[0].BaseColor.Y, 0.25) && Near(prepared.Package.Materials[0].BaseColor.Z, 0)
+                    && HasNotice(prepared.Package, "painted on the vertices") == !uniform,
+                    "vertex colours become the material colour, exactly when they are all equal");
+            else
+                passed = false;
+        }
+        return passed;
+    }
+
+    bool ToleratedSceneFixtures(ScopedFixtureRoot& fixture)
+    {
+        bool passed = true;
+        const auto imports = [&fixture, &passed](std::string_view label, const Package& package, std::string_view notice, Prepared& prepared)
+        {
+            PrepareFixture(fixture, package, prepared);
+            const bool good = Expect(prepared, label)
+                && Check(prepared.Package.Mesh.Vertices.size() == 4 && UvIs(prepared.Package.Mesh.Vertices[2], 1, 1)
+                    && Near(prepared.Package.Mesh.Vertices[2].Position[0], -1), std::string(label) + " keeps the static shape")
+                && Check(notice.empty() ? prepared.Package.Notices.empty() : HasNotice(prepared.Package, notice),
+                    std::string(label) + " says what was left out");
+            passed &= good;
+            return good;
+        };
+        {
+            Package package = MakeQuadPackage();
+            const int input = package.Doc.AddFloats({ 0.0f }, "SCALAR", 1);
+            const int output = package.Doc.AddFloats({ 1.0f, 2.0f, 3.0f }, "VEC3", 3);
+            package.Doc.Extra = "\"animations\":[{\"samplers\":[{\"input\":" + std::to_string(input) + ",\"output\":"
+                + std::to_string(output) + "}],\"channels\":[{\"sampler\":0,\"target\":{\"node\":0,\"path\":\"translation\"}}]}],"
+                "\"skins\":[{\"joints\":[0]}]";
+            Prepared prepared;
+            imports("animation and an unused skin", package, "animations are left out", prepared);
+        }
+        {
+            Package package = MakeQuadPackage(-1, true, true, ",\"targets\":[{\"POSITION\":0}]");
+            package.Doc.Meshes[0].insert(package.Doc.Meshes[0].size() - 1, ",\"weights\":[0.5]");
+            Prepared prepared;
+            imports("morph targets", package, "base shape is used", prepared);
+        }
+        {
+            Package package = MakeQuadPackage(-1, true, true,
+                ",\"extensions\":{\"KHR_draco_mesh_compression\":{\"bufferView\":0,\"attributes\":{\"POSITION\":0}}}");
+            package.Doc.BufferViews.push_back("{\"buffer\":0,\"byteOffset\":0,\"byteLength\":4,\"extensions\":{\"EXT_meshopt_compression\":"
+                "{\"buffer\":0,\"byteOffset\":0,\"byteLength\":4,\"byteStride\":4,\"count\":1,\"mode\":\"ATTRIBUTES\"}}}");
+            package.Doc.Used = "[\"KHR_draco_mesh_compression\",\"EXT_meshopt_compression\"]";
+            Prepared prepared;
+            imports("optional compression with plain geometry", package, {}, prepared);
+        }
+        {
+            Package package = MakeQuadPackage();
+            package.Doc.Meshes[0] = WithAttribute(package.Doc.Meshes[0], "JOINTS_0", 0);
+            package.Doc.Used = "[\"EXT_foo\"]";
+            Prepared prepared;
+            imports("joints without a skeleton and an unknown optional extension", package, "EXT_foo", prepared);
+        }
+        {
+            Package package = MakeQuadPackage();
+            package.Doc.Scene.clear();
+            package.Doc.Scenes = "[{\"nodes\":[0]},{\"nodes\":[1]}]";
+            package.Doc.Nodes.push_back("{}");
+            Prepared prepared;
+            imports("two scenes without a default", package, "several scenes", prepared);
+        }
+        {
+            Package package = MakeQuadPackage();
+            package.Doc.Nodes.push_back("{\"mesh\":0,\"scale\":[0,0,0]}");
+            package.Doc.Nodes.push_back("{\"mesh\":1}");
+            package.Doc.Meshes.push_back("{\"primitives\":[{\"attributes\":{\"POSITION\":0},\"mode\":1}]}");
+            package.Doc.Scenes = "[{\"nodes\":[0,1,2]}]";
+            Prepared prepared;
+            if (imports("a hidden part and loose lines", package, "zero size", prepared))
+                passed &= Check(HasNotice(prepared.Package, "points and lines") && prepared.Package.PrimitiveInstanceCount == 1,
+                    "only the visible part is kept");
+        }
+        // Strip 0,1,3,2 and fan 0,1,2,3 are the same quad; the orders come from the glTF specification.
+        const std::tuple<const char*, std::vector<u32>, std::vector<u32>> modes[] = {
+            { "5", { 0, 1, 3, 2 }, { 0, 1, 3, 1, 2, 3 } }, { "6", { 0, 1, 2, 3 }, { 1, 2, 0, 2, 3, 0 } } };
+        for (const auto& [mode, source, expected] : modes)
+        {
+            Package package;
+            package.Doc.Meshes.push_back("{\"primitives\":[" + AddPrimitive(package.Doc, kQuadPositions, &kQuadNormals, &kQuadUv,
+                source, -1, std::string(",\"mode\":") + mode) + "]}");
+            package.Doc.Nodes.push_back("{\"mesh\":0}");
+            Prepared prepared;
+            if (imports(std::string("primitive mode ") + mode, package, {}, prepared))
+                passed &= Check(InGltfSpace(prepared.Package.Mesh).Indices == expected && prepared.Package.TriangleCount == 2,
+                    std::string("primitive mode ") + mode + " becomes separate triangles with the same winding");
+        }
+        {
+            // A visible triangle, a zero-area one and a vertex nothing uses, all without normals.
+            Package package;
+            const std::vector<float> positions { 0, 0, 0, 1, 0, 0, 0, 1, 0, 5, 5, 5 };
+            package.Doc.Meshes.push_back("{\"primitives\":[" + AddPrimitive(package.Doc, positions, nullptr, nullptr, { 0, 1, 2, 0, 1, 1 }) + "]}");
+            package.Doc.Nodes.push_back("{\"mesh\":0}");
+            Prepared prepared;
+            PrepareFixture(fixture, package, prepared);
+            if (Expect(prepared, "a zero-area triangle without normals"))
+                for (size_t corner = 0; corner < 3; ++corner)
+                    passed &= Check(Near(prepared.Package.Mesh.Vertices[prepared.Package.Mesh.Indices[corner]].Normal[2], 1),
+                        "the visible triangle still faces +Z");
+            else
+                passed = false;
+        }
+        {
+            // KHR_mesh_quantization: SHORT positions, normalized BYTE normals, unnormalized SHORT UVs.
+            Package package;
+            Gltf& doc = package.Doc;
+            const auto shorts = [](std::initializer_list<int> values)
+            {
+                Bytes data;
+                for (const int value : values)
+                {
+                    data.push_back(static_cast<u8>(value & 0xff));
+                    data.push_back(static_cast<u8>((value >> 8) & 0xff));
+                }
+                return data;
+            };
+            const int positions = doc.AddAccessor(doc.AddView(shorts({ 0, 0, 0, 0, -8, 0, 0, 0, -8, 4, 0, 0, 0, 4, 0, 0 })), 5122, 4, "VEC3");
+            doc.BufferViews.back().insert(doc.BufferViews.back().size() - 1, ",\"byteStride\":8");
+            const int normals = doc.AddAccessor(doc.AddView({ 0, 0, 0x81, 0, 0, 0, 0x81, 0, 0, 0, 0x81, 0, 0, 0, 0x81, 0 }), 5120, 4, "VEC3", ",\"normalized\":true");
+            doc.BufferViews.back().insert(doc.BufferViews.back().size() - 1, ",\"byteStride\":4");
+            const int uvs = doc.AddAccessor(doc.AddView(shorts({ 0, 0, 2, 0, 2, 3, 0, 3 })), 5122, 4, "VEC2");
+            doc.Meshes.push_back("{\"primitives\":[{\"attributes\":{\"POSITION\":" + std::to_string(positions) + ",\"NORMAL\":" + std::to_string(normals)
+                + ",\"TEXCOORD_0\":" + std::to_string(uvs) + "},\"indices\":" + std::to_string(doc.AddIndices(kQuadIndices)) + "}]}");
+            doc.Nodes.push_back("{\"mesh\":0,\"scale\":[0.5,0.5,0.5]}");
+            passed &= ExpectReject(fixture, "R-QUANTIZED not declared", package, "POSITION must be a FLOAT VEC3");
+            doc.Used = doc.Required = "[\"KHR_mesh_quantization\"]";
+            Prepared prepared;
+            PrepareFixture(fixture, package, prepared);
+            if (Expect(prepared, "quantized geometry"))
+                passed &= Check(prepared.Package.Mesh.Vertices.size() == 4
+                    && NearVertex(InGltfSpace(prepared.Package.Mesh).Vertices[2], { -4, 2, 0 }, { 0, 0, -1 }, { 2, 3 }), "quantized values are decoded");
             else
                 passed = false;
         }
@@ -2434,6 +2737,7 @@ namespace SpiralTests
         bool passed = true;
         passed &= GeometryTransformChain(fixture);
         passed &= GeometryExplicitMatrix(fixture);
+        passed &= GeometryIsNotMirroredInTheEngine(fixture);
         passed &= GeometryMirroredNodeFlipsWinding(fixture);
         passed &= GeometryDerivedNormalsAreAreaWeighted(fixture);
         passed &= GeometryInstancedMeshAndSharedMaterial(fixture);
@@ -2456,6 +2760,22 @@ namespace SpiralTests
         passed &= MaterialAllRoles(fixture);
         passed &= MaterialExternalFilesAndJpeg(fixture);
         passed &= MaterialOrmPacking(fixture);
+        return passed;
+    }
+
+    bool TestFabGltfPrepareAcceptsOptionalContentAndNamesWhatIsLost()
+    {
+#if !defined(GE_PLATFORM_LINUX) && !defined(GE_PLATFORM_WINDOWS)
+        SpiralTests::ReportSkipped("local package snapshots are implemented only on Windows and Linux");
+        return true;
+#endif
+        ScopedFixtureRoot fixture;
+        if (!Check(fixture.IsReady(), "fixture root is available"))
+            return false;
+        bool passed = true;
+        passed &= ToleratedMaterialFixtures(fixture);
+        passed &= ToleratedMappingFixtures(fixture);
+        passed &= ToleratedSceneFixtures(fixture);
         return passed;
     }
 
