@@ -24,6 +24,8 @@ function Require-Marker([string]$Log, [string]$Pattern, [string]$Description) {
 $process = $null
 try {
     $quotedShaderArgument = '"--viewport-shader-path=' + $copy + '"'
+    . (Join-Path $PSScriptRoot "InvokeBoundedProcess.ps1")
+    Wait-VrClosed "Live D3D12 pipeline rebuild"
     $process = Start-Process -FilePath $Editor -ArgumentList @(
         "--live-d3d12-pipeline-rebuild-smoke",
         "--smooth-frametime-candidate-smoke",
