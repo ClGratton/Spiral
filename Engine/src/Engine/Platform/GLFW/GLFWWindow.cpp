@@ -6,7 +6,23 @@
 #include "Engine/Events/MouseEvent.h"
 #include "Engine/Platform/InputTranslation.h"
 
+#if defined(_WIN32)
+    #ifndef WIN32_LEAN_AND_MEAN
+        #define WIN32_LEAN_AND_MEAN
+    #endif
+    #ifndef NOMINMAX
+        #define NOMINMAX
+    #endif
+    #include <Windows.h>
+    #include <crtdbg.h>
+    #include <cstdlib>
+#endif
+
 #include <GLFW/glfw3.h>
+#if defined(_WIN32)
+    #define GLFW_EXPOSE_NATIVE_WIN32
+    #include <GLFW/glfw3native.h>
+#endif
 
 #include <stdexcept>
 #include <string>
@@ -32,6 +48,23 @@ namespace Engine
         {
             Log::Error("GLFW error ", error, ": ", description);
         }
+
+#if defined(_WIN32)
+        // Covers every window of this thread, including ImGui detached panels:
+        // new top-level windows go to the bottom of the z-order and activation is refused.
+        LRESULT CALLBACK BackgroundWindowHook(int code, WPARAM wParam, LPARAM lParam)
+        {
+            if (code == HCBT_CREATEWND)
+            {
+                CBT_CREATEWNDW* create = reinterpret_cast<CBT_CREATEWNDW*>(lParam);
+                if (!(create->lpcs->style & WS_CHILD))
+                    create->hwndInsertAfter = HWND_BOTTOM;
+            }
+            else if (code == HCBT_ACTIVATE)
+                return 1;
+            return CallNextHookEx(nullptr, code, wParam, lParam);
+        }
+#endif
     }
 
     GLFWWindow::GLFWWindow(WindowSpecification specification)
@@ -89,6 +122,29 @@ namespace Engine
             glfwWindowHint(GLFW_CLIENT_API, GLFW_NO_API);
         }
 
+        const int focus = m_Specification.Background ? GLFW_FALSE : GLFW_TRUE;
+        glfwWindowHint(GLFW_FOCUSED, focus);
+        glfwWindowHint(GLFW_FOCUS_ON_SHOW, focus);
+#if defined(_WIN32)
+        if (m_Specification.Background)
+        {
+            static const HHOOK hook = SetWindowsHookExW(WH_CBT, BackgroundWindowHook, nullptr, GetCurrentThreadId());
+            if (!hook)
+                throw std::runtime_error("Could not install the background-window hook");
+            // A CRT assert or crash dialog would block the run and take focus: report to stderr instead.
+            SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX);
+            _set_error_mode(_OUT_TO_STDERR);
+            _set_abort_behavior(0, _WRITE_ABORT_MSG | _CALL_REPORTFAULT);
+            _CrtSetReportMode(_CRT_ASSERT, _CRTDBG_MODE_FILE);
+            _CrtSetReportFile(_CRT_ASSERT, _CRTDBG_FILE_STDERR);
+            _CrtSetReportMode(_CRT_ERROR, _CRTDBG_MODE_FILE);
+            _CrtSetReportFile(_CRT_ERROR, _CRTDBG_FILE_STDERR);
+            // Created hidden, then shown at the bottom of the z-order below.
+            glfwWindowHint(GLFW_VISIBLE, GLFW_FALSE);
+            Log::Info("Automated run: window opens in the background without focus");
+        }
+#endif
+
         m_Window = glfwCreateWindow(static_cast<int>(m_Data.Width), static_cast<int>(m_Data.Height), m_Data.Title.c_str(), nullptr, nullptr);
         if (!m_Window)
         {
@@ -97,6 +153,16 @@ namespace Engine
             throw std::runtime_error("Could not create GLFW window");
         }
         ++s_GLFWWindowCount;
+
+#if defined(_WIN32)
+        if (m_Specification.Background)
+        {
+            const HWND handle = glfwGetWin32Window(m_Window);
+            SetWindowLongPtrW(handle, GWL_EXSTYLE, GetWindowLongPtrW(handle, GWL_EXSTYLE) | WS_EX_NOACTIVATE | WS_EX_APPWINDOW);
+            SetWindowPos(handle, HWND_BOTTOM, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW);
+        }
+        glfwWindowHint(GLFW_VISIBLE, GLFW_TRUE);
+#endif
 
         if (m_UsesOpenGLContext)
         {

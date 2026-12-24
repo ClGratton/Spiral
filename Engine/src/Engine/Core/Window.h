@@ -35,6 +35,8 @@ namespace Engine
         u32 Height = 720;
         bool Headless = false;
         WindowGraphicsAPI GraphicsAPI = WindowGraphicsAPI::Default;
+        // Automated runs: never take keyboard focus or come in front of the user's window.
+        bool Background = false;
     };
 
     class Window

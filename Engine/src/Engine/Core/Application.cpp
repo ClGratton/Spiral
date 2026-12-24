@@ -40,6 +40,31 @@ namespace Engine
 {
     namespace
     {
+        // Test scripts and agent launches must not disturb the person at the desk.
+        // Agent shells are recognised by their own environment, so no flag is needed.
+        bool IsAutomatedRun(const ApplicationCommandLineArgs& args)
+        {
+            for (const char* variable : { "GE_BACKGROUND_WINDOW", "CLAUDECODE", "CODEX_THREAD_ID" })
+            {
+                if (std::getenv(variable))
+                    return true;
+            }
+
+            for (int index = 1; index < args.Count; ++index)
+            {
+                const std::string_view argument = args[index];
+                if (argument.rfind("--", 0) != 0)
+                    continue;
+                const std::string_view name = argument.substr(0, argument.find('='));
+                for (const std::string_view marker : { "smoke", "capture", "benchmark" })
+                {
+                    if (name.find(marker) != std::string_view::npos)
+                        return true;
+                }
+            }
+            return false;
+        }
+
         struct ApplicationFrameInput
         {
             u64 FrameIndex = 0;
@@ -327,6 +352,7 @@ namespace Engine
                 m_Specification.MaxFrames = std::max<u32>(m_Specification.MaxFrames, UiViewportSmoke::kFrameBudget);
 
             m_Specification.Window.Title = m_Specification.Name;
+            m_Specification.Window.Background = IsAutomatedRun(m_Specification.CommandLineArgs);
             m_Window = Window::Create(m_Specification.Window);
             m_Window->SetEventCallback(GE_BIND_EVENT_FN(Application::OnEvent));
 

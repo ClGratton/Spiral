@@ -63,6 +63,8 @@ function Invoke-BoundedProcess {
         $StartInfo.RedirectStandardOutput = $true
         $StartInfo.RedirectStandardError = $true
         $StartInfo.CreateNoWindow = $true
+        # Engine windows of a supervised child never take focus.
+        $StartInfo.EnvironmentVariables["GE_BACKGROUND_WINDOW"] = "1"
         $StartInfo.Arguments = (($Arguments | ForEach-Object { ConvertTo-WindowsCommandLineArgument $_ }) -join ' ')
 
         $Process = [System.Diagnostics.Process]::new()
