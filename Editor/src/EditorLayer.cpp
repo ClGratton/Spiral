@@ -546,6 +546,12 @@ void EditorLayer::OnAttach()
     }
     if (m_ProjectSaveSmokeRequested && (!SaveProject() || !LoadProject()))
         throw std::runtime_error("Project save/reopen smoke failed");
+    if (const std::string_view copyName = args.GetOptionValue("--editor-save-as-smoke"); !copyName.empty())
+    {
+        std::string error;
+        if (!SaveProjectAs(std::string(copyName), m_ProjectRoot.parent_path(), error) || !LoadProject())
+            throw std::runtime_error("Save As smoke failed: " + error);
+    }
 
     const Engine::RendererBuildInfo& buildInfo = Engine::Renderer::GetBuildInfo();
     if (Engine::Renderer::GetActiveBackend() == Engine::RendererBackend::NVRHID3D12)

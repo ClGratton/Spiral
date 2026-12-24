@@ -14,6 +14,8 @@
 #include <chrono>
 #include <ctime>
 #include <filesystem>
+#include <fstream>
+#include <iterator>
 #include <system_error>
 
 namespace
@@ -106,10 +108,54 @@ bool EditorLayer::SaveProjectAs(const std::string& name, const fs::path& locatio
         fs::remove_all(staging, ignored);
         return false;
     };
+    // Written like every save, so that the copy is on the disk before it is announced.
+    // shortcut: a file passes through memory whole, stream it when single assets reach gigabytes.
     const auto copyFile = [&](const fs::path& from, const fs::path& to)
     {
-        fs::create_directories((staging / to).parent_path(), fileError);
-        return !fileError && fs::copy_file(from, staging / to, fileError);
+        std::ifstream input(from, std::ios::binary);
+        const std::string bytes { std::istreambuf_iterator<char>(input), std::istreambuf_iterator<char>() };
+        std::string problem;
+        return input.is_open() && !input.bad() && Engine::WriteFileAtomically(staging / to, bytes, problem);
+    };
+    const auto copyFolder = [&](const fs::path& from, const fs::path& to)
+    {
+        std::error_code walk;
+        fs::recursive_directory_iterator entry(from, walk);
+        for (; !walk && entry != fs::recursive_directory_iterator(); entry.increment(walk))
+            if (entry->is_regular_file(walk) && !copyFile(entry->path(), to / entry->path().lexically_relative(from)))
+                return false;
+        return !walk;
+    };
+    // Damaged imports can be what makes a project unreadable. They must not hold back the
+    // work: it is saved without them, and the imports are made again.
+    const auto failImport = [&](std::string message)
+    {
+        fail(std::move(message));
+        std::vector<Engine::AssetHandle> imported;
+        for (const Engine::AssetMetadata& asset : m_AssetRegistry.GetAssets())
+            if (asset.SourcePolicy == Engine::AssetSourcePolicy::ImmutablePackage)
+                imported.push_back(asset.Handle);
+        if (m_UnreadableProjectPath != m_ProjectPath || (imported.empty() && m_FabProject.ReceiptsPath.empty()))
+            return false;
+        const std::string left = "Saved without " + std::to_string(imported.size())
+            + " imported assets whose files are damaged; import them again (" + error + ")";
+        const Engine::AssetRegistry openRegistry = m_AssetRegistry;
+        const auto openImports = m_FabProject;
+        for (const Engine::AssetHandle handle : imported)
+            m_AssetRegistry.RemoveAsset(handle);
+        m_FabProject = {};
+        if (!SaveProjectAs(name, location, error))
+        {
+            m_AssetRegistry = openRegistry;
+            m_FabProject = openImports;
+            return false;
+        }
+        // The recorded states still hold the imports, which the new project does not have.
+        ResetHistoryForProject(EditorHistory::MakeHistoryLabel("Save As", "", EditorHistory::HistorySource::System));
+        MarkProjectSaved();
+        Engine::Log::Warn(left);
+        m_ConsoleLines.push_back(left);
+        return true;
     };
 
     Engine::AssetRegistry registry = m_AssetRegistry;
@@ -121,11 +167,8 @@ bool EditorLayer::SaveProjectAs(const std::string& name, const fs::path& locatio
             const fs::path package = move.NewAssets / asset.CookedRoot;
             if (fs::exists(staging / package, fileError))
                 continue;
-            fs::create_directories((staging / package).parent_path(), fileError);
-            fs::copy(m_AssetRegistry.GetCookedArtifactBasePath() / asset.CookedRoot, staging / package,
-                fs::copy_options::recursive, fileError);
-            if (fileError)
-                return fail("the imported files of " + asset.Name + " could not be copied: " + fileError.message());
+            if (!copyFolder(m_AssetRegistry.GetCookedArtifactBasePath() / asset.CookedRoot, package))
+                return failImport("the imported files of " + asset.Name + " could not be copied");
             continue;
         }
         const std::string path = MovedAssetPath(move, asset);
@@ -149,7 +192,7 @@ bool EditorLayer::SaveProjectAs(const std::string& name, const fs::path& locatio
         const fs::path inside = m_ProjectPathsRelativeToManifest ? fs::path(m_FabProject.ReceiptsPath)
             : move.NewAssets / PathInside(fs::absolute(receipts, fileError), move.AssetsRoot);
         if (!copyFile(receipts, inside))
-            return fail("the import receipts could not be copied");
+            return failImport("the import receipts could not be copied");
         manifest.FabReceiptsPath = inside.generic_string();
         manifest.ProjectRevision = m_FabProject.Revision;
     }
@@ -164,14 +207,14 @@ bool EditorLayer::SaveProjectAs(const std::string& name, const fs::path& locatio
     options.Level = Engine::FabProjectValidationLevel::Structural;
     if (!Engine::LoadFabProjectState(staging, manifestName, options, written, error)
         || !Engine::Scene::LoadFromFile(staging / scenePath, scene))
-        return fail("the copy did not read back: " + error);
+        return failImport("the copy did not read back: " + error);
 
     // An existing project is moved aside, never merged into or deleted.
     fs::path aside;
     if (fs::exists(root, fileError) && !fs::is_empty(root, fileError))
     {
-        if (!fs::is_regular_file(root / manifestName, fileError) || !oldRoot.lexically_relative(root).empty()
-            && *oldRoot.lexically_relative(root).begin() != "..")
+        const fs::path openBelow = oldRoot.lexically_relative(root);
+        if (!fs::is_regular_file(root / manifestName, fileError) || (!openBelow.empty() && *openBelow.begin() != ".."))
             return fail("the folder " + Engine::PathToUtf8(root) + " cannot be replaced");
         const std::time_t now = std::time(nullptr);
         char stamp[32] {};
@@ -187,9 +230,12 @@ bool EditorLayer::SaveProjectAs(const std::string& name, const fs::path& locatio
     if (published != Engine::DirectoryPublishStatus::Published
         && published != Engine::DirectoryPublishStatus::PublishedDurabilityUnconfirmed)
     {
+        std::string message = "the new project folder could not be created: " + error;
         if (!aside.empty())
             fs::rename(aside, root, fileError);
-        return fail("the new project folder could not be created: " + error);
+        if (!aside.empty() && fileError)
+            message += "; the project that was there is now in " + Engine::PathToUtf8(aside);
+        return fail(std::move(message));
     }
 
     m_ProjectPath = (root / manifestName).string();

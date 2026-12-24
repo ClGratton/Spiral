@@ -283,10 +283,19 @@ void EditorLayer::RunRecoverySmoke()
     press(ImGuiKey_Enter);
     settle();
     expect(open("Save Project As"), "the unreadable project did not offer Save As");
+    // Its imports are gone too: that must not hold back the rest of the work.
+    Engine::AssetMetadata lostImport;
+    lostImport.Handle = 0x5EED;
+    lostImport.Type = Engine::AssetType::Mesh;
+    lostImport.SourcePath = "Lost";
+    lostImport.Name = "Lost";
+    lostImport.SourcePolicy = Engine::AssetSourcePolicy::ImmutablePackage;
+    lostImport.CookedRoot = "Fab/Lost";
+    expect(m_AssetRegistry.RegisterAsset(lostImport), "the damaged import could not be set up");
     press(ImGuiKey_Enter);
     expect(m_UnreadableProjectPath.empty() && !HasUnsavedChanges() && ReadTree(copied) == damaged
             && fs::path(m_ProjectPath).stem() == "Recovery-Smoke-Copy-Recovered" && LoadProject()
-            && m_ActiveScene.FindEntityByName("Kept Under A New Name"),
+            && m_ActiveScene.FindEntityByName("Kept Under A New Name") && !m_AssetRegistry.GetAsset(lostImport.Handle),
         "the unreadable project did not continue under a new name: " + m_SaveAsError);
 
     UpdateRecovery();
