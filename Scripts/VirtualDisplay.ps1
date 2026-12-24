@@ -264,11 +264,13 @@ try {
             $code = 124
             break
         }
-        Assert-RealUnchanged
     }
 }
 finally {
     [VDisplay]::Kill() # before the monitor goes, so its windows never jump to a real one
+    # What changed on the real monitors meanwhile, such as a game's resolution, is the person's choice.
+    $real = @([VDisplay]::Monitors() | Where-Object { -not $_.Virtual })
+    $expected = Get-RealState
     [VDisplay]::Remove()
     for ($i = 0; $i -lt $names.Count; $i++) { [Environment]::SetEnvironmentVariable($names[$i], $saved[$i]) }
     $null = Wait-Virtual $false
