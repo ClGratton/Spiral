@@ -1,5 +1,7 @@
 #include "EditorLayer.h"
 
+#include "Engine/Renderer/SceneSkyAtmosphere.h"
+
 #include "DefaultScene.h"
 
 #include "Engine/Events/KeyEvent.h"
@@ -3869,6 +3871,8 @@ void EditorLayer::DrawSceneHierarchyPanel()
                     components += ", Camera";
                 if (entity.Light)
                     components += std::string(", Light (") + Engine::ToString(entity.Light->Type) + ")";
+                if (entity.Environment)
+                    components += ", Scene Environment";
                 if (entity.MeshRenderer)
                     components += entity.MeshRenderer->Visible ? ", Mesh Renderer" : ", Mesh Renderer (hidden)";
                 ImGui::TextDisabled("Components: %s", components.c_str());
@@ -4104,6 +4108,9 @@ void EditorLayer::DrawInspectorPanel()
         ImGui::PopID();
     }
 
+    if (selectedEntity->Environment)
+        DrawEnvironmentControls(entityHandle, entityName);
+
     if (selectedEntity->MeshRenderer)
     {
         ImGui::Separator();
@@ -4165,6 +4172,13 @@ void EditorLayer::DrawInspectorPanel()
                 return m_ActiveScene.AddLightComponent(entityHandle) != nullptr;
             });
         }
+        if (!selectedEntity->Environment && ImGui::MenuItem("Scene Environment"))
+        {
+            DiscreteEdit(EditorHistory::MakeAddComponentLabel("Scene Environment", entityName), [&]()
+            {
+                return m_ActiveScene.AddEnvironmentComponent(entityHandle) != nullptr;
+            });
+        }
         if (!selectedEntity->MeshRenderer && ImGui::MenuItem("Mesh Renderer"))
         {
             DiscreteEdit(EditorHistory::MakeAddComponentLabel("Mesh Renderer", entityName), [&]()
@@ -4172,12 +4186,104 @@ void EditorLayer::DrawInspectorPanel()
                 return m_ActiveScene.AddMeshRendererComponent(entityHandle) != nullptr;
             });
         }
-        if (selectedEntity->Camera && selectedEntity->Light && selectedEntity->MeshRenderer)
+        if (selectedEntity->Camera && selectedEntity->Light && selectedEntity->Environment
+            && selectedEntity->MeshRenderer)
             ImGui::TextDisabled("All available components are attached");
         ImGui::EndPopup();
     }
 
     ImGui::End();
+}
+
+void EditorLayer::DrawEnvironmentControls(Engine::Entity entity, const std::string& entityName)
+{
+    using EditorHistory::EditProperty;
+    const Engine::SceneEntity* sceneEntity = m_ActiveScene.TryGetEntity(entity);
+    if (!sceneEntity || !sceneEntity->Environment)
+        return;
+
+    ImGui::Separator();
+    ImGui::PushID("SceneEnvironmentComponent");
+    ImGui::TextUnformatted("Scene Environment Component");
+    const Engine::Entity inUse = m_ActiveScene.GetEnvironmentEntity();
+    if (inUse != entity)
+        ImGui::TextWrapped("Not used: \"%s\" comes first in the Hierarchy and sets this scene's sky.",
+            m_ActiveScene.TryGetEntity(inUse)->Name.c_str());
+    const auto& entities = m_ActiveScene.GetEntities();
+    if (std::none_of(entities.begin(), entities.end(), [](const Engine::SceneEntity& candidate)
+        { return candidate.Light && candidate.Light->Type == Engine::LightType::Directional; }))
+        ImGui::TextWrapped("This scene has no directional light, so no sky or haze is drawn.");
+
+    // A held value is one the drag shows but the Scene does not have yet.
+    if (!ImGui::IsAnyItemActive() || m_HeldEnvironmentEntity != entity)
+        m_HeldEnvironment.reset();
+    Engine::SceneEnvironmentComponent environment = m_HeldEnvironment.value_or(*sceneEntity->Environment);
+
+    const auto edit = [&](EditProperty property, bool edited)
+    {
+        TrackedEdit(entity.Id, property, edited,
+            [&entityName, property]() { return EditorHistory::MakeEditLabel(property, entityName); },
+            [&]() { return m_ActiveScene.AddEnvironmentComponent(entity, environment) != nullptr; });
+    };
+    // Turbidity and ground colour cost an atmosphere solve. When that is too slow
+    // to repeat every frame of a drag (Debug builds), they apply on release.
+    const auto editAir = [&](EditProperty property, bool edited)
+    {
+        if (Engine::GetLastSkySolveMilliseconds() > 50.0f)
+        {
+            if (ImGui::IsItemDeactivatedAfterEdit())
+            {
+                edited = true;
+                m_HeldEnvironment.reset();
+            }
+            else if (edited && ImGui::IsItemActive())
+            {
+                m_HeldEnvironment = environment;
+                m_HeldEnvironmentEntity = entity;
+                edited = false;
+            }
+        }
+        edit(property, edited);
+    };
+    const auto tooltip = [](const char* text)
+    {
+        if (ImGui::IsItemHovered(ImGuiHoveredFlags_ForTooltip | ImGuiHoveredFlags_AllowWhenDisabled))
+            ImGui::SetTooltip("%s", text);
+    };
+
+    bool edited = ImGui::Checkbox("Sky", &environment.SkyEnabled);
+    edit(EditProperty::EnvironmentSky, edited);
+    tooltip("Off shows the camera's background color, with no sky light and no haze. "
+            "Only direct lights and emissive surfaces light the scene.");
+    if (!environment.SkyEnabled)
+        ImGui::TextWrapped("Sky is off: the camera's background color is shown, with no sky light or haze.");
+
+    ImGui::BeginDisabled(!environment.SkyEnabled);
+    edited = ImGui::SliderFloat("Air Turbidity", &environment.Turbidity, 1.0f, 10.0f, "%.1f",
+        ImGuiSliderFlags_AlwaysClamp);
+    editAir(EditProperty::EnvironmentTurbidity, edited);
+    tooltip("How hazy the air is, 1 to 10: 1 is pure air, 3 a clear day, 10 thick haze.");
+    edited = ImGui::ColorEdit3("Ground Color", &environment.GroundColor.X, ImGuiColorEditFlags_Float);
+    editAir(EditProperty::EnvironmentGroundColor, edited);
+    tooltip("Share of light the ground below the horizon reflects, 0 to 1 per channel (linear). "
+            "It lights surfaces from below and tints the sky.");
+    edited = ImGui::SliderFloat("Sun Size", &environment.SunAngularRadiusDegrees, 0.1f, 5.0f, "%.3f deg",
+        ImGuiSliderFlags_AlwaysClamp);
+    edit(EditProperty::EnvironmentSunRadius, edited);
+    tooltip("Angular radius of the sun's disk, 0.1 to 5 degrees (Earth: 0.266). The sun's lux do not change.");
+    edited = ImGui::Checkbox("Haze", &environment.HazeEnabled);
+    edit(EditProperty::EnvironmentHaze, edited);
+    tooltip("Fades distant surfaces toward the horizon color.");
+    ImGui::BeginDisabled(!environment.HazeEnabled);
+    edited = ImGui::SliderFloat("Haze Strength", &environment.HazeStrength, 0.0f, 20.0f, "%.1f x",
+        ImGuiSliderFlags_AlwaysClamp);
+    edit(EditProperty::EnvironmentHazeStrength, edited);
+    tooltip("Multiplies the physical haze density, 0 to 20 (1 is physical). The sky does not change.");
+    ImGui::EndDisabled();
+    if (environment.SkyEnabled && !environment.HazeEnabled)
+        ImGui::TextDisabled("Turn Haze on to set its strength.");
+    ImGui::EndDisabled();
+    ImGui::PopID();
 }
 
 bool EditorLayer::DrawMaterialAssetControls(Engine::AssetHandle handle)

@@ -63,6 +63,8 @@ namespace DefaultScene
 
         entities.PlayerStart = scene.CreateEntity("Player Start");
 
+        scene.AddEnvironmentComponent(scene.CreateEntity("Environment"));
+
         const Engine::Entity camera = scene.GetMainCameraEntity();
         scene.SetEntityWorldPosition(camera, { 0.3, 1.6, -4.4 });
         scene.TryGetTransform(camera)->RotationDegrees = { 11.0f, -6.0f, 0.0f };

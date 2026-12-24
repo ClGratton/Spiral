@@ -75,6 +75,7 @@ namespace
         renderer.MaterialAsset = 12;
         renderer.MeshName = "Cube Mesh";
         state.Scene.AddMeshRendererComponent(cube, renderer);
+        state.Scene.AddEnvironmentComponent(spare);
         state.Scene.SetEntityWorldPosition(cube, { 1.0, 2.0, 3.0 });
 
         state.AssetRegistry.RegisterAsset(Engine::AssetType::Mesh, "meshes/cube.mesh", "Cube Mesh");
@@ -136,6 +137,12 @@ namespace SpiralTests
             { EditProperty::LightInnerCone, "Sun", "Edit Light.Inner Cone of Sun" },
             { EditProperty::LightOuterCone, "Sun", "Edit Light.Outer Cone of Sun" },
             { EditProperty::LightCastsShadows, "Sun", "Edit Light.Casts Shadows of Sun" },
+            { EditProperty::EnvironmentSky, "Sky", "Edit Scene Environment.Sky of Sky" },
+            { EditProperty::EnvironmentTurbidity, "Sky", "Edit Scene Environment.Air Turbidity of Sky" },
+            { EditProperty::EnvironmentGroundColor, "Sky", "Edit Scene Environment.Ground Color of Sky" },
+            { EditProperty::EnvironmentSunRadius, "Sky", "Edit Scene Environment.Sun Size of Sky" },
+            { EditProperty::EnvironmentHaze, "Sky", "Edit Scene Environment.Haze of Sky" },
+            { EditProperty::EnvironmentHazeStrength, "Sky", "Edit Scene Environment.Haze Strength of Sky" },
             { EditProperty::MeshRendererMeshName, "Cube", "Edit Mesh Renderer.Mesh Name of Cube" },
             { EditProperty::MeshRendererMeshAsset, "Cube", "Edit Mesh Renderer.Mesh Asset of Cube" },
             { EditProperty::MeshRendererMaterialAsset, "Cube", "Edit Mesh Renderer.Material Asset of Cube" },
@@ -332,6 +339,18 @@ namespace SpiralTests
             { "mesh visible", [&](EditorHistoryState& s) { cube(s)->MeshRenderer->Visible = false; } },
             { "mesh shadows", [&](EditorHistoryState& s) { cube(s)->MeshRenderer->CastsShadows = false; } },
             { "mesh renderer removed", [&](EditorHistoryState& s) { s.Scene.RemoveMeshRendererComponent(Find(s, "Cube")); } },
+            { "sky", [&](EditorHistoryState& s) {
+                  Engine::SceneEnvironmentComponent& e = *s.Scene.TryGetEntity(Find(s, "Spare Camera"))->Environment; e.SkyEnabled = false; } },
+            { "turbidity", [&](EditorHistoryState& s) {
+                  Engine::SceneEnvironmentComponent& e = *s.Scene.TryGetEntity(Find(s, "Spare Camera"))->Environment; e.Turbidity = 4.0f; } },
+            { "ground", [&](EditorHistoryState& s) {
+                  Engine::SceneEnvironmentComponent& e = *s.Scene.TryGetEntity(Find(s, "Spare Camera"))->Environment; e.GroundColor.Z = 0.5f; } },
+            { "sun radius", [&](EditorHistoryState& s) {
+                  Engine::SceneEnvironmentComponent& e = *s.Scene.TryGetEntity(Find(s, "Spare Camera"))->Environment; e.SunAngularRadiusDegrees = 1.0f; } },
+            { "haze", [&](EditorHistoryState& s) {
+                  Engine::SceneEnvironmentComponent& e = *s.Scene.TryGetEntity(Find(s, "Spare Camera"))->Environment; e.HazeEnabled = false; } },
+            { "haze strength", [&](EditorHistoryState& s) {
+                  Engine::SceneEnvironmentComponent& e = *s.Scene.TryGetEntity(Find(s, "Spare Camera"))->Environment; e.HazeStrength = 2.0f; } },
             { "registry asset name", [&](EditorHistoryState& s) { s.AssetRegistry.SetAssetName(MaterialHandleOf(s), "Renamed"); } },
             { "registry asset added", [&](EditorHistoryState& s) {
                   s.AssetRegistry.RegisterAsset(Engine::AssetType::Texture, "textures/a.png", "A"); } },

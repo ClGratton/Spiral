@@ -156,6 +156,9 @@ private:
         const Engine::RendererColorPipelineSettings& settings, bool edited,
         EditorHistory::EditProperty property);
     void DrawNewProjectDialog();
+    void DrawEnvironmentControls(Engine::Entity entity, const std::string& entityName);
+    std::optional<Engine::SceneEnvironmentComponent> m_HeldEnvironment;
+    Engine::Entity m_HeldEnvironmentEntity;
     bool DrawMaterialAssetControls(Engine::AssetHandle handle);
     void HandleAssetWatchEvents();
     void RunAssetWatchSmokeMutation();
