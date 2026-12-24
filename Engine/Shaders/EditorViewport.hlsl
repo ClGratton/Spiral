@@ -237,16 +237,14 @@ struct SceneLightHeader
 bool ValidateSceneLightPayload(out SceneLightHeader header)
 {
     header = (SceneLightHeader)0;
-    uint bufferLength, stride;
-    SceneLightPayload.GetDimensions(bufferLength, stride);
-    if (stride != 16u || bufferLength < 6u || bufferLength > 4194304u)
-        return false;
+    // No GetDimensions here: D3D12 binds this buffer as a root SRV, which has
+    // no size, so the query returns garbage and rejects a valid payload.
     const uint4 h0 = SceneLightPayload[0];
     // The slot buffer is capacity-bucketed: the payload header declares the
     // used word count, and every index below is validated against that count,
     // never against the (larger) buffer.
     const uint length = h0.z;
-    if (length < 6u || length > bufferLength)
+    if (length < 6u || length > 4194304u)
         return false;
     const uint4 h1 = SceneLightPayload[1];
     const uint4 h2 = SceneLightPayload[2];
