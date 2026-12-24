@@ -40,16 +40,10 @@ namespace Engine
 {
     namespace
     {
-        // Test scripts and agent launches must not disturb the person at the desk.
-        // Agent shells are recognised by their own environment, so no flag is needed.
+        // Verification runs must not disturb the person at the desk, so no flag is needed.
+        // Script children and agent shells are recognised by the window itself.
         bool IsAutomatedRun(const ApplicationCommandLineArgs& args)
         {
-            for (const char* variable : { "GE_BACKGROUND_WINDOW", "CLAUDECODE", "CODEX_THREAD_ID" })
-            {
-                if (std::getenv(variable))
-                    return true;
-            }
-
             for (int index = 1; index < args.Count; ++index)
             {
                 const std::string_view argument = args[index];

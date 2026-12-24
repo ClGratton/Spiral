@@ -129,6 +129,8 @@
     #include <unistd.h>
 #elif defined(GE_PLATFORM_WINDOWS)
     #include <Windows.h>
+    #include <crtdbg.h>
+    #include <cstdlib>
     #include <Aclapi.h>
     #include <winioctl.h>
 
@@ -13524,6 +13526,16 @@ bool TestLayerStackClearDetachesExactlyOnce()
 
 int main(int argc, char** argv)
 {
+#if defined(_WIN32)
+    // A crash or assert must report to stderr, never as a dialog over the user's work.
+    SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX);
+    _set_error_mode(_OUT_TO_STDERR);
+    _set_abort_behavior(0, _WRITE_ABORT_MSG | _CALL_REPORTFAULT);
+    _CrtSetReportMode(_CRT_ASSERT, _CRTDBG_MODE_FILE);
+    _CrtSetReportFile(_CRT_ASSERT, _CRTDBG_FILE_STDERR);
+    _CrtSetReportMode(_CRT_ERROR, _CRTDBG_MODE_FILE);
+    _CrtSetReportFile(_CRT_ERROR, _CRTDBG_FILE_STDERR);
+#endif
 #if defined(GE_PLATFORM_LINUX)
     if (argc >= 2 && std::string_view(argv[1]) == kLinuxFatalSignalProbeArgument)
         return RunLinuxFatalSignalProbe(argc, argv);

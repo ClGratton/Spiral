@@ -24,6 +24,7 @@
     #include <GLFW/glfw3native.h>
 #endif
 
+#include <cstdlib>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -70,6 +71,13 @@ namespace Engine
     GLFWWindow::GLFWWindow(WindowSpecification specification)
         : m_Specification(std::move(specification))
     {
+        // Supervised script children and agent shells, including direct Window users.
+        for (const char* variable : { "GE_BACKGROUND_WINDOW", "CLAUDECODE", "CODEX_THREAD_ID" })
+        {
+            if (std::getenv(variable))
+                m_Specification.Background = true;
+        }
+
         Initialize();
     }
 
