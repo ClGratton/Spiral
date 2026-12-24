@@ -11,6 +11,7 @@ project "Engine"
     {
         "src/**.h",
         "src/**.cpp",
+        "%{wks.location}/Vendor/mikktspace/mikktspace.c",
         "%{wks.location}/Vendor/miniz/miniz.c",
         "%{wks.location}/Vendor/miniz/miniz_tdef.c",
         "%{wks.location}/Vendor/miniz/miniz_tinfl.c",
@@ -88,6 +89,7 @@ project "Engine"
         "%{wks.location}/Vendor/ImGui",
         "%{wks.location}/Vendor/ImGui/backends",
         "%{wks.location}/Vendor/cgltf",
+        "%{wks.location}/Vendor/mikktspace",
         "%{wks.location}/Vendor/KTX-Software/include",
         "%{wks.location}/Vendor/KTX-Software/lib",
         "%{wks.location}/Vendor/KTX-Software/external",
