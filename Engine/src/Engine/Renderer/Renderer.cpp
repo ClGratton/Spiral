@@ -912,6 +912,9 @@ namespace Engine
                 " frame=", publication.FrameIndex, " passes=", publication.Passes.size(),
                 " wholeMs=", publication.GpuMilliseconds, " status=", ToString(publication.Status),
                 " capability=", RHI::ToString(selectedPath), " result=pass");
+        if (perFrameTrace)
+            for (const RendererPassTiming& pass : publication.Passes)
+                Log::Info("RendererGpuPassTimingV1 frame=", publication.FrameIndex, " ms=", pass.GpuMilliseconds, " pass=", pass.Name);
         return true;
     }
 

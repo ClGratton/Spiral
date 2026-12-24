@@ -91,6 +91,7 @@ namespace Engine::RHI
                 case Format::BC7UnormSrgb: return DXGI_FORMAT_BC7_UNORM_SRGB;
                 case Format::R11G11B10Float: return DXGI_FORMAT_R11G11B10_FLOAT;
                 case Format::R16G16B16A16Float: return DXGI_FORMAT_R16G16B16A16_FLOAT;
+                case Format::R16G16Float: return DXGI_FORMAT_R16G16_FLOAT;
                 case Format::R32G32Float: return DXGI_FORMAT_R32G32_FLOAT;
                 case Format::R32G32B32Float: return DXGI_FORMAT_R32G32B32_FLOAT;
                 case Format::R32G32B32A32Float: return DXGI_FORMAT_R32G32B32A32_FLOAT;

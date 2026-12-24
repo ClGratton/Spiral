@@ -5,7 +5,7 @@
 #define GE_AMBIENT_OCCLUSION_PASS 0
 #endif
 
-// The integral keeps two pixels around the image, so the 5x5 average is complete at the border.
+// The integral keeps three pixels around the image, so the 7x7 average is complete at the border.
 static const int OcclusionBorder = 3;
 
 #if GE_AMBIENT_OCCLUSION_PASS == 0
@@ -148,10 +148,20 @@ Texture2D<float2> GeometryTexture : register(t0, space2);
 
 static const float Pi = 3.14159265359f;
 
-// Cosine-weighted share of a slice between the view direction and the angle `h`.
-float SliceArc(float h, float n, float cosN, float sinN)
+// Inverse cosine to 0.0001 radians, at a fraction of the cost of acos.
+float Angle(float c)
 {
-    return 0.25f * (cosN + 2.0f * h * sinN - cos(2.0f * h - n));
+    const float x = abs(c);
+    const float angle = sqrt(saturate(1.0f - x)) * (1.5707288f + x * (-0.2121144f + x * (0.0742610f - 0.0187293f * x)));
+    return c < 0.0f ? Pi - angle : angle;
+}
+
+// Cosine-weighted share of a slice between the view direction and a horizon with cosine `c`, on the
+// side the normal leans to by `sinN` (negative on the other side).
+float SliceArc(float c, float cosN, float sinN)
+{
+    const float s = sqrt(saturate(1.0f - c * c));
+    return 0.5f * (s * s * cosN + sinN * (Angle(c) - c * s));
 }
 
 // How much something this far away still counts: all of it nearby, none from the radius on.
@@ -160,14 +170,14 @@ float Nearness(float distance, float radius)
     return saturate((radius - distance) / (0.615f * radius));
 }
 
-float2 PSMain(VSOutput input) : SV_Target0
+float PSMain(VSOutput input) : SV_Target0
 {
     const int2 pixel = int2(input.Position.xy) - OcclusionBorder;
     const int2 guard = int2(RadiusStrengthAndGuard.zw);
     const int2 last = int2(ProjectionAndExtent.zw) + guard;
     const float2 centre = GeometryTexture.Load(int3(pixel + guard, 0));
     if (centre.y == 0.0f)
-        return float2(1.0f, 0.0f);
+        return 1.0f;
     const float3 P = ViewPositionAt(pixel, centre.x);
     const float3 V = normalize(-P);
     const float3 N = UnpackNormal(centre.y);
@@ -176,8 +186,8 @@ float2 PSMain(VSOutput input) : SV_Target0
     const float reach = min(radiusPixels.x, radiusPixels.y);
     // A radius inside one pixel says nothing about the surroundings.
     if (reach <= 1.0f)
-        return float2(1.0f, centre.x);
-    // Every 4x4 block holds sixteen directions and four distances, which the 5x5 average combines.
+        return 1.0f;
+    // Every 4x4 block holds sixteen directions and four distances, which the 7x7 average combines.
     const float turn = (float)((((pixel.x + pixel.y) & 3) << 2) + (pixel.x & 3)) / 16.0f;
     const float shift = ((float)((pixel.y - pixel.x) & 3) + 0.5f) / 4.0f;
     float visible = 0.0f;
@@ -196,13 +206,13 @@ float2 PSMain(VSOutput input) : SV_Target0
         // Moves a point into the slice along the surface, so its height above the surface stays.
         const float3 sideways = (axis - N * dot(N, axis)) / (projectedLength * projectedLength);
         const float cosN = clamp(dot(projected, V) / projectedLength, -1.0f, 1.0f);
-        const float n = (dot(along, projected) < 0.0f ? -1.0f : 1.0f) * acos(cosN);
-        const float sinN = sin(n);
+        const float sinN = (dot(along, projected) < 0.0f ? -1.0f : 1.0f) * sqrt(saturate(1.0f - cosN * cosN));
         float2 horizonCos = float2(-sinN, sinN);
-        float2 arc = float2(SliceArc(n + 0.5f * Pi, n, cosN, sinN), SliceArc(n - 0.5f * Pi, n, cosN, sinN));
+        float2 arc = float2(SliceArc(-sinN, cosN, sinN), SliceArc(sinN, cosN, -sinN));
         const float unblocked = arc.x + arc.y;
         float blocked = 0.0f;
         float3 before[2] = { float3(0.0f, 0.0f, 0.0f), float3(0.0f, 0.0f, 0.0f) };
+        float2 nearBefore = float2(1.0f, 1.0f);
         [loop] for (uint step = 0u; step < Samples.y; ++step)
         {
             const float t = ((float)step + shift) / (float)Samples.y;
@@ -210,24 +220,26 @@ float2 PSMain(VSOutput input) : SV_Target0
             const float2 offset = float2(direction.x, -direction.y) * (radiusPixels * t * t + 1.3f);
             [unroll] for (int side = 0; side < 2; ++side)
             {
-                const int2 at = pixel + int2(round(side == 0 ? offset : -offset));
+                const float facing = side == 0 ? 1.0f : -1.0f;
+                const int2 at = pixel + int2(round(offset * facing));
                 if (any(at < -guard) || any(at >= last))
                     continue;
-                const float2 found = GeometryTexture.Load(int3(at + guard, 0));
-                if (found.y == 0.0f)
+                const float viewZ = GeometryTexture.Load(int3(at + guard, 0)).x;
+                if (viewZ == 0.0f)
                     continue;
-                const float3 delta = ViewPositionAt(at, found.x) - P;
+                const float3 delta = ViewPositionAt(at, viewZ) - P;
                 // The nearest pixel is seldom exactly in the slice, and what is left of it
                 // there may be too short to have a direction, or point the other way.
                 const float3 within = delta - sideways * dot(delta, axis);
-                if (dot(within, along) * (side == 0 ? 1.0f : -1.0f) <= 0.25f * abs(dot(delta, along)))
+                if (dot(within, along) * facing <= 0.25f * abs(dot(delta, along)))
                     continue;
                 const float near = Nearness(length(delta), radius);
                 // Between two samples the surface goes on, unless a gap in depth separates them, so
                 // what lies between is hidden at a distance between theirs.
-                const float hides = lerp(near, 0.5f * (near + Nearness(length(before[side]), radius)),
+                const float hides = lerp(near, 0.5f * (near + nearBefore[side]),
                     Nearness(length(delta - before[side]), radius));
                 before[side] = delta;
+                nearBefore[side] = near;
                 const float horizon = dot(within, V) / max(length(within), 1.0e-6f);
                 // Interpolated positions on a large flat triangle are off by a fraction of a degree.
                 if (horizon <= horizonCos[side] + 0.004f)
@@ -235,8 +247,7 @@ float2 PSMain(VSOutput input) : SV_Target0
                 // The directions this sample newly hides end at its distance, so each part of the
                 // slice fades with the distance of what blocks it, as a traced ray does. Nothing
                 // beyond the radius darkens anything.
-                const float angleHere = acos(min(horizon, 1.0f));
-                const float next = SliceArc(side == 0 ? angleHere : -angleHere, n, cosN, sinN);
+                const float next = SliceArc(min(horizon, 1.0f), cosN, facing * sinN);
                 blocked += hides * (arc[side] - next);
                 arc[side] = next;
                 horizonCos[side] = horizon;
@@ -246,12 +257,12 @@ float2 PSMain(VSOutput input) : SV_Target0
         open += projectedLength * unblocked;
     }
     const float visibility = open > 0.0f ? saturate(visible / open) : 1.0f;
-    return float2(lerp(1.0f, visibility, saturate((reach - 1.0f) / 3.0f)), centre.x);
+    return lerp(1.0f, visibility, saturate((reach - 1.0f) / 3.0f));
 }
 
 #else
 
-Texture2D<float2> OcclusionTexture : register(t0, space2);
+Texture2D<float> OcclusionTexture : register(t0, space2);
 Texture2D<float2> GeometryTexture : register(t1, space2);
 
 float2 PSMain(VSOutput input) : SV_Target0
@@ -261,28 +272,38 @@ float2 PSMain(VSOutput input) : SV_Target0
     const float2 centre = GeometryTexture.Load(int3(pixel + guard, 0));
     if (centre.y == 0.0f)
         return float2(1.0f, 0.0f);
-    const float3 P = ViewPositionAt(pixel, centre.x);
     const float3 N = UnpackNormal(centre.y);
-    const float pixelSize = 2.0f * centre.x / (ProjectionAndExtent.y * ProjectionAndExtent.w);
+    const float2 texel = 2.0f / (ProjectionAndExtent.xy * ProjectionAndExtent.zw);
+    // Distance of a neighbor from this surface's plane, in pixels: viewZ * dot(N, its view ray).
+    const float plane = dot(N, ViewPositionAt(pixel, 1.0f));
+    const float2 slope = float2(N.x, -N.y) * texel;
+    const float perPixel = 1.0f / (centre.x * texel.y);
+    const float2 occlusionTexel = 1.0f / (ProjectionAndExtent.zw + 2.0f * (float)OcclusionBorder);
+    const float2 geometryTexel = 1.0f / (ProjectionAndExtent.zw + 2.0f * RadiusStrengthAndGuard.zw);
     float sum = 0.0f;
     float weights = 0.0f;
-    [loop] for (int y = -3; y <= 3; ++y)
+    // Four by four gathers read the eight columns and rows from -3 to 4; the last ones weigh nothing.
+    [unroll] for (int y = -3; y <= 3; y += 2)
     {
-        [loop] for (int x = -3; x <= 3; ++x)
+        [unroll] for (int x = -3; x <= 3; x += 2)
         {
-            const int2 at = pixel + int2(x, y);
-            const float2 geometry = GeometryTexture.Load(int3(at + guard, 0));
-            if (geometry.y == 0.0f)
-                continue;
+            // The corner the four texels share.
+            const float2 corner = float2(pixel + int2(x, y) + 1);
+            const float4 share = OcclusionTexture.Gather(SourceSampler, (corner + (float)OcclusionBorder) * occlusionTexel);
+            const float4 viewZ = GeometryTexture.GatherRed(SourceSampler, (corner + (float2)guard) * geometryTexel);
+            // Texel order of a gather.
+            const float4 columns = (float)x + float4(0.0f, 1.0f, 1.0f, 0.0f);
+            const float4 rows = (float)y + float4(1.0f, 1.0f, 0.0f, 0.0f);
             // A tent four pixels wide gives every place in the 4x4 pattern the same share.
-            float weight = (float)((4 - abs(x)) * (4 - abs(y)));
-            weight *= saturate(2.0f - abs(dot(N, ViewPositionAt(at, geometry.x) - P)) / pixelSize);
-            weight *= saturate((dot(N, UnpackNormal(geometry.y)) - 0.5f) * 4.0f);
-            sum += weight * OcclusionTexture.Load(int3(at + OcclusionBorder, 0)).x;
-            weights += weight;
+            const float4 tent = (4.0f - abs(columns)) * (4.0f - abs(rows));
+            const float4 off = abs(viewZ * (plane + slope.x * columns + slope.y * rows) - plane * centre.x) * perPixel;
+            const float4 weight = tent * saturate(2.0f - off) * (viewZ > 0.0f ? 1.0f : 0.0f);
+            sum += dot(weight, share);
+            weights += dot(weight, 1.0f);
         }
     }
-    return float2(pow(saturate(sum / weights), RadiusStrengthAndGuard.y), centre.x);
+    // Half floats end at 65504, and nothing that far has surroundings larger than a pixel.
+    return float2(pow(saturate(sum / weights), RadiusStrengthAndGuard.y), min(centre.x, 65000.0f));
 }
 
 #endif

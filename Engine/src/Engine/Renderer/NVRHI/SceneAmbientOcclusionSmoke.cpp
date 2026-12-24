@@ -23,9 +23,15 @@ namespace Engine
     namespace
     {
         constexpr double kPi = 3.14159265358979323846;
+        constexpr double kScaleY = 1.7320508;
+        struct View
+        {
+            u32 Width, Height;
+            double ScaleX() const { return kScaleY * Height / Width; }
+        };
         // Odd on purpose: neither size divides into the guard band or the 4x4 pattern.
-        constexpr u32 kWidth = 259, kHeight = 193;
-        constexpr double kScaleY = 1.7320508, kScaleX = kScaleY * kHeight / kWidth;
+        constexpr View kSmall { 259, 193 };
+        constexpr View kFull { 2560, 1440 };
         constexpr double kNear = 0.05, kFar = 2000.0;
         constexpr double kRadius = 1.0;
         constexpr u32 kTableCapacity = 8;
@@ -108,9 +114,9 @@ namespace Engine
             return hit;
         }
 
-        D3 PixelRay(double x, double y)
+        D3 PixelRay(const View& view, double x, double y)
         {
-            return { (x / kWidth * 2.0 - 1.0) / kScaleX, (1.0 - y / kHeight * 2.0) / kScaleY, 1.0 };
+            return { (x / view.Width * 2.0 - 1.0) / view.ScaleX(), (1.0 - y / view.Height * 2.0) / kScaleY, 1.0 };
         }
 
         // Share of a cosine-weighted hemisphere that is open. A hit counts in full near the point and
@@ -180,9 +186,10 @@ namespace Engine
 
         struct Picture
         {
+            u32 Width = 0;
             std::vector<float> Texels;
-            float Visible(u32 x, u32 y) const { return Texels[(static_cast<size_t>(y) * kWidth + x) * 2]; }
-            float ViewZ(u32 x, u32 y) const { return Texels[(static_cast<size_t>(y) * kWidth + x) * 2 + 1]; }
+            float Visible(u32 x, u32 y) const { return Texels[(static_cast<size_t>(y) * Width + x) * 2]; }
+            float ViewZ(u32 x, u32 y) const { return Texels[(static_cast<size_t>(y) * Width + x) * 2 + 1]; }
         };
 
         double Percentile(std::vector<double> values, double share)
@@ -238,7 +245,7 @@ namespace Engine
         const Scope<TextureRuntimePublication> runtime = TextureRuntimePublication::Create(
             device, TextureTargetProfile::RGBAFallback, 5, kTableCapacity);
         SceneAmbientOcclusionPass pass;
-        if (!runtime || !pass.Initialize(device, kTableCapacity) || !pass.Resize(kWidth, kHeight))
+        if (!runtime || !pass.Initialize(device, kTableCapacity))
             return fail("setup");
 
         const auto upload = [&](const char* name, const void* data, u64 size, u32 stride, RHI::BufferUsage usage) -> Scope<RHI::Buffer>
@@ -251,8 +258,10 @@ namespace Engine
             Scope<RHI::Buffer> buffer = device.CreateBuffer(description);
             return buffer && device.UploadBuffer(*buffer, data, size) ? std::move(buffer) : nullptr;
         };
-        const auto render = [&](const TestScene& scene, const SceneRenderingSettings& settings, Picture& picture)
+        const auto render = [&](const View& view, const TestScene& scene, const SceneRenderingSettings& settings, Picture& picture)
         {
+            if (!pass.Resize(view.Width, view.Height))
+                return false;
             struct Draw { Scope<RHI::Buffer> Vertices, Indices, Constants; u32 Count = 0; };
             std::vector<Draw> draws;
             for (const Batch& batch : BuildMeshes(scene))
@@ -261,7 +270,7 @@ namespace Engine
                 instance.MaterialId = 1;
                 instance.ModelView = Math::Mat4::Identity();
                 Math::Mat4 projection = Math::Mat4::Identity();
-                projection.Values[0] = static_cast<float>(kScaleX);
+                projection.Values[0] = static_cast<float>(view.ScaleX());
                 projection.Values[5] = static_cast<float>(kScaleY);
                 projection.Values[10] = static_cast<float>(kFar / (kFar - kNear));
                 projection.Values[11] = 1.0f;
@@ -285,7 +294,7 @@ namespace Engine
                 if (!draws.back().Vertices || !draws.back().Indices || !draws.back().Constants)
                     return false;
             }
-            const Ref<RHI::Buffer> constants = pass.AcquireConstants(settings, static_cast<float>(kScaleX), static_cast<float>(kScaleY));
+            const Ref<RHI::Buffer> constants = pass.AcquireConstants(settings, static_cast<float>(view.ScaleX()), static_cast<float>(kScaleY));
             const Scope<RHI::CommandList> list = device.CreateCommandList(RHI::QueueType::Graphics, "SceneAmbientOcclusionReadbackV1");
             const auto drawAll = [&draws](RHI::CommandList& commands)
             {
@@ -311,12 +320,19 @@ namespace Engine
                 || !pass.RecordDenoise(*list, *constants)
                 || !list->TransitionTexture(pass.GetVisibility(), State::CopySource) || !list->End()
                 || !device.SubmitAndWait(*list) || !device.ReadbackTexture(pass.GetVisibility(), readback)
-                || readback.Data.size() < static_cast<size_t>(readback.RowPitchBytes) * (kHeight - 1) + kWidth * 8)
+                || readback.Data.size() < static_cast<size_t>(readback.RowPitchBytes) * (view.Height - 1) + view.Width * 4)
                 return false;
-            picture.Texels.resize(static_cast<size_t>(kWidth) * kHeight * 2);
-            for (u32 y = 0; y < kHeight; ++y)
-                std::memcpy(&picture.Texels[static_cast<size_t>(y) * kWidth * 2],
-                    readback.Data.data() + static_cast<size_t>(y) * readback.RowPitchBytes, kWidth * 8);
+            picture.Width = view.Width;
+            picture.Texels.resize(static_cast<size_t>(view.Width) * view.Height * 2);
+            for (u32 y = 0; y < view.Height; ++y)
+                for (u32 x = 0; x < view.Width * 2; ++x)
+                {
+                    u16 half = 0;
+                    std::memcpy(&half, readback.Data.data() + static_cast<size_t>(y) * readback.RowPitchBytes + x * 2, 2);
+                    // Never negative, and values under 2^-14 may read as zero.
+                    picture.Texels[(static_cast<size_t>(y) * view.Width) * 2 + x] = half < 0x400 ? 0.0f
+                        : std::ldexp(1.0f + (half & 0x3FF) / 1024.0f, (half >> 10) - 15);
+                }
             return true;
         };
 
@@ -325,34 +341,36 @@ namespace Engine
         const Sphere ball { { 0, -0.5, 3 }, 0.5 };
         // The allowed errors are about a quarter above what the method measures, and every scene is
         // dark enough for a map that does nothing to fail.
-        const std::vector<TestScene> scenes {
+        const auto makeScenes = [&](const View& view) { return std::vector<TestScene> {
             { "corner", { floor, wall, { { -1.2, -1, 0.02 }, { 0, 0, 40 }, { 0, 40, 0 } } }, {},
                 {{ { 0.018, 0.09 }, { 0.0085, 0.040 }, { 0.006, 0.040 } }} },
             { "box-on-floor", std::vector<Patch> { floor } | Box({ -0.6, -1, 2.4 }, { 0.5, -0.1, 3.4 }), {},
                 {{ { 0.015, 0.06 }, { 0.0085, 0.032 }, { 0.0065, 0.030 } }} },
             { "sphere-on-floor", { floor }, ball, {{ { 0.014, 0.09 }, { 0.0055, 0.023 }, { 0.004, 0.015 } }} },
             // The side wall stands just outside the picture; the band inside it must still darken.
-            { "wall-outside-border", { floor, wall, { { 4.0 / kScaleX + 0.05, -1, 0.02 }, { 0, 0, 40 }, { 0, 40, 0 } } }, {},
+            { "wall-outside-border", { floor, wall, { { 4.0 / view.ScaleX() + 0.05, -1, 0.02 }, { 0, 0, 40 }, { 0, 40, 0 } } }, {},
                 {{ { 0.075, 0.145 }, { 0.041, 0.07 }, { 0.032, 0.06 } }} },
             // Panels standing against the wall: one with its front half cut away, one transparent.
             { "cut-out-and-transparent", { floor, wall, { { -0.5, -1, 2.4 }, { 0, 0, 1.6 }, { 0, 1.5, 0 }, Material::CutOut },
                 { { 0.6, -1, 2.4 }, { 0, 0, 1.6 }, { 0, 1.5, 0 }, Material::Transparent } }, {},
                 {{ { 0.018, 0.105 }, { 0.0095, 0.06 }, { 0.005, 0.026 } }} }
-        };
+        }; };
         bool passed = true;
         SceneRenderingSettings settings = NewProjectSceneRenderingSettings();
         settings.AmbientOcclusionRadius = kRadius;
         settings.AmbientOcclusionStrength = 1.0;
         constexpr std::array qualities { SceneAmbientOcclusion::Low, SceneAmbientOcclusion::Medium, SceneAmbientOcclusion::High };
-        for (const TestScene& scene : scenes)
+        for (const View& view : { kSmall, kFull })
+        for (const TestScene& scene : makeScenes(view))
         {
+            const u32 unit = view.Width / kSmall.Width;
             struct Sample { u32 X, Y; double Visible, ViewZ; };
             std::vector<Sample> samples;
             const bool border = std::string_view(scene.Name) == "wall-outside-border";
-            for (u32 y = 1; y < kHeight; y += 7)
-                for (u32 x = border ? kWidth - 12 : 1; x < kWidth; x += border ? 1 : 7)
+            for (u32 y = 1; y < view.Height; y += 7 * unit)
+                for (u32 x = border ? view.Width - 12 * unit : 1; x < view.Width; x += border ? unit : 7 * unit)
                 {
-                    const D3 ray = PixelRay(x + 0.5, y + 0.5);
+                    const D3 ray = PixelRay(view, x + 0.5, y + 0.5);
                     const Hit hit = Trace(scene, {}, ray);
                     if (hit.Distance < kFar)
                         samples.push_back({ x, y, TraceVisibility(scene, ray * hit.Distance, hit.Normal), hit.Distance });
@@ -361,7 +379,7 @@ namespace Engine
             {
                 settings.AmbientOcclusion = quality;
                 Picture picture;
-                if (!render(scene, settings, picture))
+                if (!render(view, scene, settings, picture))
                     return fail(std::string(scene.Name) + " " + error);
                 std::vector<double> errors;
                 double sum = 0.0, bias = 0.0, untouched = 0.0;
@@ -382,7 +400,7 @@ namespace Engine
                     && untouched / count > 1.4 * limit.Mean && wrongDepth <= samples.size() / 100;
                 passed = passed && matches;
                 Log::Info("SceneAmbientOcclusionCaseV1 backend=", backendName, " case=", scene.Name, " quality=", ToString(quality),
-                    " points=", samples.size(), " meanError=", sum / count, " p95Error=", high, " bias=", bias / count,
+                    " size=", view.Width, "x", view.Height, " points=", samples.size(), " meanError=", sum / count, " p95Error=", high, " bias=", bias / count,
                     " meanDarkness=", untouched / count, " wrongDepth=", wrongDepth, " result=", matches ? "pass" : "fail");
             }
         }
@@ -394,12 +412,12 @@ namespace Engine
         for (const TestScene* scene : { &open, &behind })
         {
             Picture picture;
-            if (!render(*scene, settings, picture))
+            if (!render(kSmall, *scene, settings, picture))
                 return fail(scene->Name);
             float darkest = 1.0f;
             u32 surfaces = 0, worstX = 0, worstY = 0;
-            for (u32 y = 0; y < kHeight; ++y)
-                for (u32 x = 0; x < kWidth; ++x)
+            for (u32 y = 0; y < kSmall.Height; ++y)
+                for (u32 x = 0; x < kSmall.Width; ++x)
                     if (picture.ViewZ(x, y) > (scene == &behind ? 11.0f : 0.0f))
                     {
                         if (picture.Visible(x, y) < darkest)
@@ -410,7 +428,7 @@ namespace Engine
                         }
                         ++surfaces;
                     }
-            const bool matches = surfaces > kWidth * kHeight / 4 && darkest >= 0.995f;
+            const bool matches = surfaces > kSmall.Width * kSmall.Height / 4 && darkest >= 0.995f;
             passed = passed && matches;
             Log::Info("SceneAmbientOcclusionCaseV1 backend=", backendName, " case=", scene->Name, " darkest=", darkest,
                 " at=", worstX, ",", worstY, " viewZ=", picture.ViewZ(worstX, worstY), " pixels=", surfaces, " result=", matches ? "pass" : "fail");
@@ -419,24 +437,26 @@ namespace Engine
         // Strength is an exponent: none leaves white, two squares.
         {
             Picture one, none, two;
-            const TestScene& corner = scenes.front();
+            const TestScene corner = makeScenes(kSmall).front();
             SceneRenderingSettings changed = settings;
             changed.AmbientOcclusionStrength = 0.0;
-            const bool first = render(corner, settings, one) && render(corner, changed, none);
+            const bool first = render(kSmall, corner, settings, one) && render(kSmall, corner, changed, none);
             changed.AmbientOcclusionStrength = 2.0;
-            if (!first || !render(corner, changed, two))
+            if (!first || !render(kSmall, corner, changed, two))
                 return fail("strength");
             bool matches = true;
-            for (u32 y = 0; y < kHeight; ++y)
-                for (u32 x = 0; x < kWidth; ++x)
+            for (u32 y = 0; y < kSmall.Height; ++y)
+                for (u32 x = 0; x < kSmall.Width; ++x)
                     matches = matches && none.Visible(x, y) == 1.0f
-                        && std::abs(two.Visible(x, y) - one.Visible(x, y) * one.Visible(x, y)) < 1.0e-4f;
+                        && std::abs(two.Visible(x, y) - one.Visible(x, y) * one.Visible(x, y)) < 1.0e-3f;
             passed = passed && matches;
             Log::Info("SceneAmbientOcclusionCaseV1 backend=", backendName, " case=strength result=", matches ? "pass" : "fail");
         }
 
         // The camera slides a few tenths of a pixel to a few pixels a frame past the ball and box. The
         // darkness of a fixed point of the floor must not shimmer.
+        for (const View& view : { kSmall, kFull })
+        {
         std::vector<std::vector<double>> traced;
         for (const SceneAmbientOcclusion quality : qualities)
         {
@@ -460,14 +480,14 @@ namespace Engine
                     patch.Corner = patch.Corner - camera;
                 moved.Ball->Center = moved.Ball->Center - camera;
                 Picture picture;
-                if (!render(moved, settings, picture))
+                if (!render(view, moved, settings, picture))
                     return fail("motion");
                 for (size_t index = 0; index < points.size(); ++index)
                 {
                     const D3 point = points[index] - camera;
-                    const double x = (point[0] * kScaleX / point[2] * 0.5 + 0.5) * kWidth - 0.5;
-                    const double y = (0.5 - point[1] * kScaleY / point[2] * 0.5) * kHeight - 0.5;
-                    if (x < 1 || y < 1 || x >= kWidth - 2 || y >= kHeight - 2)
+                    const double x = (point[0] * view.ScaleX() / point[2] * 0.5 + 0.5) * view.Width - 0.5;
+                    const double y = (0.5 - point[1] * kScaleY / point[2] * 0.5) * view.Height - 0.5;
+                    if (x < 1 || y < 1 || x >= view.Width - 2 || y >= view.Height - 2)
                         continue;
                     const u32 left = static_cast<u32>(x), top = static_cast<u32>(y);
                     const double fx = x - left, fy = y - top;
@@ -478,7 +498,7 @@ namespace Engine
                     {
                         const u32 px = left + (corner & 1), py = top + (corner >> 1);
                         // Only where all four pixels show the floor.
-                        const D3 ray = PixelRay(px + 0.5, py + 0.5);
+                        const D3 ray = PixelRay(view, px + 0.5, py + 0.5);
                         const double expected = point[1] / ray[1];
                         seen = seen && std::abs(picture.ViewZ(px, py) / expected - 1.0) < 0.002;
                         const double share = ((corner & 1) ? fx : 1.0 - fx) * ((corner >> 1) ? fy : 1.0 - fy);
@@ -491,8 +511,8 @@ namespace Engine
                     for (int dy = -3; dy <= 4; ++dy)
                         for (int dx = -3; dx <= 4; ++dx)
                         {
-                            const int nx = std::clamp<int>(left + dx, 0, kWidth - 1), ny = std::clamp<int>(top + dy, 0, kHeight - 1);
-                            const double expected = point[1] / PixelRay(nx + 0.5, ny + 0.5)[1];
+                            const int nx = std::clamp<int>(left + dx, 0, view.Width - 1), ny = std::clamp<int>(top + dy, 0, view.Height - 1);
+                            const double expected = point[1] / PixelRay(view, nx + 0.5, ny + 0.5)[1];
                             if (std::abs(picture.ViewZ(nx, ny) / expected - 1.0) >= 0.002)
                                 beside[index] = true;
                         }
@@ -527,9 +547,10 @@ namespace Engine
                 && !flicker.empty() && Percentile(flicker, 0.99) <= 0.033;
             passed = passed && matches;
             Log::Info("SceneAmbientOcclusionMotionV1 backend=", backendName, " quality=", ToString(quality),
-                " changes=", changes.size(), " medianChange=", typical, " p99Change=", high, " worstChange=", worst,
+                " size=", view.Width, "x", view.Height, " changes=", changes.size(), " medianChange=", typical, " p99Change=", high, " worstChange=", worst,
                 " tracedP99=", Percentile(slope, 0.99), " flickerP99=", Percentile(flicker, 0.99), " openFlickerP99=", Percentile(openFlicker, 0.99), " open=", openFlicker.size(), " compared=", flicker.size(),
                 " darkest=", darkest, " result=", matches ? "pass" : "fail");
+        }
         }
         device.WaitIdle();
         runtime->ReleaseAfterDeviceIdle();
@@ -537,7 +558,7 @@ namespace Engine
         Renderer::ClearArtifactResolvers();
         std::error_code ignored;
         std::filesystem::remove(GetCookedTextureArtifactPath(holeTexture.Asset, TextureTargetProfile::RGBAFallback), ignored);
-        Log::Info("SceneAmbientOcclusionReadbackV1 backend=", backendName, " scenes=", scenes.size(),
+        Log::Info("SceneAmbientOcclusionReadbackV1 backend=", backendName, " scenes=", makeScenes(kSmall).size(),
             " reference=cpu-ray-traced result=", passed ? "pass" : "fail");
         return passed;
     }

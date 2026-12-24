@@ -5760,7 +5760,7 @@ namespace
             && rowPitch == 32 && byteCount == 64
             && RHI::IsTextureReadbackFormatSupported(RHI::Format::R8G8B8A8Unorm)
             && RHI::IsTextureReadbackFormatSupported(RHI::Format::R16G16B16A16Float)
-            && RHI::IsTextureReadbackFormatSupported(RHI::Format::R32G32Float)
+            && RHI::IsTextureReadbackFormatSupported(RHI::Format::R16G16Float)
             && RHI::IsTextureReadbackFormatSupported(RHI::Format::BC5Unorm)
             && RHI::IsTextureReadbackFormatSupported(RHI::Format::BC7UnormSrgb)
             && !RHI::IsTextureReadbackFormatSupported(RHI::Format::R8Unorm)

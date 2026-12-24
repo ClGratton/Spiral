@@ -21,6 +21,10 @@ namespace Engine
         // Must match OcclusionBorder in AmbientOcclusion.hlsl.
         constexpr u32 kOcclusionBorder = 3;
 
+        // The surface and its normal, the depth buffer, the noisy share, and the share with its depth.
+        constexpr std::array<RHI::Format, 4> kTextureFormats { RHI::Format::R32G32Float, RHI::Format::D32Float,
+            RHI::Format::R8Unorm, RHI::Format::R16G16Float };
+
         // Surfaces outside the picture darken what is inside: an eighth of the size on every side.
         u32 GuardBand(u32 size) { return std::max((size + 7) / 8, kOcclusionBorder); }
 
@@ -85,7 +89,7 @@ namespace Engine
                 { "SourceSampler", 's', 0, 2, stage, "SamplerState", "sampler", 1, 0, 0, 0 }
             };
             if (pass == 2)
-                request.ExpectedLayout.push_back({ "OcclusionTexture", 't', 0, 2, stage, "Texture2D", "float32x2", 1, 0, 1, 2 });
+                request.ExpectedLayout.push_back({ "OcclusionTexture", 't', 0, 2, stage, "Texture2D", "float32", 1, 0, 1, 1 });
             request.ExpectedLayout.push_back({ "GeometryTexture", 't', pass == 2 ? 1u : 0u, 2, stage, "Texture2D", "float32x2", 1, 0, 1, 2 });
             return request;
         }
@@ -132,7 +136,7 @@ namespace Engine
             pipeline.PixelShader = m_Shaders[pass * 2 + 1].get();
             pipeline.ConstantBufferBindings = {{ 0, 0, RHI::ShaderStage::AllGraphics }};
             pipeline.RasterCullMode = RHI::CullMode::None;
-            pipeline.ColorFormat = RHI::Format::R32G32Float;
+            pipeline.ColorFormat = kTextureFormats[pass == 0 ? Geometry : pass == 1 ? Occlusion : Visibility];
             pipeline.DepthFormat = RHI::Format::Unknown;
             if (pass == 0)
             {
@@ -211,7 +215,7 @@ namespace Engine
             RHI::TextureDescription description;
             description.DebugName = names[index];
             description.Extent = extents[index];
-            description.TextureFormat = index == Depth ? RHI::Format::D32Float : RHI::Format::R32G32Float;
+            description.TextureFormat = kTextureFormats[index];
             description.Usage = index == Depth ? RHI::TextureUsage::DepthStencil
                 : static_cast<RHI::TextureUsage>(static_cast<u32>(RHI::TextureUsage::RenderTarget)
                     | static_cast<u32>(RHI::TextureUsage::ShaderResource) | static_cast<u32>(RHI::TextureUsage::CopySource));

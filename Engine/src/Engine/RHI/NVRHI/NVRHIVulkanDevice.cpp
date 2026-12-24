@@ -54,6 +54,7 @@ namespace Engine::RHI
                 case Format::BC7Unorm: return nvrhi::Format::BC7_UNORM;
                 case Format::BC7UnormSrgb: return nvrhi::Format::BC7_UNORM_SRGB;
                 case Format::R32Uint: return nvrhi::Format::R32_UINT;
+                case Format::R16G16Float: return nvrhi::Format::RG16_FLOAT;
                 case Format::R32G32Float: return nvrhi::Format::RG32_FLOAT;
                 case Format::D32Float: return nvrhi::Format::D32;
                 default: return nvrhi::Format::UNKNOWN;
