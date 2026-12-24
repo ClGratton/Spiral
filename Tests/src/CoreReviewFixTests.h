@@ -10,4 +10,5 @@ namespace SpiralTests
     bool TestJobSystemWaitIdleOutlastsJobCaptureDestruction();
     bool TestJobSystemAccountsForJobAfterItsWorkFinished();
     bool TestProfileScopesCanShareABlock();
+    bool TestLongPathsWorkWithoutTheRegistrySetting();
 }

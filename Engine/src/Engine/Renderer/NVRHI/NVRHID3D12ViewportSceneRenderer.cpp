@@ -193,7 +193,7 @@ namespace Engine
                     || !commands->TransitionTexture(toneMapOutput,
                         RHI::ResourceState::RenderTarget)
                     || !m_ToneMap.Record(*commands, hdrTexture, toneMapOutput,
-                        width, height, toneMapConstants))
+                        width, height, toneMapConstants, m_Exposure.GetToneMapConstants()))
                     return false;
             }
             if (edgeCleanup)
@@ -494,15 +494,16 @@ namespace Engine
                 Renderer::GetColorPipelineSettings();
             // Until its pipelines are compiled the frame lacks every surface.
             const RendererColorPipelineSettings colorSettings = m_Exposure.BeginFrame(*m_RHIDevice,
-                projectColorSettings, snapshot.get(), m_Settings.SampleCount,
-                snapshot && m_Pipeline && m_ShadowPipeline && prepared && prepared->HasValidView
-                    && prepared->DebugVisualization.View == SceneDebugView::Lit);
+                projectColorSettings, snapshot.get(), prepared.get(), m_Settings.SampleCount,
+                m_Pipeline && m_ShadowPipeline);
             if (snapshot)
             {
                 if (!prepared || prepared->SnapshotFrameIndex != snapshot->FrameIndex
                     || !prepared->ArtifactResolvers)
                     return false;
                 rasterFrame = *prepared;
+                if (m_Exposure.NeedsLitView())
+                    rasterFrame.DebugVisualization.View = SceneDebugView::Lit;
                 std::string lightGridError;
                 if (rasterFrame.HasValidView && !BuildClusteredLightGrid(
                     *snapshot, 0, width, height, {}, rasterFrame.LightGrid, lightGridError))
@@ -564,6 +565,7 @@ namespace Engine
                 constantBufferSet = AcquireConstantBuffers(frameSlot, rasterFrame.Instances.size());
                 if (!constantBufferSet)
                 {
+                    Log::Error("D3D12 Scene viewport constants of this frame slot are still in use");
                     renderSucceeded = false;
                 }
                 else
@@ -923,7 +925,7 @@ namespace Engine
                 RHI::Texture* graphHdr = context.GetTexture(hdrColor);
                 RHI::Texture* graphColor = context.GetTexture(toneMapOutput);
                 return graphHdr && graphColor && m_ToneMap.Record(
-                    context.GetCommandList(), *graphHdr, *graphColor, width, height, *toneMapConstants);
+                    context.GetCommandList(), *graphHdr, *graphColor, width, height, *toneMapConstants, m_Exposure.GetToneMapConstants());
             });
             if (edgeCleanup)
             {
@@ -1052,7 +1054,10 @@ namespace Engine
                 }
             }
             if (!executed.Success)
+            {
+                Log::Error("D3D12 Scene viewport render graph failed: ", executed.Error);
                 return false;
+            }
             if (Application::Get().GetSpecification().CommandLineArgs.HasFlag("--scene-viewport-render-graph-smoke")
                 && m_Pipeline && rasterFrame.HasValidView && !rasterFrame.Instances.empty() && !draws.empty())
                 Log::Info("SceneMeshGpuIntegrationV1 backend=D3D12 snapshot=pass resolver=pass cache=pass indexFormat=UInt32 baseVertex=0 instances=", rasterFrame.Instances.size(),
@@ -1686,6 +1691,14 @@ namespace Engine
         }
     }
 
+    bool NVRHID3D12ViewportSceneRenderer::ReadbackColor(RHI::Texture& colorTexture, RHI::TextureReadback& outReadback)
+    {
+        if (!m_Impl || !m_Impl->ReadbackGraphOutput(colorTexture, outReadback))
+            return false;
+        m_Impl->m_Exposure.PublishShown();
+        return true;
+    }
+
     bool NVRHID3D12ViewportSceneRenderer::Render(
         RHI::Texture& colorTexture,
         RHI::Texture& depthTexture,
@@ -1694,13 +1707,18 @@ namespace Engine
         u32 frameSlot,
         const ClearColor& clearColor)
     {
-        return m_Impl && m_Impl->Render(
-            colorTexture,
-            depthTexture,
-            width,
-            height,
-            frameSlot,
-            clearColor);
+        do
+        {
+            if (!m_Impl || !m_Impl->Render(
+                colorTexture,
+                depthTexture,
+                width,
+                height,
+                frameSlot,
+                clearColor))
+                return false;
+        } while (m_Impl->m_Exposure.SettleFrame(*m_Impl->m_RHIDevice));
+        return true;
     }
 #endif
 }

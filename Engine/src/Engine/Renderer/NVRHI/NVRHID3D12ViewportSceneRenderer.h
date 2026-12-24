@@ -28,6 +28,7 @@ namespace Engine
         bool Initialize(RHI::Device* rhiDevice);
         void Shutdown();
 
+        bool ReadbackColor(RHI::Texture& colorTexture, RHI::TextureReadback& outReadback);
         bool Render(
             RHI::Texture& colorTexture,
             RHI::Texture& depthTexture,

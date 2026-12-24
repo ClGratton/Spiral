@@ -370,6 +370,11 @@ namespace Engine
             m_InFlightSerials.push_back({ ++m_SubmittedSerial, fenceValue });
         }
 
+        bool ReadbackViewportColor(RHI::TextureReadback& outReadback)
+        {
+            return m_ViewportTexture && m_ViewportSceneRenderer.ReadbackColor(*m_ViewportTexture, outReadback);
+        }
+
         bool PrepareViewportTexture(u32 width, u32 height)
         {
             if (!m_Initialized || width == 0 || height == 0)
@@ -1328,6 +1333,16 @@ namespace Engine
 #else
         (void)width;
         (void)height;
+        return false;
+#endif
+    }
+
+    bool NVRHID3D12Presentation::ReadbackViewportColor(RHI::TextureReadback& outReadback)
+    {
+#if defined(GE_HAS_NVRHI_D3D12)
+        return m_Impl->ReadbackViewportColor(outReadback);
+#else
+        (void)outReadback;
         return false;
 #endif
     }

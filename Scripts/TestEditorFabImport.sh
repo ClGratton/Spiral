@@ -27,7 +27,19 @@ fi
 python3 "$script_dir/EditorMaterialControl.py" --help >/dev/null
 
 smoke_root="$(mktemp -d "${TMPDIR:-/tmp}/spiral-fab-import.XXXXXX")"
-[[ "$windows" == 0 ]] || smoke_root="$(cygpath -m "$smoke_root")"
+# Past 260 characters cygpath adds a "\\?\" prefix, which a path the user picks does not have.
+winpath() {
+    local path
+    path="$(cygpath -w "$1")"
+    printf '%s' "${path#\\\\\?\\}"
+}
+[[ "$windows" == 0 ]] || { smoke_root="$(winpath "$smoke_root")"; smoke_root="${smoke_root//\\//}"; }
+# Windows starts no program in a working directory past 260 characters, so the phases that
+# start the Editor elsewhere use a short one.
+work_root="$smoke_root"
+if [[ "$windows" == 1 && "${#smoke_root}" -gt 200 ]]; then
+    work_root="$(cygpath -m "$(mktemp -d /tmp/spiral-fab-work.XXXXXX)")"
+fi
 out="$smoke_root/receipts"
 mkdir -p "$out"
 live_process=""
@@ -41,7 +53,7 @@ cleanup() {
     if [[ "${SPIRAL_KEEP_SMOKE_ARTIFACTS:-0}" == "1" ]]; then
         echo "Preserved Fab import smoke artifacts: $smoke_root" >&2
     else
-        rm -rf -- "$smoke_root"
+        rm -rf -- "$smoke_root" "$work_root"
     fi
 }
 trap cleanup EXIT
@@ -312,7 +324,7 @@ export XDG_DATA_HOME="$smoke_root/data"
 if [[ "$windows" == 1 ]]; then
     # Windows keeps the staging root under the local application data directory.
     mkdir -p "$XDG_CACHE_HOME"
-    LOCALAPPDATA="$(cygpath -w "$XDG_CACHE_HOME")"
+    LOCALAPPDATA="$(winpath "$XDG_CACHE_HOME")"
     export LOCALAPPDATA
 fi
 staging_root="$XDG_CACHE_HOME/Spiral/FabStaging"
@@ -573,7 +585,7 @@ rejected fb-37-select-notes intake_rejected_unrecognized_content select-fab-pack
 if [[ "$windows" == 1 ]]; then
     # Symbolic links need a privilege there; a junction is the link any user can plant.
     python3 -c 'import _winapi, sys; _winapi.CreateJunction(sys.argv[1], sys.argv[2])' \
-        "$(cygpath -w "$fixtures/package")" "$(cygpath -w "$control_dir/fab-inbox")\\link.glb"
+        "$(winpath "$fixtures/package")" "$(winpath "$control_dir/fab-inbox")\\link.glb"
 else
     ln -s /etc/passwd "$control_dir/fab-inbox/link.glb"
 fi
@@ -599,7 +611,7 @@ session = helper._parse_session(control_dir)
 
 def raw(identifier, action, extra, expected_reason):
     lines = [helper.REQUEST_HEADER, f'RequestId "{identifier}"', f'SessionId "{session["session_id"]}"',
-             f'ProjectPath {helper._quote(session["project_path"])}', f"Action {action}", *extra]
+             f'ProjectPath {helper._quote(session["project_path"], "project path", 4096)}', f"Action {action}", *extra]
     # A request the parser refuses never reaches an action, so its receipt says Unknown.
     parser_level = expected_reason in ("unknown_field", "invalid_duplicate_or_oversized_attribution_text")
     receipt = helper._submit_request(control_dir, session, identifier,
@@ -803,7 +815,7 @@ kill_checks() { # prefix token
     expect "$prefix-import-panel" 'd["fab"]["state"] == "Idle"' "the Fab Import workflow stays available while the browser panel is off"
 }
 saved_project="$project"
-kill_root="$smoke_root/killswitch"
+kill_root="$work_root/killswitch"
 mkdir -p "$kill_root/output/editor"
 project="$kill_root/output/projects/default.spiralproject"
 kill_launch kill-cli "$kill_root" --no-fab-browser
@@ -829,7 +841,7 @@ staging_clean
 # The default layout (manifest paths relative to the working directory, no
 # --project) takes a commit too and reopens with its receipt. The Editor runs
 # with an empty temporary directory as its working directory.
-legacy_root="$smoke_root/legacy"
+legacy_root="$work_root/legacy"
 mkdir -p "$legacy_root"
 legacy_project="$legacy_root/output/projects/default.spiralproject"
 launch_plain() {

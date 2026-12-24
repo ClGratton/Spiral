@@ -157,7 +157,7 @@ namespace Engine
                     || !commands->TransitionTexture(toneMapOutput,
                         RHI::ResourceState::RenderTarget)
                     || !m_ToneMap.Record(*commands, hdrTexture, toneMapOutput,
-                        width, height, toneMapConstants))
+                        width, height, toneMapConstants, m_Exposure.GetToneMapConstants()))
                     return false;
             }
             if (edgeCleanup)
@@ -458,8 +458,9 @@ namespace Engine
             const RendererColorPipelineSettings projectColorSettings =
                 Renderer::GetColorPipelineSettings();
             const RendererColorPipelineSettings colorSettings = m_Exposure.BeginFrame(*m_Device,
-                projectColorSettings, &snapshot, m_Settings.SampleCount,
-                frame.DebugVisualization.View == SceneDebugView::Lit);
+                projectColorSettings, &snapshot, prepared.get(), m_Settings.SampleCount);
+            if (m_Exposure.NeedsLitView())
+                frame.DebugVisualization.View = SceneDebugView::Lit;
             std::string lightGridError;
             if (!BuildClusteredLightGrid(snapshot, 0, width, height, {}, frame.LightGrid, lightGridError))
             { Log::Error("Vulkan Scene viewport could not build clustered light grid: ", lightGridError); return false; }
@@ -771,7 +772,7 @@ namespace Engine
                 RHI::Texture* graphHdr = context.GetTexture(hdrColor);
                 RHI::Texture* graphColor = context.GetTexture(toneMapOutput);
                 return graphHdr && graphColor && m_ToneMap.Record(
-                    context.GetCommandList(), *graphHdr, *graphColor, width, height, *toneMapConstants);
+                    context.GetCommandList(), *graphHdr, *graphColor, width, height, *toneMapConstants, m_Exposure.GetToneMapConstants());
             });
             if (edgeCleanup)
             {
@@ -991,7 +992,13 @@ namespace Engine
             return true;
         }
 
-        bool ReadbackColor(RHI::TextureReadback& readback) const { return m_Device && m_Color && m_Device->ReadbackTexture(*m_Color, readback); }
+        bool ReadbackColor(RHI::TextureReadback& readback) const
+        {
+            if (!m_Device || !m_Color || !m_Device->ReadbackTexture(*m_Color, readback))
+                return false;
+            m_Exposure.PublishShown();
+            return true;
+        }
         bool ReadbackHdr(RHI::TextureReadback& readback)
         {
             if (!m_Device || !m_HdrColor)
@@ -1065,7 +1072,15 @@ namespace Engine
         if (!snapshot || !prepared || prepared->SnapshotFrameIndex != snapshot->FrameIndex) return false;
         return Render(*snapshot, width, height, clearColor);
     }
-    bool NVRHIVulkanViewportSceneRenderer::Render(const SceneRenderSnapshot& snapshot, u32 width, u32 height, const ClearColor& clearColor) { return m_Impl && m_Impl->Render(snapshot, width, height, clearColor); }
+    bool NVRHIVulkanViewportSceneRenderer::Render(const SceneRenderSnapshot& snapshot, u32 width, u32 height, const ClearColor& clearColor)
+    {
+        do
+        {
+            if (!m_Impl || !m_Impl->Render(snapshot, width, height, clearColor))
+                return false;
+        } while (m_Impl->m_Exposure.SettleFrame(*m_Impl->m_Device));
+        return true;
+    }
     bool NVRHIVulkanViewportSceneRenderer::ReadbackColor(RHI::TextureReadback& readback) const { return m_Impl && m_Impl->ReadbackColor(readback); }
     bool NVRHIVulkanViewportSceneRenderer::ReadbackHdr(RHI::TextureReadback& readback) { return m_Impl && m_Impl->ReadbackHdr(readback); }
     u64 NVRHIVulkanViewportSceneRenderer::GetOutputGeneration() const { return m_Impl ? m_Impl->m_OutputGeneration : 0; }

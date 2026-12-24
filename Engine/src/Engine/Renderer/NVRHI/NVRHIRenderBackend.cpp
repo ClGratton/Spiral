@@ -497,6 +497,13 @@ namespace Engine
         return m_VulkanPresentation && m_VulkanPresentation->CaptureDrawDataOffscreen(drawData, width, height, outRgba);
     }
 
+    bool NVRHIRenderBackend::ReadbackViewportColor(RHI::TextureReadback& outReadback)
+    {
+        if (m_D3D12Presentation)
+            return m_D3D12Presentation->ReadbackViewportColor(outReadback);
+        return m_VulkanSceneRenderer && m_VulkanSceneRenderer->ReadbackColor(outReadback);
+    }
+
     bool NVRHIRenderBackend::PrepareViewportTexture(u32 width, u32 height)
     {
         if (m_D3D12Presentation)

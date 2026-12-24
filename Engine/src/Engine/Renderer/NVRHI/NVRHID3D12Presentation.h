@@ -25,6 +25,7 @@ namespace Engine
         void BeginImGuiFrame();
         void RenderImGuiDrawData(ImDrawData* drawData, const ClearColor& clearColor, u32 width, u32 height);
         bool PrepareViewportTexture(u32 width, u32 height);
+        bool ReadbackViewportColor(RHI::TextureReadback& outReadback);
         u64 GetViewportTextureId() const;
         // Dynamic UI textures (Renderer UI-texture service). Registration
         // allocates an SRV from the shared ImGui descriptor heap and returns its

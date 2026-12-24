@@ -35,6 +35,8 @@ namespace Engine
         Math::SectorLocalPosition TranslationOriginPosition;
         bool HasCanonicalTranslationOrigin = false;
         bool TemporalHistoryInvalidated = false;
+        // The view does not continue the last one. A floating-origin rebase is not a cut.
+        bool Cut = false;
         bool Valid = false;
     };
 

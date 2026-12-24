@@ -124,6 +124,7 @@ private:
         const EditorMaterialControlRequest& request, EditorMaterialControlTransaction transaction);
     void RunEditorViewportPickingHelperSmokeAfterDrain();
     void RunViewportClickSmoke();
+    void RunExposureCutSmoke();
     // Draws the dockspace and every EditorLayer panel through frames of a private,
     // headless ImGui context so ImGui's own stack, ID, and window assertions cover the
     // close-button, hidden-panel, and selection code. Returns true while it owns the UI phase.
@@ -262,7 +263,7 @@ private:
     bool m_ShowSaveAsDialog = false;
     std::string m_SaveAsError;
     std::array<char, 128> m_SaveAsName {};
-    std::array<char, 512> m_SaveAsLocation {};
+    std::array<char, Engine::kMaximumProjectManifestPathBytes + 1> m_SaveAsLocation {};
 
     // ---- Recovery copy (EditorLayerRecovery.cpp) ----
     static std::filesystem::path UserDataFolder();
@@ -623,9 +624,9 @@ private:
     Engine::AssetType m_AssetBrowserTypeFilter = Engine::AssetType::Unknown;
     std::array<char, 128> m_AssetBrowserFilter {};
     std::array<char, 128> m_HierarchyFilter {};
-    std::array<char, 512> m_GltfImportPath {};
+    std::array<char, Engine::kMaximumProjectManifestPathBytes + 1> m_GltfImportPath {};
     std::array<char, 128> m_NewProjectName { 'U', 'n', 't', 'i', 't', 'l', 'e', 'd' };
-    std::array<char, 512> m_NewProjectParentPath { 'o', 'u', 't', 'p', 'u', 't', '/', 'p', 'r', 'o', 'j', 'e', 'c', 't', 's' };
+    std::array<char, Engine::kMaximumProjectManifestPathBytes + 1> m_NewProjectParentPath { 'o', 'u', 't', 'p', 'u', 't', '/', 'p', 'r', 'o', 'j', 'e', 'c', 't', 's' };
     std::vector<std::string> m_ConsoleLines;
     EditorMaterialControlMailbox m_EditorMaterialControl;
     Engine::AssetHandle m_EditorMaterialControlSmokeMaterial = Engine::kInvalidAssetHandle;

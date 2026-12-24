@@ -31,6 +31,25 @@ function Measure-SceneBlendedPixels($Single, $Smoothed, $Background) {
     return [PSCustomObject]@{ MeshColors = $MeshColors.Count; Blended = $Blended }
 }
 
+# Mesh pixels, which differ from the background image, that another capture shows differently.
+function Measure-SceneChangedMeshPixels($Expected, $Actual, $Background) {
+    if ($Expected.Width -ne $Actual.Width -or $Expected.Height -ne $Actual.Height) {
+        throw "Scene captures with different exposure modes do not have the same size."
+    }
+    $O = $Expected.Offset; $End = $O + $Expected.Width * $Expected.Height * 4
+    $E = $Expected.Bytes; $A = $Actual.Bytes; $B = $Background.Bytes
+    $Changed = 0
+    for ($I = $O; $I -lt $End; $I += 4) {
+        $Mesh = $false; $Differs = $false
+        foreach ($Channel in 0, 1, 2) {
+            if ([Math]::Abs($E[$I + $Channel] - $B[$I + $Channel]) -gt 1) { $Mesh = $true }
+            if ([Math]::Abs($E[$I + $Channel] - $A[$I + $Channel]) -gt 1) { $Differs = $true }
+        }
+        if ($Mesh -and $Differs) { ++$Changed }
+    }
+    return $Changed
+}
+
 function Measure-SceneAntialiasing($Single, $Multi) {
     if ($Single.Width -ne $Multi.Width -or $Single.Height -ne $Multi.Height) {
         throw "Scene captures at different sample counts do not have the same size."
@@ -147,6 +166,13 @@ function Assert-SceneAntialiasing([string]$Editor, [string]$Backend, [string]$Ca
     $WithoutMeshes = [regex]::Replace($WithMeshes, '(?m)^MeshRenderer .*\n', '')
     if ($WithoutMeshes -eq $WithMeshes) { throw "The antialiasing scene has no mesh to remove." }
     $Plain = @("--scene-sample-count=1", "--scene-edge-cleanup=none")
+    # The images are told apart by their background, so all share one fixed exposure:
+    # Automatic meters the scene with meshes and the one without them differently.
+    $Project = Join-Path $Output "projects/default.spiralproject"
+    $Automatic = [System.IO.File]::ReadAllText($Project)
+    $Fixed = $Automatic -replace '(?m)^ExposureMode Automatic$', 'ExposureMode Manual'
+    if ($Fixed -eq $Automatic) { throw "The antialiasing project has no automatic exposure to fix." }
+    [System.IO.File]::WriteAllText($Project, $Fixed)
     foreach ($View in "lit", "material-id", "geometric-normal", "shadow-caster") {
         $Request = if ($View -eq "lit") { @() } else { @("--scene-debug-view=$View") }
         $Images = foreach ($Shot in @{ Text = $WithoutMeshes; Extra = $Plain },
@@ -166,8 +192,23 @@ function Assert-SceneAntialiasing([string]$Editor, [string]$Backend, [string]$Ca
         } elseif ($Mix.MeshColors -eq 0 -or $Mix.Blended -ne 0) {
             throw "$Name $View view is empty or contains blended colors."
         }
+        if ($View -ne "lit") {
+            # Automatic is the default and first renders the lit view to meter it. The mesh must
+            # still show the same identifiers, whatever the exposure.
+            [System.IO.File]::WriteAllText($Project, $Automatic)
+            Remove-Item -LiteralPath $CapturePath
+            $Result = & $Invoke $Editor (@("--renderer-$Backend", "--capture-viewport", "--smoke-test") + $Request) "$Name Scene $View view with automatic exposure" $TimeoutSeconds
+            [System.IO.File]::WriteAllText($Project, $Fixed)
+            if ($Result.TimedOut -or $Result.ExitCode -ne 0 -or !(Test-Path $CapturePath)) {
+                throw "$Name Scene $View view capture with automatic exposure failed."
+            }
+            $Changed = Measure-SceneChangedMeshPixels $Images[2] (Read-SceneCapture $CapturePath) $Images[0]
+            Write-Host "$Name $View view: $Changed mesh pixels change with automatic exposure."
+            if ($Changed -ne 0) { throw "$Name $View view depends on the exposure mode." }
+        }
     }
 
+    [System.IO.File]::WriteAllText($Project, $Automatic)
     $Result = & $Invoke $Editor @("--renderer-$Backend", "--smoke-test", "--scene-rendering-settings-smoke") "$Name rendering settings" $TimeoutSeconds
     if ($Result.TimedOut -or $Result.ExitCode -ne 0 -or
         ($Result.Output -join "`n") -notmatch "SceneRenderingSettingsSmokeV1 live=pass undo=pass invalid=rejected saveReload=pass result=pass") {

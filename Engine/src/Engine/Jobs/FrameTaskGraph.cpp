@@ -172,7 +172,7 @@ namespace Engine
 
         std::mutex profileMutex;
         const auto emitProfileEvent = [&](FrameTaskId taskId, FrameTaskProfilePhase phase,
-                                          FrameTaskStatus status, double duration) noexcept
+                                          FrameTaskStatus status, double duration, bool callerFallback) noexcept
         {
             try
             {
@@ -188,6 +188,7 @@ namespace Engine
                 event.Thread = std::this_thread::get_id();
                 event.WorkerIndex = jobSystem.GetCurrentWorkerIndex();
                 event.DurationMicroseconds = duration;
+                event.CallerFallback = callerFallback;
                 std::scoped_lock lock(profileMutex);
                 options.ProfileHook(event);
             }
@@ -196,11 +197,11 @@ namespace Engine
             }
         };
 
-        const auto runTask = [&](FrameTaskId taskId) noexcept
+        const auto runTask = [&](FrameTaskId taskId, bool callerFallback = false) noexcept
         {
             const FrameTaskDescription& task = m_Tasks[taskId];
             result.TaskStatuses[taskId] = FrameTaskStatus::Running;
-            emitProfileEvent(taskId, FrameTaskProfilePhase::Begin, FrameTaskStatus::Running, 0.0);
+            emitProfileEvent(taskId, FrameTaskProfilePhase::Begin, FrameTaskStatus::Running, 0.0, callerFallback);
             const auto start = std::chrono::steady_clock::now();
 
             try
@@ -255,7 +256,7 @@ namespace Engine
 
             const auto end = std::chrono::steady_clock::now();
             const double duration = std::chrono::duration<double, std::micro>(end - start).count();
-            emitProfileEvent(taskId, FrameTaskProfilePhase::End, result.TaskStatuses[taskId], duration);
+            emitProfileEvent(taskId, FrameTaskProfilePhase::End, result.TaskStatuses[taskId], duration, callerFallback);
         };
 
         const auto dependenciesSucceeded = [&](FrameTaskId taskId)
@@ -276,7 +277,7 @@ namespace Engine
             catch (...)
             {
             }
-            emitProfileEvent(taskId, FrameTaskProfilePhase::End, FrameTaskStatus::Skipped, 0.0);
+            emitProfileEvent(taskId, FrameTaskProfilePhase::End, FrameTaskStatus::Skipped, 0.0, false);
         };
 
         if (options.Mode == FrameTaskExecutionMode::DeterministicSingleThread
@@ -325,7 +326,7 @@ namespace Engine
                 {
                     if (state->Claimed[index].exchange(true, std::memory_order_acq_rel))
                         continue;
-                    runTask(workerTasks[index]);
+                    runTask(workerTasks[index], true);
                     state->Finish();
                 }
             };

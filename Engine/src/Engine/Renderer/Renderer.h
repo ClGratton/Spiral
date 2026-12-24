@@ -9,6 +9,7 @@
 #include "Engine/Renderer/OpticalInputCorrelation.h"
 #include "Engine/Renderer/PublishedArtifactRecords.h"
 #include "Engine/RHI/RHICommon.h"
+#include "Engine/RHI/Texture.h"
 #include "Engine/Renderer/SceneRasterPreparation.h"
 #include "Engine/Renderer/UiTexture.h"
 #include "Engine/Renderer/UiViewportPolicy.h"
@@ -439,6 +440,8 @@ namespace Engine
         // Diagnostic only (waits for device idle): renders `drawData` into a private
         // target and returns RGBA8 pixels. Vulkan only.
         static bool CaptureUiDrawDataOffscreen(ImDrawData* drawData, u32 width, u32 height, std::vector<u8>& outRgba);
+        // Diagnostic only (waits for the GPU): the scene viewport image of the last rendered frame.
+        static bool ReadbackViewportColor(RHI::TextureReadback& outReadback);
         static RendererBackend GetActiveBackend();
         static const char* GetActiveBackendName();
         static const std::vector<RendererBackendOption>& GetBackendOptions();
@@ -484,6 +487,8 @@ namespace Engine
         static void RecordGpuCompletionObservation(u64 completedApplicationFrameIndex);
         static void PublishSceneRenderSnapshot(SceneRenderSnapshot snapshot);
         static std::shared_ptr<const SceneRenderSnapshot> GetSceneRenderSnapshot();
+        // Counts the published views that were cuts, also those no renderer drew.
+        static u64 GetSceneCutCount();
         static void PublishArtifactResolvers(const AssetRegistry& registry);
         static void PublishArtifactResolvers(
             const AssetRegistry& registry, const MaterialLibrary& materials);

@@ -638,6 +638,7 @@ void EditorLayer::OnUpdate(Engine::Timestep timestep)
     RunEditorSettingsSmoke();
     RunViewportNavigationSmoke();
     RunViewportClickSmoke();
+    RunExposureCutSmoke();
     AdvanceSceneOriginRasterSmoke();
     HandleAssetWatchEvents();
     AdvanceFocusAnimation(timestep);
@@ -3603,7 +3604,10 @@ void EditorLayer::DrawMainMenuBar()
                 Engine::RendererExposureMode::ManualEV100,
                 Engine::RendererExposureMode::CameraCalibration
             };
-            if (ImGui::BeginCombo("Exposure mode", Engine::ToString(m_ProjectColorPipelineSettings.ExposureMode)))
+            const bool exposureModeOpen = ImGui::BeginCombo(
+                "Exposure mode", Engine::ToString(m_ProjectColorPipelineSettings.ExposureMode));
+            ProbeWidget(EditorHistory::EditProperty::ColorExposureMode);
+            if (exposureModeOpen)
             {
                 for (Engine::RendererExposureMode mode : exposureModes)
                 {

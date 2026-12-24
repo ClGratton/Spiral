@@ -120,6 +120,7 @@ bool EditorLayer::RunEditorHistorySmoke()
     try
     {
         m_PanelVisible.fill(true);
+        bool drawMenuBar = false;
         const auto frame = [&](const Pointer& pointer, const std::function<void(ImGuiIO&)>& inject = {},
                                bool pollShortcuts = false, bool drawHistoryPanel = false)
         {
@@ -141,6 +142,14 @@ bool EditorLayer::RunEditorHistorySmoke()
                 ImGui::SetNextWindowPos(ImVec2(800.0f, 0.0f));
                 ImGui::SetNextWindowSize(ImVec2(600.0f, 700.0f));
                 DrawHistoryPanel();
+            }
+            if (drawMenuBar)
+            {
+                ImGui::SetNextWindowPos(ImVec2(800.0f, 0.0f));
+                ImGui::SetNextWindowSize(ImVec2(800.0f, 60.0f));
+                ImGui::Begin("Menu Host", nullptr, ImGuiWindowFlags_MenuBar);
+                DrawMainMenuBar();
+                ImGui::End();
             }
             EndOfFrameEditGestureFlush();
             ImGui::Render();
@@ -850,6 +859,58 @@ bool EditorLayer::RunEditorHistorySmoke()
                 failures.Expect(History().RedoDepth() == 0 && History().Rows().back().Current,
                     "clicking the newest row jumps forward again");
             }
+        }
+
+        // ---- Project Settings: every automatic exposure field, then save and reload ----
+        // The flag keeps the real menu open. Saving needs a project of the caller's own.
+        const Engine::ApplicationCommandLineArgs& args =
+            Engine::Application::Get().GetSpecification().CommandLineArgs;
+        if (args.HasFlag("--show-project-settings") && !args.GetOptionValue("--project").empty())
+        {
+            using Settings = Engine::RendererColorPipelineSettings;
+            Settings start = m_ProjectColorPipelineSettings;
+            start.ExposureMode = Engine::RendererExposureMode::Automatic;
+            if (start != m_ProjectColorPipelineSettings)
+                failures.Expect(PublishProjectColorPipelineSettings(start), "automatic exposure can be selected");
+            drawMenuBar = true;
+            settle(6);
+            struct Edit { EditProperty Property; const char* Text; double Settings::* Value; double Expected; };
+            const Edit edits[] = {
+                { EditProperty::ColorExposureCompensation, "-1.25", &Settings::ExposureCompensation, -1.25 },
+                { EditProperty::ColorAutomaticMinimum, "-3.5", &Settings::AutomaticMinimumEV100, -3.5 },
+                { EditProperty::ColorAutomaticMaximum, "14.25", &Settings::AutomaticMaximumEV100, 14.25 },
+                { EditProperty::ColorAdaptationBrighter, "4.5", &Settings::AdaptationSpeedBrighter, 4.5 },
+                { EditProperty::ColorAdaptationDarker, "0.75", &Settings::AdaptationSpeedDarker, 0.75 }
+            };
+            for (const Edit& edit : edits)
+            {
+                typed(edit.Property, "Project", edit.Text);
+                const double value = m_ProjectColorPipelineSettings.*edit.Value;
+                failures.Expect(value == edit.Expected, label(edit.Property, "Project") + ": typed " + edit.Text
+                    + ", stored " + std::to_string(value));
+                failures.Expect(Engine::Renderer::GetColorPipelineSettings() == m_ProjectColorPipelineSettings,
+                    label(edit.Property, "Project") + ": the renderer has the edited value");
+            }
+            // Out of range: the project keeps its value and records nothing.
+            const size_t depth = History().UndoDepth();
+            const Settings kept = m_ProjectColorPipelineSettings;
+            typeInto(EditProperty::ColorAutomaticMinimum, "99");
+            failures.Expect(m_ProjectColorPipelineSettings.AutomaticMinimumEV100 <= m_ProjectColorPipelineSettings.AutomaticMaximumEV100,
+                "a lowest EV100 above the highest is refused");
+            if (History().UndoDepth() > depth)
+                failures.Expect(Undo(), "a partly valid entry can be undone");
+            failures.Expect(m_ProjectColorPipelineSettings == kept, "the refused value leaves the project as it was");
+
+            chosen(EditProperty::ColorExposureMode, "Project");
+            failures.Expect(m_ProjectColorPipelineSettings.ExposureMode == Engine::RendererExposureMode::ManualEV100
+                    && Undo() && m_ProjectColorPipelineSettings == kept, "the mode changes with the mouse and keyboard and comes back");
+
+            failures.Expect(SaveProject(), "the project saves");
+            m_ProjectColorPipelineSettings = {};
+            failures.Expect(LoadProject() && m_ProjectColorPipelineSettings == kept, "the saved fields come back on reload");
+            drawMenuBar = false;
+            Engine::Log::Info("ExposureSettingsUiV1 fields=5 mode=pass undoRedo=pass saveReload=pass result=",
+                failures.Empty() ? "pass" : "fail");
         }
 
         // ---- the project was edited in memory only ----

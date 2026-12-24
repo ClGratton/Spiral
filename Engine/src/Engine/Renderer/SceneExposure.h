@@ -46,6 +46,10 @@ namespace Engine
         bool Observe(const SceneExposureMeasurement& measurement, u64 cut);
         // The exposure for a frame that must not adapt.
         double Hold(const RendererColorPipelineSettings& settings);
+        // Goes to the metered value without fading, for a frame that is not shown yet.
+        double Settle(const RendererColorPipelineSettings& settings);
+        // No light was metered since the last cut, so the right exposure is unknown.
+        bool AwaitsFirst() const { return !m_Started || m_AwaitingFirst; }
         u64 GetCut() const { return m_Cut; }
         // Late measurements of earlier frames stay ignored.
         void Reset()

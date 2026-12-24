@@ -6,9 +6,15 @@
 #include "Engine/Core/AtomicFile.h"
 #include "Engine/Core/Layer.h"
 #include "Engine/Core/LayerStack.h"
+#include "Engine/Core/LongPaths.h"
+#include "Engine/Assets/NativeFile.h"
 #include "Engine/Diagnostics/Profiler.h"
 #include "Engine/Jobs/FrameTaskGraph.h"
 #include "Engine/Jobs/JobSystem.h"
+#include "Engine/Renderer/PortableShaderContract.h"
+#include "Engine/Renderer/SceneExposurePass.h"
+#include "Engine/Renderer/ShaderLibrary.h"
+#include "Engine/Renderer/SlangShaderCompiler.h"
 #include "Engine/Platform/Headless/HeadlessWindow.h"
 
 #include <algorithm>
@@ -457,7 +463,14 @@ namespace SpiralTests
         followUp.Execute = [] {};
         busyGraph.AddTask(std::move(followUp));
 
-        const FrameTaskGraphResult busyResult = busyGraph.Execute(system);
+        bool reportedFallback = false;
+        FrameTaskExecutionOptions busyOptions;
+        busyOptions.ProfileHook = [&](const FrameTaskProfileEvent& event)
+        {
+            if (event.Phase == FrameTaskProfilePhase::End && event.Task == first)
+                reportedFallback = event.CallerFallback && event.WorkerIndex == kInvalidJobWorkerIndex;
+        };
+        const FrameTaskGraphResult busyResult = busyGraph.Execute(system, busyOptions);
         const u32 endedBlockers = blockers->Ended.load(std::memory_order_acquire);
 
         blockers->Release.store(true, std::memory_order_release);
@@ -465,7 +478,8 @@ namespace SpiralTests
 
         bool ok = Check(busyResult.Succeeded() && workerTaskRan.load(), "the graph completes while every worker is busy")
             && Check(endedBlockers == 0, "Execute did not queue behind the blockers")
-            && Check(workerTaskOnCaller.load(), "the starved worker task ran on the calling thread");
+            && Check(workerTaskOnCaller.load(), "the starved worker task ran on the calling thread")
+            && Check(reportedFallback, "the profile event reports the caller fallback");
 
         // With free workers the task still goes to a worker.
         size_t onWorker = 0;
@@ -481,7 +495,8 @@ namespace SpiralTests
             FrameTaskExecutionOptions options;
             options.ProfileHook = [&](const FrameTaskProfileEvent& event)
             {
-                if (event.Phase == FrameTaskProfilePhase::End && event.WorkerIndex != kInvalidJobWorkerIndex)
+                if (event.Phase == FrameTaskProfilePhase::End && event.WorkerIndex != kInvalidJobWorkerIndex
+                    && !event.CallerFallback)
                     ++onWorker;
             };
             ok &= Check(freeGraph.Execute(system, options).Succeeded(), "free-worker graph succeeds");
@@ -590,5 +605,83 @@ namespace SpiralTests
         GE_PROFILE_SCOPE(std::string("Job:") + "second");
         GE_PROFILE_FUNCTION();
         return true;
+    }
+
+    bool TestLongPathsWorkWithoutTheRegistrySetting()
+    {
+#if !defined(_WIN32)
+        return true;
+#else
+        namespace fs = std::filesystem;
+        std::vector<std::string> failures;
+        const auto check = [&failures](bool passed, const char* what) { if (!passed) failures.push_back(what); };
+        std::error_code error;
+        std::string why;
+        const fs::path top = fs::temp_directory_path() / ("spiral-long-path-"
+            + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
+        fs::path deep = top;
+        while (deep.native().size() < 300)
+            deep /= std::string(60, 'd');
+
+        // Without the process flag Windows refuses, whatever LongPathsEnabled says: this program has no
+        // longPathAware manifest, so only EnableLongPaths can have set it.
+        check(!EnableLongPaths(false), "the flag can be cleared");
+        check(!fs::create_directories(deep, error) && error, "a long path is refused without the flag");
+        check(EnableLongPaths(), "long paths are turned on");
+
+        const auto exercise = [&check](const fs::path& directory)
+        {
+            std::error_code error;
+            std::string why;
+            fs::create_directories(directory, error);
+            check(!error, "long directories are created");
+            const fs::path file = directory / "value.txt";
+            check(WriteFileAtomically(file, "first", why) && WriteFileAtomically(file, "second", why),
+                "a long path is written and replaced atomically");
+            std::ifstream input = OpenAtomicallyReplacedFile(file, std::ios::binary);
+            std::string text;
+            check(static_cast<bool>(input >> text) && text == "second", "a long path is read back");
+            input.close();
+            fs::create_directories(directory / "staged", error);
+            const DirectoryPublishStatus published = PublishDirectoryNoReplace(directory / "staged", directory / "final", why);
+            check(published == DirectoryPublishStatus::Published
+                    || published == DirectoryPublishStatus::PublishedDurabilityUnconfirmed,
+                "a long directory is published");
+            const NativeFile owned = CreateOwnerOnlyDirectoryPath(directory / "private");
+            check(owned.IsOpen() && owned.IsOwnerOnlyDirectory(), "a long directory is created owner-only");
+            const NativeFile parent = OpenDirectoryPath(directory, false, NativeShare::Pinned);
+            check(parent.IsOpen(), "a long directory is pinned");
+            for (const char* name : { "CON", "nul.txt", "x:stream", "trailing.", "trailing ", "..", "a\\b" })
+                check(!CreateFileAt(parent, name).IsOpen(), "a device, stream or reinterpreted name is refused");
+        };
+        exercise(deep);
+
+        // Shaders of a project there: the source is read from it and both compilers write their cache into it.
+        const ShaderSourceFile shipped = ShaderLibrary::LoadSource("Engine/Shaders/ExposureHistogram.hlsl", "Long path test");
+        const fs::path sourcePath = deep / "Shaders" / "ExposureHistogram.hlsl";
+        fs::create_directories(sourcePath.parent_path(), error);
+        std::ofstream(sourcePath, std::ios::binary) << shipped.Source;
+        const ShaderSourceFile source = ShaderLibrary::LoadSource(sourcePath.string(), "Long path test");
+        check(source.Status == ShaderSourceStatus::Loaded && source.Source == shipped.Source, "a long shader path loads");
+        const PortableShaderRequest request = MakeSceneExposureShaderRequest(source, "MeterCS", 1);
+        const PortableShaderPackage package = SlangShaderCompiler(deep / "cache").Compile(request);
+        check(PortableShaderContract::ValidatePackage(request, package, why), "a shader compiles in a long path");
+        check(fs::exists(deep / "cache", error) && !fs::is_empty(deep / "cache", error), "its cache is in the long path");
+
+        // The same through a network path. The drive's administrative share needs no configuration, but
+        // Windows only offers it to an elevated account.
+        const std::wstring drive = top.root_name().native();
+        const fs::path share = L"\\\\localhost\\" + drive.substr(0, 1) + L"$";
+        if (drive.size() == 2 && fs::is_directory(share, error))
+            exercise(share / deep.relative_path().parent_path() / "network" / deep.filename());
+        else
+            std::cout << "  network share not reachable from this account; UNC not exercised\n";
+
+        fs::remove_all(top, error);
+        check(!error, "long trees are removed");
+        for (const std::string& failure : failures)
+            std::cerr << "  Long path test failed: " << failure << '\n';
+        return failures.empty();
+#endif
     }
 }

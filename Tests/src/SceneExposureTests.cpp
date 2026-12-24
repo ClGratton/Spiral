@@ -238,6 +238,17 @@ namespace SpiralTests
         other.Advance(settings, false, 0.0);
         passed &= Check(exposure.Hold(limited) == 11.0 && other.Hold(settings) == 1.0, "outputs do not share state");
 
+        AutomaticExposure hidden;
+        hidden.Advance(settings, true, 0.0);
+        passed &= Check(hidden.AwaitsFirst() && hidden.Settle(settings) == 13.0, "an unmetered view settles at the start value");
+        hidden.Observe(light(2.0), hidden.GetCut());
+        passed &= Check(!hidden.AwaitsFirst() && hidden.Settle(settings) == 2.0, "a frame that is not shown yet settles at once");
+        hidden.Observe(light(2.5), hidden.GetCut());
+        passed &= Check(hidden.Settle(settings) == 2.5, "a second render settles again");
+        hidden.Advance(settings, true, 0.01);
+        hidden.Observe(black, hidden.GetCut());
+        passed &= Check(hidden.AwaitsFirst(), "a black view still waits for its first light");
+
         const u64 old = exposure.GetCut();
         exposure.Reset();
         exposure.Advance(settings, false, 0.0);

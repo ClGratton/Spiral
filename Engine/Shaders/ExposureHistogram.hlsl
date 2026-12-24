@@ -1,9 +1,11 @@
 // Histogram of the stored (pre-exposed) scene luminance, read back without a wait.
 // SceneExposure.cpp owns the layout and turns it into an exposure value.
+#if !GE_EXPOSURE_FIRST_LIGHT
 #if GE_SCENE_SAMPLE_COUNT > 1
 Texture2DMS<float4> HdrScene : register(t0);
 #else
 Texture2D<float4> HdrScene : register(t0);
+#endif
 #endif
 RWStructuredBuffer<uint> Histogram : register(u0);
 
@@ -15,6 +17,61 @@ static const float kBinsPerStop = 6.4f;
 // Each pixel is shared between its two nearest bins, so the mean does not step
 // when the exposure moves the image across bin edges.
 static const float kWeight = 32.0f;
+
+#if GE_EXPOSURE_FIRST_LIGHT
+// A view that has shown no light yet: when light appears, the frame that shows it must be
+// right, and the CPU learns of it only later. This sets the tone mapper's scale in the same
+// frame, by the rule of MeterSceneExposure.
+// [0] = the constants of ToneMap.hlsl; y is written here.
+// [1] = the EV100 the frame is stored with, the EV100 that shows it while it is black,
+//       and the lowest and highest metered EV100.
+// [2] = compensation; w is the EV100 the frame is shown with, written here.
+RWStructuredBuffer<float4> FirstLight : register(u1);
+static const float kBlackLog2Luminance = -10.0f;
+static const float kMinimumLitFraction = 0.001f;
+static const float kLowFraction = 0.10f;
+static const float kHighFraction = 0.90f;
+static const float kMiddleGrey = 0.18f;
+
+float SceneLog2(uint bin)
+{
+    return kMinimumLog2 + bin / kBinsPerStop + FirstLight[1].x;
+}
+
+[numthreads(1, 1, 1)]
+void FirstLightCS()
+{
+    float lit = 0.0f;
+    float black = Histogram[kBlack];
+    uint bin;
+    for (bin = 0; bin < kBins; ++bin)
+    {
+        if (SceneLog2(bin) < kBlackLog2Luminance)
+            black += Histogram[bin];
+        else
+            lit += Histogram[bin];
+    }
+    float shown = FirstLight[1].y;
+    if (lit > 0.0f && lit >= (lit + black) * kMinimumLitFraction)
+    {
+        float below = 0.0f;
+        float sum = 0.0f;
+        for (bin = 0; bin < kBins; ++bin)
+        {
+            if (SceneLog2(bin) < kBlackLog2Luminance)
+                continue;
+            const float above = below + Histogram[bin];
+            sum += max(min(above, lit * kHighFraction) - max(below, lit * kLowFraction), 0.0f) * SceneLog2(bin);
+            below = above;
+        }
+        const float metered = sum / (lit * (kHighFraction - kLowFraction)) - log2(kMiddleGrey);
+        shown = clamp(clamp(metered, FirstLight[1].z, FirstLight[1].w) - FirstLight[2].x,
+            FirstLight[2].y, FirstLight[2].z);
+    }
+    FirstLight[0].y = exp2(FirstLight[1].x - shown);
+    FirstLight[2].w = shown;
+}
+#else
 
 groupshared uint GroupHistogram[kSlots];
 
@@ -76,3 +133,4 @@ void MeterCS(uint3 id : SV_DispatchThreadID, uint index : SV_GroupIndex)
     if (index == 0 && count != 0)
         InterlockedAdd(Histogram[kBlack], count);
 }
+#endif
