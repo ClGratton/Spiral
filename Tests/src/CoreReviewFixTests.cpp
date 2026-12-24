@@ -485,6 +485,8 @@ namespace SpiralTests
                     ++onWorker;
             };
             ok &= Check(freeGraph.Execute(system, options).Succeeded(), "free-worker graph succeeds");
+            // A worker still accounting for this job counts as busy to the next graph.
+            system.WaitIdle();
         }
         ok &= Check(onWorker == iterations, "with idle workers every worker-lane task runs on a worker ("
             + std::to_string(onWorker) + "/" + std::to_string(iterations) + ")");
