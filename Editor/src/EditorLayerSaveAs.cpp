@@ -253,17 +253,27 @@ struct EditorLayer::SaveAsJob
         }
         if (stop.stop_requested())
             return false;
-        FilesTotal = plan.size();
-        BytesTotal = bytes;
+        // What the main thread wrote counts as done, so the totals are those the dialog announced.
+        std::uint64_t written = 0, writtenBytes = 0;
+        for (const fs::directory_entry& entry : fs::recursive_directory_iterator(Staging, fileError))
+            if (entry.is_regular_file(fileError))
+            {
+                ++written;
+                writtenBytes += entry.file_size(fileError);
+            }
+        Files = written;
+        Bytes = writtenBytes;
+        FilesTotal = written + plan.size();
+        BytesTotal = writtenBytes + bytes;
         const std::uintmax_t free = fs::space(Parent, fileError).available;
         if (!fileError && free < bytes)
             return fail("not enough disk space: the project takes " + std::to_string(bytes / 1000000)
                 + " MB and " + std::to_string(free / 1000000) + " MB are free");
 
-        std::uint64_t done = 0;
+        std::uint64_t done = writtenBytes;
         for (const Entry& entry : plan)
         {
-            while (Hold && Files >= plan.size() / 2 && !stop.stop_requested())
+            while (Hold && Files >= written + plan.size() / 2 && !stop.stop_requested())
                 std::this_thread::sleep_for(std::chrono::milliseconds(10));
             if (stop.stop_requested())
                 return false;
