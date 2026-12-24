@@ -11,4 +11,5 @@ namespace SpiralTests
     bool TestFabImportControllerCommitsEveryMaterialAtOnce();
     bool TestFabImportControllerRejectsStaleBasesAndAssignmentMismatches();
     bool TestFabImportControllerStateMachineMatchesModel();
+    bool TestFabImportControllerWorksInLongProjectPaths();
 }

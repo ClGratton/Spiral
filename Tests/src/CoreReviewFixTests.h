@@ -11,4 +11,5 @@ namespace SpiralTests
     bool TestJobSystemAccountsForJobAfterItsWorkFinished();
     bool TestProfileScopesCanShareABlock();
     bool TestDecimalTextReadsTheSameOnEverySystem();
+    bool TestLongPathsWorkWithoutTheRegistrySetting();
 }

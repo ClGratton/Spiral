@@ -7,6 +7,8 @@
 #include "Engine/Core/FloatText.h"
 #include "Engine/Core/Layer.h"
 #include "Engine/Core/LayerStack.h"
+#include "Engine/Core/LongPaths.h"
+#include "Engine/Assets/NativeFile.h"
 #include "Engine/Diagnostics/Profiler.h"
 #include "Engine/Jobs/FrameTaskGraph.h"
 #include "Engine/Jobs/JobSystem.h"
@@ -658,5 +660,70 @@ namespace SpiralTests
             && separator == ';' && third == 0.0, "a stream reads a plus, a subnormal, and a value too small to hold as zero");
         ok &= Check(!(stream >> third), "a stream refuses infinity");
         return ok;
+    }
+
+    bool TestLongPathsWorkWithoutTheRegistrySetting()
+    {
+#if !defined(_WIN32)
+        return true;
+#else
+        namespace fs = std::filesystem;
+        std::vector<std::string> failures;
+        const auto check = [&failures](bool passed, const char* what) { if (!passed) failures.push_back(what); };
+        std::error_code error;
+        const fs::path top = fs::temp_directory_path() / ("spiral-long-path-"
+            + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
+        fs::path deep = top;
+        while (deep.native().size() < 300)
+            deep /= std::string(60, 'd');
+
+        // Without the process flag Windows refuses, whatever LongPathsEnabled says: this program has no
+        // longPathAware manifest, so only EnableLongPaths can have set it.
+        check(!EnableLongPaths(false), "the flag can be cleared");
+        check(!fs::create_directories(deep, error) && error, "a long path is refused without the flag");
+        check(EnableLongPaths(), "long paths are turned on");
+
+        const auto exercise = [&check](const fs::path& directory)
+        {
+            std::error_code error;
+            std::string why;
+            fs::create_directories(directory, error);
+            check(!error, "long directories are created");
+            const fs::path file = directory / "value.txt";
+            check(WriteFileAtomically(file, "first", why) && WriteFileAtomically(file, "second", why),
+                "a long path is written and replaced atomically");
+            std::ifstream input = OpenAtomicallyReplacedFile(file, std::ios::binary);
+            std::string text;
+            check(static_cast<bool>(input >> text) && text == "second", "a long path is read back");
+            input.close();
+            fs::create_directories(directory / "staged", error);
+            const DirectoryPublishStatus published = PublishDirectoryNoReplace(directory / "staged", directory / "final", why);
+            check(published == DirectoryPublishStatus::Published
+                    || published == DirectoryPublishStatus::PublishedDurabilityUnconfirmed,
+                "a long directory is published");
+            const NativeFile owned = CreateOwnerOnlyDirectoryPath(directory / "private");
+            check(owned.IsOpen() && owned.IsOwnerOnlyDirectory(), "a long directory is created owner-only");
+            const NativeFile parent = OpenDirectoryPath(directory, false, NativeShare::Pinned);
+            check(parent.IsOpen(), "a long directory is pinned");
+            for (const char* name : { "CON", "nul.txt", "x:stream", "trailing.", "trailing ", "..", "a\\b" })
+                check(!CreateFileAt(parent, name).IsOpen(), "a device, stream or reinterpreted name is refused");
+        };
+        exercise(deep);
+
+        // The same through a network path. The drive's administrative share needs no configuration, but
+        // Windows only offers it to an elevated account.
+        const std::wstring drive = top.root_name().native();
+        const fs::path share = L"\\\\localhost\\" + drive.substr(0, 1) + L"$";
+        if (drive.size() == 2 && fs::is_directory(share, error))
+            exercise(share / deep.relative_path().parent_path() / "network" / deep.filename());
+        else
+            std::cout << "  network share not reachable from this account; UNC not exercised\n";
+
+        fs::remove_all(top, error);
+        check(!error, "long trees are removed");
+        for (const std::string& failure : failures)
+            std::cerr << "  Long path test failed: " << failure << '\n';
+        return failures.empty();
+#endif
     }
 }
