@@ -2,6 +2,7 @@
 
 #include "Engine/Assets/FabProjectState.h"
 #include "Engine/Assets/FabZipStaging.h"
+#include "Engine/Core/PathText.h"
 #include "Engine/Core/Sha256.h"
 #include "Engine/Jobs/JobSystem.h"
 #include "Engine/Scene/Scene.h"
@@ -582,7 +583,8 @@ namespace Fab
             job.TreeSha256 = job.Snapshot->GetTreeSha256();
             if (job.Request.Kind != FabIntakeKind::Zip)
                 job.SourceSha256 = job.TreeSha256;
-            std::string extension = fs::path(job.Snapshot->GetRootRelativePath()).extension().string();
+            const std::string& rootPath = job.Snapshot->GetRootRelativePath();
+            std::string extension = Engine::PathToUtf8(fs::path(std::u8string(rootPath.begin(), rootPath.end())).extension());
             for (char& character : extension)
                 character = static_cast<char>(std::tolower(static_cast<unsigned char>(character)));
             job.Format = extension == ".glb" ? Engine::FabPackageFormat::Glb
@@ -703,6 +705,20 @@ namespace Fab
             return Succeeded();
         }
 
+        // Reports a phase that ended without a result, because its job never ran or failed twice, so
+        // Shutdown cannot wait for it forever.
+        struct PhaseGuard
+        {
+            std::shared_ptr<FabImportJob> Job;
+            bool Finished = false;
+
+            ~PhaseGuard()
+            {
+                if (!Finished)
+                    Finish(*Job, Failed(FabImportError::Internal, "worker stopped"));
+            }
+        };
+
         void RunSnapshotPhase(FabImportJob& job)
         {
             try
@@ -772,6 +788,8 @@ namespace Fab
 
     void FabImportController::StartPhase(void (*phase)(FabImportJob&), FabImportState state)
     {
+        const auto guard = std::make_shared<PhaseGuard>();
+        guard->Job = m_Job;
         m_State = state;
         m_Job->Stage.store(static_cast<int>(state), std::memory_order_release);
         m_Job->FilesCompleted.store(0, std::memory_order_relaxed);
@@ -780,7 +798,18 @@ namespace Fab
         m_Job->BytesTotal.store(0, std::memory_order_relaxed);
         m_Job->Phase.store(PhaseState::Running, std::memory_order_release);
         // The worker captures the job record only, never the controller.
-        Engine::JobSystem::Get().Submit([job = m_Job, phase]() { phase(*job); }, "FabImport");
+        try
+        {
+            Engine::JobSystem::Get().Submit([guard, phase]()
+            {
+                phase(*guard->Job);
+                guard->Finished = true;
+            }, "FabImport");
+        }
+        catch (...)
+        {
+            // The job was not queued: the guard reports the failure when this function returns.
+        }
     }
 
     bool FabImportController::Submit(const FabIntakeRequest& request)

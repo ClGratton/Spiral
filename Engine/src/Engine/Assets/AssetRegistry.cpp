@@ -2,6 +2,7 @@
 
 #include "Engine/Core/AtomicFile.h"
 #include "Engine/Core/Log.h"
+#include "Engine/Core/PathText.h"
 
 #include <algorithm>
 #include <cctype>
@@ -389,7 +390,7 @@ namespace Engine
                 || normalized.SourcePath != metadata.SourcePath
                 || HasDuplicate(sortedAssets, normalized))
             {
-                Log::Error("Could not save invalid asset registry metadata: ", path.string());
+                Log::Error("Could not save invalid asset registry metadata: ", PathToUtf8(path));
                 return false;
             }
             sortedAssets.push_back(std::move(normalized));
@@ -406,7 +407,7 @@ namespace Engine
 
         if (error)
         {
-            Log::Error("Could not create asset registry directory: ", parent.string(), " (", error.message(), ")");
+            Log::Error("Could not create asset registry directory: ", PathToUtf8(parent), " (", error.message(), ")");
             return false;
         }
 
@@ -426,7 +427,7 @@ namespace Engine
         std::string writeError;
         if (!output || !WriteFileAtomically(path, output.str(), writeError))
         {
-            Log::Error("Could not atomically save asset registry: ", path.string(), " (", writeError, ")");
+            Log::Error("Could not atomically save asset registry: ", PathToUtf8(path), " (", writeError, ")");
             return false;
         }
         return true;
@@ -438,7 +439,7 @@ namespace Engine
         const std::filesystem::path absolutePath = std::filesystem::absolute(path, pathError).lexically_normal();
         if (pathError || absolutePath.empty() || !absolutePath.is_absolute())
         {
-            Log::Error("Could not resolve asset registry storage base: ", path.string());
+            Log::Error("Could not resolve asset registry storage base: ", PathToUtf8(path));
             return false;
         }
         const std::filesystem::path loadedArtifactBase = absolutePath.parent_path();
@@ -446,14 +447,14 @@ namespace Engine
         std::ifstream input(absolutePath);
         if (!input)
         {
-            Log::Error("Could not open asset registry for reading: ", path.string());
+            Log::Error("Could not open asset registry for reading: ", PathToUtf8(path));
             return false;
         }
 
         std::string headerLine;
         if (!std::getline(input, headerLine))
         {
-            Log::Error("Unsupported asset registry format: ", path.string());
+            Log::Error("Unsupported asset registry format: ", PathToUtf8(path));
             return false;
         }
         std::istringstream header(headerLine);
@@ -463,7 +464,7 @@ namespace Engine
             || (version != 1 && version != kAssetRegistryFormatVersion)
             || !IsStreamExhausted(header))
         {
-            Log::Error("Unsupported asset registry format: ", path.string());
+            Log::Error("Unsupported asset registry format: ", PathToUtf8(path));
             return false;
         }
 

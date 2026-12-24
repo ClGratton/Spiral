@@ -6,6 +6,8 @@
 #include "Engine/Jobs/JobSystem.h"
 
 #include <algorithm>
+#include <chrono>
+#include <exception>
 #include <fstream>
 #include <iterator>
 #include <utility>
@@ -160,7 +162,7 @@ namespace FabEditor
         Shutdown();
     }
 
-    bool ProjectValidator::Start(const ProjectLocation& location, std::string& error)
+    bool ProjectValidator::Start(const ProjectLocation& location, std::string& error, std::function<void()> testHook)
     {
         if (m_State == State::Running)
         {
@@ -172,70 +174,90 @@ namespace FabEditor
             error = "the project location is unknown";
             return false;
         }
-        auto job = std::make_shared<Job>();
-        m_Job = job;
-        m_State = State::Running;
-        m_Message = "validating every committed artifact hash";
-        Engine::JobSystem::Get().Submit([job, location]()
+        auto cancel = std::make_shared<std::atomic<bool>>(false);
+        auto task = std::make_shared<std::packaged_task<Result()>>([cancel, location, testHook = std::move(testHook)]()
         {
+            if (testHook)
+                testHook();
             Engine::FabProjectState state;
             Engine::FabProjectValidationOptions options;
             options.Level = Engine::FabProjectValidationLevel::FullHash;
-            options.IsCancelled = [job]() { return job->Cancel.load(std::memory_order_acquire); };
-            std::string message;
-            bool passed = Engine::LoadFabProjectState(location.Root, location.ManifestRelativePath, options, state, message);
-            if (passed)
+            options.IsCancelled = [cancel]() { return cancel->load(std::memory_order_acquire); };
+            Result result;
+            result.Passed = Engine::LoadFabProjectState(
+                location.Root, location.ManifestRelativePath, options, state, result.Message);
+            if (result.Passed)
             {
                 Engine::FabProjectOrphanReport orphans;
                 std::string orphanError;
                 if (Engine::FindFabProjectOrphans(state, location.Root, location.ManifestRelativePath, orphans, orphanError))
                 {
-                    message = "passed: " + std::to_string(state.Receipts.Receipts.size()) + " receipt(s), "
+                    result.Message = "passed: " + std::to_string(state.Receipts.Receipts.size()) + " receipt(s), "
                         + std::to_string(orphans.UnreferencedGenerations.size()) + " unreferenced generation(s), "
                         + std::to_string(orphans.TemporaryFiles.size()) + " temporary file(s)";
                 }
                 else
                 {
-                    message = "passed; the orphan report failed: " + orphanError;
+                    result.Message = "passed; the orphan report failed: " + orphanError;
                 }
             }
-            else if (job->Cancel.load(std::memory_order_acquire))
+            else if (cancel->load(std::memory_order_acquire))
             {
-                message = "cancelled";
+                result.Message = "cancelled";
             }
-            std::scoped_lock lock(job->Mutex);
-            job->Passed = passed;
-            job->Message = std::move(message);
-            job->Done = true;
-            job->Finished.notify_all();
-        }, "FabProjectValidation");
+            return result;
+        });
+        m_Cancel = std::move(cancel);
+        m_Result = task->get_future();
+        m_State = State::Running;
+        m_Message = "validating every committed artifact hash";
+        try
+        {
+            Engine::JobSystem::Get().Submit([task]() { (*task)(); }, "FabProjectValidation");
+        }
+        catch (const std::exception& exception)
+        {
+            m_Result = {};
+            m_State = State::Failed;
+            m_Message = error = std::string("the validation worker could not be started: ") + exception.what();
+            return false;
+        }
         return true;
     }
 
-    void ProjectValidator::Poll()
+    bool ProjectValidator::Poll()
     {
-        if (m_State != State::Running || !m_Job)
-            return;
-        std::scoped_lock lock(m_Job->Mutex);
-        if (!m_Job->Done)
-            return;
-        m_State = m_Job->Passed ? State::Passed : State::Failed;
-        m_Message = m_Job->Message;
+        if (m_State != State::Running || m_Result.wait_for(std::chrono::seconds(0)) != std::future_status::ready)
+            return false;
+        Result result;
+        try
+        {
+            result = m_Result.get();
+        }
+        catch (const std::exception& exception)
+        {
+            result.Message = std::string("the project could not be validated: ") + exception.what();
+        }
+        catch (...)
+        {
+            result.Message = "the project could not be validated: unknown error";
+        }
+        m_State = result.Passed ? State::Passed : State::Failed;
+        m_Message = std::move(result.Message);
+        return true;
     }
 
     void ProjectValidator::Shutdown()
     {
-        if (!m_Job)
-            return;
-        m_Job->Cancel.store(true, std::memory_order_release);
-        std::unique_lock lock(m_Job->Mutex);
-        m_Job->Finished.wait(lock, [this]() { return m_Job->Done; });
+        if (m_Cancel)
+            m_Cancel->store(true, std::memory_order_release);
+        if (m_Result.valid())
+            m_Result.wait();
+        m_Result = {};
         if (m_State == State::Running)
         {
             m_State = State::Failed;
             m_Message = "cancelled";
         }
-        lock.unlock();
-        m_Job.reset();
     }
 }

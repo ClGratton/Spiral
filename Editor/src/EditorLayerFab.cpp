@@ -5,6 +5,7 @@
 #include "Engine/Assets/FabProjectState.h"
 #include "Engine/Assets/ProjectManifest.h"
 #include "Engine/Assets/FabZipStaging.h"
+#include "Engine/Core/PathText.h"
 #include "Engine/Core/Sha256.h"
 
 #include <imgui.h>
@@ -375,7 +376,7 @@ void EditorLayer::PollFabDownloads()
     Fab::BrowserPanelDownload download;
     while (m_FabBrowser.TryTakeCompletedDownload(download))
     {
-        const std::string path = download.StagedPath.string();
+        const std::string path = Engine::PathToUtf8(download.StagedPath);
         // A completed download enters the controller exactly like a drop.
         m_FabImport.SubmitPaths(Fab::FabIntakeOrigin::Download, std::span<const std::string>(&path, 1));
     }

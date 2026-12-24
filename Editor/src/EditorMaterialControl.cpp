@@ -2,6 +2,7 @@
 
 #include <Engine/Assets/NativeFile.h>
 #include <Engine/Core/Log.h>
+#include <Engine/Core/PathText.h>
 
 #include <algorithm>
 #include <array>
@@ -2061,7 +2062,7 @@ void EditorMaterialControlMailbox::Drain(Engine::u64 frame, const Handler& handl
         iterator.increment(iterationError), ++scanned)
     {
         const std::filesystem::path path = iterator->path();
-        const std::string filename = path.filename().string();
+        const std::string filename = Engine::PathToUtf8(path.filename());
         if (!filename.empty() && filename.front() != '.' && path.extension() == ".request")
             candidates.push_back(path);
     }
@@ -2093,7 +2094,7 @@ void EditorMaterialControlMailbox::Drain(Engine::u64 frame, const Handler& handl
 void EditorMaterialControlMailbox::ProcessRequest(const std::filesystem::path& path,
     Engine::u64 frame, const Handler& handler)
 {
-    const std::string requestId = path.stem().string();
+    const std::string requestId = Engine::PathToUtf8(path.stem());
     if (!IsStableId(requestId))
     {
         std::error_code ignored;

@@ -10,10 +10,10 @@
 #include "Engine/Scene/Scene.h"
 
 #include <atomic>
-#include <condition_variable>
 #include <filesystem>
+#include <functional>
+#include <future>
 #include <memory>
-#include <mutex>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -104,10 +104,10 @@ namespace FabEditor
         ProjectValidator(const ProjectValidator&) = delete;
         ProjectValidator& operator=(const ProjectValidator&) = delete;
 
-        // Main thread. Refuses while a validation is running.
-        bool Start(const ProjectLocation& location, std::string& error);
-        // Main thread, once per frame: publishes a finished worker result.
-        void Poll();
+        // Main thread. Refuses while a validation is running. Tests pass a hook that the worker runs first.
+        bool Start(const ProjectLocation& location, std::string& error, std::function<void()> testHook = {});
+        // Main thread, once per frame: publishes a finished worker result. True when it just did.
+        bool Poll();
         void Shutdown();
 
         State GetState() const { return m_State; }
@@ -115,17 +115,15 @@ namespace FabEditor
         static const char* ToString(State state);
 
     private:
-        struct Job
+        struct Result
         {
-            std::atomic<bool> Cancel { false };
-            std::mutex Mutex;
-            std::condition_variable Finished;
-            bool Done = false;
             bool Passed = false;
             std::string Message;
         };
 
-        std::shared_ptr<Job> m_Job;
+        std::shared_ptr<std::atomic<bool>> m_Cancel;
+        // Becomes ready however the job ends: with a result, an exception, or destroyed without running.
+        std::future<Result> m_Result;
         State m_State = State::None;
         std::string m_Message;
     };

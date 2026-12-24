@@ -2,6 +2,7 @@
 
 #include "Engine/Core/AtomicFile.h"
 #include "Engine/Core/Log.h"
+#include "Engine/Core/PathText.h"
 
 #include <algorithm>
 #include <fstream>
@@ -554,7 +555,7 @@ namespace Engine
     {
         if (!Math::IsWorldGridPolicyValid(m_WorldGridPolicy))
         {
-            Log::Error("Could not save scene with an invalid world-grid policy: ", path.string());
+            Log::Error("Could not save scene with an invalid world-grid policy: ", PathToUtf8(path));
             return false;
         }
         // Refuse before touching the destination anything the loader would not
@@ -563,14 +564,14 @@ namespace Engine
         // load and RestoreEntity enforce.
         if (ContainsLineBreak(m_Name) || !IsValidCameraComponent(m_MainCamera))
         {
-            Log::Error("Could not save scene with an unloadable name or main camera: ", path.string());
+            Log::Error("Could not save scene with an unloadable name or main camera: ", PathToUtf8(path));
             return false;
         }
         {
             const SceneEntity* mainCamera = FindEntityStorage(m_MainCameraEntity);
             if (m_MainCameraEntity && (!mainCamera || !mainCamera->Camera))
             {
-                Log::Error("Could not save scene whose main camera entity has no camera: ", path.string());
+                Log::Error("Could not save scene whose main camera entity has no camera: ", PathToUtf8(path));
                 return false;
             }
         }
@@ -668,7 +669,7 @@ namespace Engine
         std::string writeError;
         if (!output || !WriteFileAtomically(path, output.str(), writeError))
         {
-            Log::Error("Could not atomically save scene file: ", path.string(), " (", writeError, ")");
+            Log::Error("Could not atomically save scene file: ", PathToUtf8(path), " (", writeError, ")");
             return false;
         }
         return true;
@@ -679,7 +680,7 @@ namespace Engine
         std::ifstream input = OpenAtomicallyReplacedFile(path);
         if (!input)
         {
-            Log::Error("Could not open scene file for reading: ", path.string());
+            Log::Error("Could not open scene file for reading: ", PathToUtf8(path));
             return false;
         }
 
@@ -687,7 +688,7 @@ namespace Engine
         int version = 0;
         if (!(input >> magic >> version) || magic != "SpiralScene" || version < 1 || version > kSceneFormatVersion)
         {
-            Log::Error("Unsupported scene file format: ", path.string());
+            Log::Error("Unsupported scene file format: ", PathToUtf8(path));
             return false;
         }
 
@@ -713,7 +714,7 @@ namespace Engine
 
         const auto fail = [&](std::string_view message)
         {
-            Log::Error("Could not parse scene file '", path.string(), "' at line ", lineNumber, ": ", message);
+            Log::Error("Could not parse scene file '", PathToUtf8(path), "' at line ", lineNumber, ": ", message);
             return false;
         };
 

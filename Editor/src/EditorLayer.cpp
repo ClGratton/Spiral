@@ -5,6 +5,7 @@
 #include "Engine/Assets/FabProjectState.h"
 #include "Engine/Assets/ProjectManifest.h"
 #include "Engine/Assets/TextureArtifact.h"
+#include "Engine/Core/PathText.h"
 #include "Engine/Core/Sha256.h"
 
 #include <imgui.h>
@@ -381,7 +382,7 @@ namespace
         std::string error;
         if (Engine::StoreProjectManifest(path, manifest, error))
             return true;
-        Engine::Log::Error("Could not write project manifest ", path.string(), ": ", error);
+        Engine::Log::Error("Could not write project manifest ", Engine::PathToUtf8(path), ": ", error);
         return false;
     }
 
@@ -390,7 +391,7 @@ namespace
         std::string error;
         if (Engine::LoadProjectManifest(path, outManifest, error))
             return true;
-        Engine::Log::Warn("Project manifest rejected: ", path.string(), " (", error, ")");
+        Engine::Log::Warn("Project manifest rejected: ", Engine::PathToUtf8(path), " (", error, ")");
         return false;
     }
 }

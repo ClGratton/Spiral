@@ -1,5 +1,7 @@
 #include "Engine/Assets/FabProjectState.h"
 
+#include "Engine/Core/PathText.h"
+
 #include <algorithm>
 #include <map>
 #include <set>
@@ -40,8 +42,16 @@ namespace Engine
                 path /= segment;
                 std::error_code error;
                 const std::filesystem::file_status status = std::filesystem::symlink_status(path, error);
-                if (error || status.type() == std::filesystem::file_type::not_found)
+                if (status.type() == std::filesystem::file_type::not_found)
                     return true;
+#if defined(_WIN32)
+                // A junction has its own type here, which is_symlink() does not cover.
+                if (error || status.type() == std::filesystem::file_type::junction)
+                    return false;
+#else
+                if (error)
+                    return true;
+#endif
                 if (std::filesystem::is_symlink(status))
                     return false;
             }
@@ -337,15 +347,18 @@ namespace Engine
         const std::filesystem::path generationParent = state.Registry.GetCookedArtifactBasePath() / "fab";
         if (std::filesystem::is_directory(generationParent, error))
         {
-            for (const std::filesystem::directory_entry& entry : std::filesystem::directory_iterator(generationParent, error))
+            for (std::filesystem::directory_iterator entry(generationParent, error), end; !error && entry != end;
+                entry.increment(error))
             {
 #if defined(_WIN32)
                 // Names ignore case here, so the receipts' "Fab" directory is this same directory.
-                if (entry.path().extension() == ".spiralfab" && entry.is_regular_file(error))
+                std::error_code typeError;
+                if (entry->path().extension() == ".spiralfab" && entry->is_regular_file(typeError))
                     continue;
 #endif
-                if (!referenced.contains(entry.path().filename().string()))
-                    report.UnreferencedGenerations.push_back(entry.path().filename().string());
+                const std::string name = PathToUtf8(entry->path().filename());
+                if (!referenced.contains(name))
+                    report.UnreferencedGenerations.push_back(name);
             }
         }
         if (error)
@@ -355,10 +368,14 @@ namespace Engine
         }
 
         const std::filesystem::path manifestPath = projectRoot / manifestRelativePath;
-        const std::string prefix = "." + manifestPath.filename().string() + ".tmp.";
-        for (const std::filesystem::directory_entry& entry : std::filesystem::directory_iterator(manifestPath.parent_path(), error))
-            if (entry.path().filename().string().starts_with(prefix))
-                report.TemporaryFiles.push_back(entry.path().filename().string());
+        const std::string prefix = "." + PathToUtf8(manifestPath.filename()) + ".tmp.";
+        for (std::filesystem::directory_iterator entry(manifestPath.parent_path(), error), end; !error && entry != end;
+            entry.increment(error))
+        {
+            const std::string name = PathToUtf8(entry->path().filename());
+            if (name.starts_with(prefix))
+                report.TemporaryFiles.push_back(name);
+        }
         if (error)
         {
             outError = "could not enumerate the manifest directory";

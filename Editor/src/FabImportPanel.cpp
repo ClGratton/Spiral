@@ -172,7 +172,8 @@ void FabImportPanel::Update()
         m_Pending.pop_front();
         SubmitNow(next);
     }
-    m_Validator.Poll();
+    if (m_Validator.Poll() && m_Validator.GetState() == FabEditor::ProjectValidator::State::Failed)
+        AddMessage("Project validation failed: " + m_Validator.GetMessage());
 }
 
 bool FabImportPanel::SubmitNow(const Fab::FabIntakeRequest& request)
