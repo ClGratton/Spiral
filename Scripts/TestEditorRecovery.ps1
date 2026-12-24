@@ -70,10 +70,17 @@ function Get-Answer([string[]]$Lines) {
 function Invoke-KilledEdit([string]$Name, [int]$Entities) {
     # A new moment each time, so that some runs end in the middle of a write.
     $Delay = Get-Random -Minimum 13000 -Maximum 22000
-    $Lines = Invoke-Editor $Name @("--editor-recovery-test=edit:$Entities") $Delay
-    $Edits = [ordered]@{}
-    foreach ($Match in ($Lines | Select-String "RecoveryTestV1 edit=(\d+) unixMs=(\d+)").Matches) {
-        $Edits[$Match.Groups[1].Value] = [long]$Match.Groups[2].Value
+    while ($true) {
+        $Lines = Invoke-Editor $Name @("--editor-recovery-test=edit:$Entities") $Delay
+        $Edits = [ordered]@{}
+        foreach ($Match in ($Lines | Select-String "RecoveryTestV1 edit=(\d+) unixMs=(\d+)").Matches) {
+            $Edits[$Match.Groups[1].Value] = [long]$Match.Groups[2].Value
+        }
+        # A busy computer edits slowly: the same again from the start, with twice the time.
+        if ($Edits.Count -gt 10 -or $Delay -gt 60000) { break }
+        $Copies = Join-Path $Work "Copies"
+        if (Test-Path $Copies) { Remove-Item -LiteralPath $Copies -Recurse -Force }
+        $Delay *= 2
     }
     Assert-That ($Edits.Count -gt 10) "$Name was killed before it had edited"
     foreach ($Line in $Lines | Select-String "RecoveryTestV1 write" | Select-Object -Last 2) { $Results.Add("$Name $($Line.Line)") }
