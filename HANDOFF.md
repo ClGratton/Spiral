@@ -2,6 +2,16 @@
 
 Updated 2026-09-18. This is a recovery aid; `PLAN.md` remains the sole roadmap and checkbox authority. Sections are reverse chronological, and the newest section supersedes future-tense or non-claim language preserved in older acceptance records. A new agent must begin with `AGENTS.md`, `PLAN.md`, `Docs/README.md`, `Docs/ROADMAP_GOVERNANCE.md`, `Docs/TESTING_STRATEGY.md`, `Docs/VERIFICATION.md`, and `Docs/Architecture/README.md`. For the active Fab work, also read `Docs/Architecture/FAB_ASSET_INTEGRATION.md` and the Engine Assets, Editor, and Tests ownership files.
 
+## Coordinator State: Windows Lit Scene (2026-12-24)
+
+Goal: a demo scene in the Editor that looks like a real lit 3D scene, then real imported assets. The user changed the workflow on this date: see Goal First in `AGENTS.md` and `Docs/COORDINATOR.md`. This section supersedes older next-step text below.
+
+- Done: this PC was moved to `origin/main` (`1e86b9c`), which was 50 commits ahead. Debug builds; automated windows stay unfocused and off screen; the default scene is lit on D3D12 and Vulkan (`7ad532a`, `a320c56`, `a017004`); `Scripts/VirtualDisplay.ps1` runs a command on a temporary Parsec monitor. Findings are in `Docs/Architecture/RHI_AND_LIGHTING_DECISIONS.md`.
+- Red: 12 of 324 tests fail on Windows (Fab staging ownership, browser panel, asset watcher, scene origin). `TestVulkan.ps1` expects 7 timing passes and sees 8. `TestRender.ps1` stops at its timing-scopes marker. One test run clipped the cursor.
+- Next, in order: make those Windows checks pass without weakening them; push; connect `VirtualDisplay.ps1` to the test launcher; improve the default scene's look; import a real asset. The user must sign in to Fab and download the asset personally.
+- Local commits since `1e86b9c` are unpushed until the Windows checks pass. The superseded surface-basis work is on branch `windows-surface-basis-20261224`; the old stash is untouched.
+- User constraints: the user works on this PC, so nothing may take focus or appear on the real monitors. Agents may not edit project documents. Research is never deleted.
+
 ## Overnight Session 2026-10-09/10: Editor Integration, UI Foundations, Engine Review
 
 Owner request (sleeping, deliver by 06:00): the Fab sign-in must work for every Epic method with few captchas; Undo shows the last action in the menu ("Undo: <action>"); clicking a mesh in the Scene selects it in the hierarchy; F focuses the selection; the selected-bounds overlay must not show hidden edges; a complete professional Editor UI (history panel, gizmo with snapping, detachable panels including real OS windows); review the engine if time allows. Decisions taken on the owner's behalf are recorded in `Docs/Architecture/EDITOR_UI_ARCHITECTURE.md` (uncommitted until reconciled with `PLAN.md`).

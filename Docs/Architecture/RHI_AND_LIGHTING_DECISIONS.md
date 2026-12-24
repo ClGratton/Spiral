@@ -678,3 +678,12 @@ Selected entity bounds are a post-tone-map overlay generated from the resolved m
 - Directional Light Map from the Ground Up: https://agraphicsguynotes.com/posts/directional_light_map_from_the_groud_up/
 - Bruneton precomputed atmospheric scattering implementation: https://ebruneton.github.io/precomputed_atmospheric_scattering/
 - Unreal Sky Atmosphere docs: https://dev.epicgames.com/documentation/unreal-engine/sky-atmosphere-component-in-unreal-engine
+
+## Windows Lit-Scene Findings (2026-12-24)
+
+Measured on Windows 11 with an RTX 3080 Ti, Debug build. Captures and logs are ignored under `output/windows-bringup/fix3`.
+
+- **Do not call `GetDimensions` on a buffer bound as a D3D12 root SRV.** A root descriptor carries no size, so the shader's light-payload validation failed and the scene drew the magenta error colour. Vulkan was unaffected. Removing the query fixed it (`7ad532a`). Pass element counts through constants instead.
+- **A 30,000 lux sun at EV100 0 clips to white.** New projects default to EV100 13; saved projects keep their own value (`a017004`).
+- **A fixed shadow depth bias striped a large floor.** Bias now scales with the depth-texel size (`a320c56`).
+- After these fixes the default scene shows sky, floor, and cube shadow on both backends, and the two captures differ by at most 1/255. Still weak: low contrast between cube faces, a dark band where the floor ends below the horizon, and no automated test for the default floor.
