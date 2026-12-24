@@ -487,7 +487,8 @@ namespace
             }
             if (std::chrono::steady_clock::now() > deadline)
                 return false;
-            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            // Not a sleep: on Windows even 1 ms lasts a 15.6 ms timer tick, at every state of every case.
+            std::this_thread::yield();
         }
     }
 

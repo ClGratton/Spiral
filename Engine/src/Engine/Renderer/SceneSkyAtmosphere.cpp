@@ -1,17 +1,27 @@
 #include "Engine/Renderer/SceneSkyAtmosphere.h"
 
+#include "Engine/Renderer/Renderer.h"
 #include "Engine/Scene/Components.h"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
+#include <mutex>
 #include <numbers>
 
 namespace Engine
 {
     namespace
     {
-        constexpr double kMinimumSkyCosine = 0.01;
         constexpr size_t kSkyIrradianceSampleCount = 512;
+        std::mutex s_SkySettingsMutex;
+        SceneSkySettings s_SkySettings;
+
+        SkyAir AirOf(const SceneSkySettings& settings)
+        {
+            return { settings.Turbidity,
+                { settings.GroundColor.X, settings.GroundColor.Y, settings.GroundColor.Z } };
+        }
 
         bool Finite(const Math::Vec3& value)
         {
@@ -23,13 +33,6 @@ namespace Engine
         {
             return Finite(value) && value.X >= 0.0f && value.Y >= 0.0f
                 && value.Z >= 0.0f;
-        }
-
-        bool Finite(const SceneSkyPerezCoefficients& value)
-        {
-            return std::isfinite(value.A) && std::isfinite(value.B)
-                && std::isfinite(value.C) && std::isfinite(value.D)
-                && std::isfinite(value.E);
         }
 
         double Dot(const Math::Vec3& left, const Math::Vec3& right)
@@ -79,196 +82,56 @@ namespace Engine
             };
         }
 
-        SceneSkyPerezCoefficients LuminanceCoefficients(double turbidity)
+        // Diffuse irradiance on flat ground, per lux above the atmosphere.
+        SkyRgb IntegrateSkyIrradiance(const SkyScatteringTable& table, double sunHeight)
         {
-            return {
-                static_cast<float>(0.1787 * turbidity - 1.4630),
-                static_cast<float>(-0.3554 * turbidity + 0.4275),
-                static_cast<float>(-0.0227 * turbidity + 5.3251),
-                static_cast<float>(0.1206 * turbidity - 2.5771),
-                static_cast<float>(-0.0670 * turbidity + 0.3703)
-            };
-        }
-
-        SceneSkyPerezCoefficients ChromaticityXCoefficients(double turbidity)
-        {
-            return {
-                static_cast<float>(-0.0193 * turbidity - 0.2592),
-                static_cast<float>(-0.0665 * turbidity + 0.0008),
-                static_cast<float>(-0.0004 * turbidity + 0.2125),
-                static_cast<float>(-0.0641 * turbidity - 0.8989),
-                static_cast<float>(-0.0033 * turbidity + 0.0452)
-            };
-        }
-
-        SceneSkyPerezCoefficients ChromaticityYCoefficients(double turbidity)
-        {
-            return {
-                static_cast<float>(-0.0167 * turbidity - 0.2608),
-                static_cast<float>(-0.0950 * turbidity + 0.0092),
-                static_cast<float>(-0.0079 * turbidity + 0.2102),
-                static_cast<float>(-0.0441 * turbidity - 1.6537),
-                static_cast<float>(-0.0109 * turbidity + 0.0529)
-            };
-        }
-
-        double ZenithChromaticityX(double theta, double turbidity)
-        {
-            const double theta2 = theta * theta;
-            const double theta3 = theta2 * theta;
-            return (0.00165 * theta3 - 0.00374 * theta2 + 0.00208 * theta)
-                    * turbidity * turbidity
-                + (-0.02902 * theta3 + 0.06377 * theta2 - 0.03202 * theta
-                    + 0.00394) * turbidity
-                + (0.11693 * theta3 - 0.21196 * theta2 + 0.06052 * theta
-                    + 0.25885);
-        }
-
-        double ZenithChromaticityY(double theta, double turbidity)
-        {
-            const double theta2 = theta * theta;
-            const double theta3 = theta2 * theta;
-            return (0.00275 * theta3 - 0.00610 * theta2 + 0.00317 * theta)
-                    * turbidity * turbidity
-                + (-0.04214 * theta3 + 0.08970 * theta2 - 0.04153 * theta
-                    + 0.00516) * turbidity
-                + (0.15346 * theta3 - 0.26756 * theta2 + 0.06669 * theta
-                    + 0.26688);
-        }
-
-        double ZenithLuminance(double theta, double turbidity)
-        {
-            const double chi = (4.0 / 9.0 - turbidity / 120.0)
-                * (std::numbers::pi - 2.0 * theta);
-            // The Preetham fit returns kcd/m^2.
-            return ((4.0453 * turbidity - 4.9710) * std::tan(chi)
-                - 0.2155 * turbidity + 2.4192) * 1000.0;
-        }
-
-        double Perez(double theta, double gamma,
-            const SceneSkyPerezCoefficients& coefficients)
-        {
-            const double cosineTheta = std::max(std::cos(theta), kMinimumSkyCosine);
-            const double cosineGamma = std::cos(gamma);
-            return (1.0 + coefficients.A * std::exp(coefficients.B / cosineTheta))
-                * (1.0 + coefficients.C * std::exp(coefficients.D * gamma)
-                    + coefficients.E * cosineGamma * cosineGamma);
-        }
-
-        bool TryXyYToLinearRgb(double x, double y, double luminance,
-            Math::Vec3& out)
-        {
-            if (!std::isfinite(x) || !std::isfinite(y)
-                || !std::isfinite(luminance) || !(y > 0.0) || luminance < 0.0)
-                return false;
-            const double X = x * luminance / y;
-            const double Z = (1.0 - x - y) * luminance / y;
-            const double red = 3.2406 * X - 1.5372 * luminance - 0.4986 * Z;
-            const double green = -0.9689 * X + 1.8758 * luminance + 0.0415 * Z;
-            const double blue = 0.0557 * X - 0.2040 * luminance + 1.0570 * Z;
-            if (!std::isfinite(red) || !std::isfinite(green) || !std::isfinite(blue)
-                || red > std::numeric_limits<float>::max()
-                || green > std::numeric_limits<float>::max()
-                || blue > std::numeric_limits<float>::max())
-                return false;
-            out = {
-                static_cast<float>(std::max(red, 0.0)),
-                static_cast<float>(std::max(green, 0.0)),
-                static_cast<float>(std::max(blue, 0.0))
-            };
-            return NonnegativeFinite(out);
-        }
-
-        // The Perez normalizers depend only on the sun zenith and the frame's
-        // coefficients, so they are computed once per irradiance integral, not
-        // once per direction sample.
-        struct SkyDenominators
-        {
-            double LuminanceY = 0.0;
-            double ChromaticityX = 0.0;
-            double ChromaticityY = 0.0;
-        };
-
-        bool TryComputeSkyDenominators(const SceneSkyAtmosphereFrame& frame,
-            SkyDenominators& out)
-        {
-            const double denominatorY = Perez(0.0, frame.SunZenithRadians,
-                frame.LuminancePerez);
-            const double denominatorX = Perez(0.0, frame.SunZenithRadians,
-                frame.ChromaticityXPerez);
-            const double denominatory = Perez(0.0, frame.SunZenithRadians,
-                frame.ChromaticityYPerez);
-            if (!std::isfinite(denominatorY) || !std::isfinite(denominatorX)
-                || !std::isfinite(denominatory) || !(denominatorY > 0.0)
-                || !(denominatorX > 0.0) || !(denominatory > 0.0))
-                return false;
-            out = { denominatorY, denominatorX, denominatory };
-            return true;
-        }
-
-        bool EvaluateSky(const SceneSkyAtmosphereFrame& frame,
-            const SkyDenominators& denominators,
-            const Math::Vec3& direction, Math::Vec3& out)
-        {
-            const double cosineTheta = std::clamp(
-                static_cast<double>(direction.Y), 0.0, 1.0);
-            const double theta = std::acos(cosineTheta);
-            const double gamma = std::acos(std::clamp(
-                Dot(direction, frame.SurfaceToSunWorld), -1.0, 1.0));
-            const double x = frame.ZenithChromaticityX
-                * Perez(theta, gamma, frame.ChromaticityXPerez) / denominators.ChromaticityX;
-            const double y = frame.ZenithChromaticityY
-                * Perez(theta, gamma, frame.ChromaticityYPerez) / denominators.ChromaticityY;
-            const double Y = frame.ZenithLuminanceCdPerSquareMeter
-                * Perez(theta, gamma, frame.LuminancePerez) / denominators.LuminanceY;
-            return TryXyYToLinearRgb(x, y, Y, out);
-        }
-
-        bool ComputeUpperDiffuseIrradiance(const SceneSkyAtmosphereFrame& frame,
-            Math::Vec3& out)
-        {
-            // Equal-solid-angle Fibonacci samples make the integral stable and
-            // deterministic without introducing a runtime cubemap prerequisite.
+            // Equal-solid-angle Fibonacci samples keep the integral stable and deterministic.
             constexpr double goldenAngle = std::numbers::pi
                 * (3.0 - 2.2360679774997896964);
-            SkyDenominators denominators;
-            if (!TryComputeSkyDenominators(frame, denominators))
-                return false;
-            double red = 0.0;
-            double green = 0.0;
-            double blue = 0.0;
+            const double sunAcross = std::sqrt(std::max(0.0, 1.0 - sunHeight * sunHeight));
+            std::array<double, 3> sum {};
             for (size_t index = 0; index < kSkyIrradianceSampleCount; ++index)
             {
                 const double y = (static_cast<double>(index) + 0.5)
                     / static_cast<double>(kSkyIrradianceSampleCount);
-                const double radius = std::sqrt(std::max(1.0 - y * y, 0.0));
-                const double azimuth = goldenAngle * static_cast<double>(index);
-                const Math::Vec3 direction {
-                    static_cast<float>(radius * std::cos(azimuth)),
-                    static_cast<float>(y),
-                    static_cast<float>(radius * std::sin(azimuth))
-                };
-                Math::Vec3 radiance;
-                if (!EvaluateSky(frame, denominators, direction, radiance))
-                    return false;
-                red += static_cast<double>(radiance.X) * y;
-                green += static_cast<double>(radiance.Y) * y;
-                blue += static_cast<double>(radiance.Z) * y;
+                const double toSun = y * sunHeight + std::sqrt(1.0 - y * y) * sunAcross
+                    * std::cos(goldenAngle * static_cast<double>(index));
+                const SkyRgb radiance = EvaluateSkyScattering(table, sunHeight, y, toSun);
+                for (size_t c = 0; c < 3; ++c)
+                    sum[c] += radiance[c] * y;
             }
-            const double solidAngle = 2.0 * std::numbers::pi
+            constexpr double solidAngle = 2.0 * std::numbers::pi
                 / static_cast<double>(kSkyIrradianceSampleCount);
-            red *= solidAngle;
-            green *= solidAngle;
-            blue *= solidAngle;
-            if (!std::isfinite(red) || !std::isfinite(green)
-                || !std::isfinite(blue)
-                || red > std::numeric_limits<float>::max()
-                || green > std::numeric_limits<float>::max()
-                || blue > std::numeric_limits<float>::max())
-                return false;
-            out = { static_cast<float>(red), static_cast<float>(green),
-                static_cast<float>(blue) };
-            return NonnegativeFinite(out);
+            return { static_cast<float>(sum[0] * solidAngle),
+                static_cast<float>(sum[1] * solidAngle),
+                static_cast<float>(sum[2] * solidAngle) };
+        }
+
+        struct SkySolution
+        {
+            double AltitudeMeters = -1.0;
+            double SunHeight = -1.0;
+            SkyAir Air;
+            SkyScatteringTable Scattering;
+            SkyRgb Irradiance {};
+            double SunTransmittance = 0.0;
+        };
+
+        // The sky changes only when the sun moves, the camera climbs a metre or the air is edited.
+        const SkySolution& SolveSky(double altitudeMeters, double sunHeight, const SkyAir& air)
+        {
+            thread_local SkySolution solution;
+            if (solution.AltitudeMeters != altitudeMeters || solution.SunHeight != sunHeight
+                || solution.Air != air)
+            {
+                solution.Scattering = ComputeSkyScatteringTable(altitudeMeters, sunHeight, air);
+                solution.Irradiance = IntegrateSkyIrradiance(solution.Scattering, sunHeight);
+                solution.SunTransmittance = ComputeSunLuminousTransmittance(sunHeight, air);
+                solution.AltitudeMeters = altitudeMeters;
+                solution.SunHeight = sunHeight;
+                solution.Air = air;
+            }
+            return solution;
         }
 
         bool ValidProjection(const CameraView& view, float& outTanHalfFov,
@@ -286,21 +149,40 @@ namespace Engine
         }
     }
 
+    bool Renderer::SetSceneSkySettings(const SceneSkySettings& settings)
+    {
+        if (!IsValidSceneSkySettings(settings))
+            return false;
+        const std::scoped_lock lock(s_SkySettingsMutex);
+        s_SkySettings = settings;
+        return true;
+    }
+
+    SceneSkySettings Renderer::GetSceneSkySettings()
+    {
+        const std::scoped_lock lock(s_SkySettingsMutex);
+        return s_SkySettings;
+    }
+
     bool TryPrepareSceneSkyAtmosphere(const SceneRenderSnapshot& snapshot,
         size_t viewIndex, SceneSkyAtmosphereFrame& outFrame,
-        std::string& outError)
+        std::string& outError, const SceneSkySettings& settings)
     {
         const auto fail = [&outError](const char* message)
         {
             outError = message;
             return false;
         };
+        if (!IsValidSceneSkySettings(settings))
+            return fail("sky atmosphere settings are out of range");
         if (viewIndex >= snapshot.Views.size()
             || !snapshot.Views[viewIndex].Camera.Valid)
             return fail("sky atmosphere requires a valid snapshot view");
 
         const CameraView& view = snapshot.Views[viewIndex].Camera;
         SceneSkyAtmosphereFrame candidate;
+        candidate.Settings = settings;
+        candidate.SunAngularRadiusRadians = Math::DegreesToRadians(settings.SunAngularRadiusDegrees);
         size_t lightIndex = 0;
         for (; lightIndex < snapshot.Lights.size(); ++lightIndex)
             if (snapshot.Lights[lightIndex].Type == LightType::Directional)
@@ -366,21 +248,23 @@ namespace Engine
         candidate.SurfaceToSunView = surfaceToSunView;
         candidate.SunZenithRadians = static_cast<float>(std::acos(
             std::clamp(sunHeight, 0.0, 1.0)));
-        candidate.LuminancePerez = LuminanceCoefficients(candidate.Turbidity);
-        candidate.ChromaticityXPerez = ChromaticityXCoefficients(candidate.Turbidity);
-        candidate.ChromaticityYPerez = ChromaticityYCoefficients(candidate.Turbidity);
-        const double skyScale = sun.PhotometricValue
-            / kBasicSkyReferenceSunIlluminanceLux;
-        candidate.ZenithChromaticityX = static_cast<float>(ZenithChromaticityX(
-            candidate.SunZenithRadians, candidate.Turbidity));
-        candidate.ZenithChromaticityY = static_cast<float>(ZenithChromaticityY(
-            candidate.SunZenithRadians, candidate.Turbidity));
-        candidate.ZenithLuminanceCdPerSquareMeter = static_cast<float>(
-            std::max(ZenithLuminance(candidate.SunZenithRadians,
-                candidate.Turbidity) * skyScale, 0.0));
+        if (!std::isfinite(view.WorldPosition.Y))
+            return fail("sky atmosphere requires a finite camera altitude");
+        candidate.CameraAltitudeMeters = static_cast<float>(
+            std::clamp(view.WorldPosition.Y, 1.0, 99999.0));
+        const SkySolution& sky = SolveSky(std::round(candidate.CameraAltitudeMeters), sunHeight,
+            AirOf(settings));
+        candidate.Scattering = sky.Scattering;
+        candidate.SunIlluminanceAboveAtmosphere = static_cast<float>(sun.PhotometricValue
+            / std::max(sky.SunTransmittance, kMinimumSunTransmittance));
+        candidate.UpperDiffuseIrradiance = {
+            sky.Irradiance[0] * candidate.SunIlluminanceAboveAtmosphere,
+            sky.Irradiance[1] * candidate.SunIlluminanceAboveAtmosphere,
+            sky.Irradiance[2] * candidate.SunIlluminanceAboveAtmosphere
+        };
 
         const double sunSolidAngle = 2.0 * std::numbers::pi
-            * (1.0 - std::cos(candidate.SunAngularRadiusRadians));
+            * (1.0 - std::cos(static_cast<double>(candidate.SunAngularRadiusRadians)));
         if (!std::isfinite(sunSolidAngle) || !(sunSolidAngle > 0.0))
             return fail("sky atmosphere has an invalid solar solid angle");
         const double sunRadianceScale = sun.PhotometricValue
@@ -391,20 +275,19 @@ namespace Engine
             static_cast<float>(sun.Color.Z * sunRadianceScale)
         };
         if (!NonnegativeFinite(candidate.SunRadiance)
-            || !ComputeUpperDiffuseIrradiance(candidate,
-                candidate.UpperDiffuseIrradiance))
+            || !NonnegativeFinite(candidate.UpperDiffuseIrradiance))
             return fail("sky atmosphere could not produce finite radiance or irradiance");
 
         // The ground is lit by the whole sky and by the sun itself.
         const double sunOnGround = sun.PhotometricValue / tintLuminance * sunHeight;
-        const auto bounce = [&](float sky, float tint)
+        const auto bounce = [&](float albedo, float sky, float tint)
         {
-            return static_cast<float>(candidate.GroundAlbedo * (sky + tint * sunOnGround));
+            return static_cast<float>(albedo * (sky + tint * sunOnGround));
         };
         candidate.LowerDiffuseIrradiance = {
-            bounce(candidate.UpperDiffuseIrradiance.X, sun.Color.X),
-            bounce(candidate.UpperDiffuseIrradiance.Y, sun.Color.Y),
-            bounce(candidate.UpperDiffuseIrradiance.Z, sun.Color.Z)
+            bounce(settings.GroundColor.X, candidate.UpperDiffuseIrradiance.X, sun.Color.X),
+            bounce(settings.GroundColor.Y, candidate.UpperDiffuseIrradiance.Y, sun.Color.Y),
+            bounce(settings.GroundColor.Z, candidate.UpperDiffuseIrradiance.Z, sun.Color.Z)
         };
         constexpr float inversePi = 0.31830988618379067154f;
         candidate.GroundRadiance = {
@@ -421,14 +304,7 @@ namespace Engine
 
     bool IsValidSceneSkyAtmosphereFrame(const SceneSkyAtmosphereFrame& frame)
     {
-        const bool common = std::isfinite(frame.Turbidity)
-            && frame.Turbidity >= 1.0f && frame.Turbidity <= 10.0f
-            && std::isfinite(frame.GroundAlbedo) && frame.GroundAlbedo >= 0.0f
-            && frame.GroundAlbedo <= 1.0f
-            && std::isfinite(frame.SunAngularRadiusRadians)
-            && frame.SunAngularRadiusRadians > 0.0f
-            && frame.SunAngularRadiusRadians < 0.1f;
-        if (!common)
+        if (!IsValidSceneSkySettings(frame.Settings))
             return false;
         if (!frame.Enabled)
             return frame.SunEntity == kInvalidEntityId
@@ -437,6 +313,8 @@ namespace Engine
             && frame.SunLightIndex != std::numeric_limits<u32>::max()
             && std::isfinite(frame.TanHalfVerticalFov)
             && frame.TanHalfVerticalFov > 0.0f
+            && std::isfinite(frame.SunAngularRadiusRadians)
+            && frame.SunAngularRadiusRadians > 0.0f
             && std::isfinite(frame.AspectRatio) && frame.AspectRatio > 0.0f
             && Finite(frame.ViewUp)
             && std::isfinite(frame.SunZenithRadians)
@@ -448,15 +326,10 @@ namespace Engine
             && NonnegativeFinite(frame.GroundRadiance)
             && NonnegativeFinite(frame.UpperDiffuseIrradiance)
             && NonnegativeFinite(frame.LowerDiffuseIrradiance)
-            && std::isfinite(frame.ZenithChromaticityX)
-            && frame.ZenithChromaticityX > 0.0f
-            && std::isfinite(frame.ZenithChromaticityY)
-            && frame.ZenithChromaticityY > 0.0f
-            && std::isfinite(frame.ZenithLuminanceCdPerSquareMeter)
-            && frame.ZenithLuminanceCdPerSquareMeter >= 0.0f
-            && Finite(frame.LuminancePerez)
-            && Finite(frame.ChromaticityXPerez)
-            && Finite(frame.ChromaticityYPerez);
+            && std::isfinite(frame.CameraAltitudeMeters)
+            && frame.CameraAltitudeMeters >= 1.0f
+            && std::isfinite(frame.SunIlluminanceAboveAtmosphere)
+            && frame.SunIlluminanceAboveAtmosphere > 0.0f;
     }
 
     bool TryBuildSceneSkyAtmosphereGpuConstants(
@@ -473,6 +346,7 @@ namespace Engine
         candidate.ProjectionAndExposure[0] = frame.TanHalfVerticalFov;
         candidate.ProjectionAndExposure[1] = frame.AspectRatio;
         candidate.ProjectionAndExposure[2] = preExposure;
+        candidate.ProjectionAndExposure[3] = frame.CameraAltitudeMeters;
         candidate.SunDirectionAndCosRadius[0] = frame.SurfaceToSunView.X;
         candidate.SunDirectionAndCosRadius[1] = frame.SurfaceToSunView.Y;
         candidate.SunDirectionAndCosRadius[2] = frame.SurfaceToSunView.Z;
@@ -482,31 +356,29 @@ namespace Engine
         candidate.ViewUpAndEnabled[1] = frame.ViewUp.Y;
         candidate.ViewUpAndEnabled[2] = frame.ViewUp.Z;
         candidate.ViewUpAndEnabled[3] = frame.Enabled ? 1.0f : 0.0f;
-        candidate.ZenithxyYAndSunTheta[0] = frame.ZenithChromaticityX;
-        candidate.ZenithxyYAndSunTheta[1] = frame.ZenithChromaticityY;
-        candidate.ZenithxyYAndSunTheta[2] = frame.ZenithLuminanceCdPerSquareMeter;
-        candidate.ZenithxyYAndSunTheta[3] = frame.SunZenithRadians;
-        candidate.LuminancePerezABCD[0] = frame.LuminancePerez.A;
-        candidate.LuminancePerezABCD[1] = frame.LuminancePerez.B;
-        candidate.LuminancePerezABCD[2] = frame.LuminancePerez.C;
-        candidate.LuminancePerezABCD[3] = frame.LuminancePerez.D;
-        candidate.ChromaticityXPerezABCD[0] = frame.ChromaticityXPerez.A;
-        candidate.ChromaticityXPerezABCD[1] = frame.ChromaticityXPerez.B;
-        candidate.ChromaticityXPerezABCD[2] = frame.ChromaticityXPerez.C;
-        candidate.ChromaticityXPerezABCD[3] = frame.ChromaticityXPerez.D;
-        candidate.ChromaticityYPerezABCD[0] = frame.ChromaticityYPerez.A;
-        candidate.ChromaticityYPerezABCD[1] = frame.ChromaticityYPerez.B;
-        candidate.ChromaticityYPerezABCD[2] = frame.ChromaticityYPerez.C;
-        candidate.ChromaticityYPerezABCD[3] = frame.ChromaticityYPerez.D;
-        candidate.PerezE[0] = frame.LuminancePerez.E;
-        candidate.PerezE[1] = frame.ChromaticityXPerez.E;
-        candidate.PerezE[2] = frame.ChromaticityYPerez.E;
         candidate.SunRadiance[0] = frame.SunRadiance.X;
         candidate.SunRadiance[1] = frame.SunRadiance.Y;
         candidate.SunRadiance[2] = frame.SunRadiance.Z;
         candidate.GroundRadiance[0] = frame.GroundRadiance.X;
         candidate.GroundRadiance[1] = frame.GroundRadiance.Y;
         candidate.GroundRadiance[2] = frame.GroundRadiance.Z;
+        const SkyExtinction extinction = GetSkyExtinction(AirOf(frame.Settings));
+        const float haze = frame.Settings.HazeEnabled ? frame.Settings.HazeStrength : 0.0f;
+        constexpr size_t entries = kSkyElevationCount * kSkyAzimuthCount;
+        for (size_t c = 0; c < 3; ++c)
+        {
+            candidate.RayleighExtinction[c] = extinction.Rayleigh[c] * haze;
+            candidate.MieExtinction[c] = extinction.Mie[c] * haze;
+            for (size_t index = 0; index < entries; ++index)
+            {
+                const float scale = frame.SunIlluminanceAboveAtmosphere;
+                candidate.SkyTable[index][c] = frame.Scattering.Rayleigh[index][c] * scale;
+                candidate.SkyTable[entries + index][c] = frame.Scattering.Mie[index][c] * scale;
+                candidate.SkyTable[2 * entries + index][c] = frame.Scattering.Multiple[index][c] * scale;
+            }
+        }
+        candidate.RayleighExtinction[3] = static_cast<float>(1.0 / kSkyRayleighScaleHeightMeters);
+        candidate.MieExtinction[3] = static_cast<float>(1.0 / kSkyMieScaleHeightMeters);
         outError.clear();
         outConstants = candidate;
         return true;

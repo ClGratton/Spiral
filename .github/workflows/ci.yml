@@ -64,12 +64,19 @@ jobs:
       - name: Run engine tests
         shell: pwsh
         timeout-minutes: 6
+        # The tests flush thousands of small files, and the default folder is on the runner's slow system disk.
+        env:
+          TEMP: ${{ runner.temp }}
+          TMP: ${{ runner.temp }}
         run: .\bin\Debug-windows-x86_64\EngineTests\EngineTests.exe --tier integration --report-json output/test-results/engine-tests-windows.json
 
       - name: Verify engine test runner contract
         shell: pwsh
         # One fast (60 s budget) plus one integration (300 s budget) run; the script stops a hung child after 360 s.
         timeout-minutes: 10
+        env:
+          TEMP: ${{ runner.temp }}
+          TMP: ${{ runner.temp }}
         run: .\Scripts\TestEngineTestRunner.ps1 -Configuration Debug -Action vs2022
 
       - name: Run asset watch smoke

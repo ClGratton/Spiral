@@ -1,5 +1,6 @@
 #include "FabGltfCookTests.h"
 #include "TestSupport.h"
+#include "ThreadCpuTime.h"
 
 #include "Engine/Assets/FabGltfCook.h"
 #include "Engine/Core/Sha256.h"
@@ -857,12 +858,9 @@ namespace
         for (size_t node = 0; node < kChain; ++node)
             package.Doc.Nodes.push_back("{\"mesh\":0,\"translation\":[1,0,0]"
                 + (node + 1 < kChain ? ",\"children\":[" + std::to_string(node + 1) + "]}" : std::string("}")));
-        const auto start = std::chrono::steady_clock::now();
         Prepared prepared;
-        PrepareFixture(fixture, package, prepared);
-        const double milliseconds = std::chrono::duration<double, std::milli>(
-            std::chrono::steady_clock::now() - start).count();
-        std::cout << "note: 65536-node chain snapshot+prepare took " << milliseconds << " ms\n";
+        const double milliseconds = SpiralTests::CpuMillisecondsOf([&] { PrepareFixture(fixture, package, prepared); });
+        std::cout << "note: 65536-node chain snapshot+prepare took " << milliseconds << " CPU ms\n";
         if (!Expect(prepared, "deep node chain"))
             return false;
         const MeshArtifact& mesh = prepared.Package.Mesh;
@@ -2424,6 +2422,10 @@ namespace SpiralTests
 {
     bool TestFabGltfPrepareBakesGeometryAgainstIndependentOracles()
     {
+#if !defined(GE_PLATFORM_LINUX) && !defined(GE_PLATFORM_WINDOWS)
+        SpiralTests::ReportSkipped("local package snapshots are implemented only on Windows and Linux");
+        return true;
+#endif
         ScopedFixtureRoot fixture;
         if (!Check(fixture.IsReady(), "fixture root is available"))
             return false;
@@ -2441,6 +2443,10 @@ namespace SpiralTests
 
     bool TestFabGltfPrepareMapsMaterialsTexturesRolesAndColorSpaces()
     {
+#if !defined(GE_PLATFORM_LINUX) && !defined(GE_PLATFORM_WINDOWS)
+        SpiralTests::ReportSkipped("local package snapshots are implemented only on Windows and Linux");
+        return true;
+#endif
         ScopedFixtureRoot fixture;
         if (!Check(fixture.IsReady(), "fixture root is available"))
             return false;
@@ -2453,6 +2459,10 @@ namespace SpiralTests
 
     bool TestFabGltfPrepareRejectsUnsupportedAndHostilePackagesWithoutOutput()
     {
+#if !defined(GE_PLATFORM_LINUX) && !defined(GE_PLATFORM_WINDOWS)
+        SpiralTests::ReportSkipped("local package snapshots are implemented only on Windows and Linux");
+        return true;
+#endif
         ScopedFixtureRoot fixture;
         if (!Check(fixture.IsReady(), "fixture root is available"))
             return false;
@@ -2469,6 +2479,10 @@ namespace SpiralTests
 
     bool TestFabGltfCookStagesDeterministicGenerationsAndStableIdentities()
     {
+#if !defined(GE_PLATFORM_LINUX) && !defined(GE_PLATFORM_WINDOWS)
+        SpiralTests::ReportSkipped("local package snapshots are implemented only on Windows and Linux");
+        return true;
+#endif
         ScopedFixtureRoot fixture;
         if (!Check(fixture.IsReady(), "fixture root is available"))
             return false;
@@ -2477,6 +2491,10 @@ namespace SpiralTests
 
     bool TestFabGltfCandidateConstructionIsFailureAtomicAndPreservesOldResolvers()
     {
+#if !defined(GE_PLATFORM_LINUX) && !defined(GE_PLATFORM_WINDOWS)
+        SpiralTests::ReportSkipped("local package snapshots are implemented only on Windows and Linux");
+        return true;
+#endif
         ScopedFixtureRoot fixture;
         if (!Check(fixture.IsReady(), "fixture root is available"))
             return false;

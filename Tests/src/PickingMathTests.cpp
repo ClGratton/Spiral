@@ -1,4 +1,5 @@
 #include "PickingMathTests.h"
+#include "ThreadCpuTime.h"
 
 #include "PickingMath.h"
 #include "TestSupport/GeneratedTest.h"
@@ -1028,10 +1029,11 @@ namespace SpiralTests
         for (int run = 0; run < 5; ++run)
         {
             size_t tested = 0;
-            const auto start = std::chrono::steady_clock::now();
-            const bool hit = IntersectRayTriangles(view, { 2.5, 2.5, -3.0 }, { 0.0, 0.0, 1.0 }, hitDistance, tested);
-            const auto elapsed = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
-            best = std::min(best, elapsed);
+            bool hit = false;
+            best = std::min(best, SpiralTests::CpuMillisecondsOf([&]
+            {
+                hit = IntersectRayTriangles(view, { 2.5, 2.5, -3.0 }, { 0.0, 0.0, 1.0 }, hitDistance, tested);
+            }));
             check.Expect(hit && tested == 500000, "every triangle is visited");
         }
         check.Near(hitDistance, 3.0, 1e-9, "distance to the plane");
@@ -1066,10 +1068,10 @@ namespace SpiralTests
         {
             size_t tested = 0;
             double distance = 0.0;
-            const auto start = std::chrono::steady_clock::now();
-            IntersectRayTriangles(budgetedView, { 2.5, 1.0, -3.0 }, { 0.0, 0.0, 1.0 }, distance, tested);
-            budgetedBest = std::min(budgetedBest,
-                std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count());
+            budgetedBest = std::min(budgetedBest, SpiralTests::CpuMillisecondsOf([&]
+            {
+                IntersectRayTriangles(budgetedView, { 2.5, 1.0, -3.0 }, { 0.0, 0.0, 1.0 }, distance, tested);
+            }));
         }
 
         std::cerr << "PickingLatencyV1 triangles500k_ms=" << best << " triangles250k_ms=" << budgetedBest

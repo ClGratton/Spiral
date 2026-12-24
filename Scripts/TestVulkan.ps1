@@ -90,7 +90,7 @@ if ($SkyResult.TimedOut -or $SkyResult.ExitCode -ne 0) {
     throw "Dedicated Vulkan sky-atmosphere smoke failed."
 }
 $SkyLog = $SkyResult.Output -join "`n"
-if ($SkyLog -notmatch 'SceneSkyAtmosphereVisualV1 backend=Vulkan model=Preetham1999 turbidity=3 groundAlbedo=0.1 sun=first-directional angularRadiusDegrees=0.266 exposureEV100=11 skyDome=production-pass diffuseIrradiance=first-order-zonal ormOcclusion=indirect-only upper=\d+,\d+,\d+ upperBrightness=[1-9]\d* ground=\d+,\d+,\d+ groundBrightness=\d+ sunPeak=[1-9]\d* sunPixel=\d+,\d+ sunHdrSaturatedPixels=[1-9]\d* totalHdrSaturatedPixels=[1-9]\d* surfaceAmbientBrightness=[1-9]\d*,\d+ hdrFinite=pass resize=pass result=pass') {
+if ($SkyLog -notmatch 'SceneSkyAtmosphereVisualV1 backend=Vulkan model=Hillaire2020 turbidity=3 groundAlbedo=0.1 sun=first-directional angularRadiusDegrees=0.266 exposureEV100=11 skyDome=production-pass diffuseIrradiance=first-order-zonal ormOcclusion=indirect-only upper=\d+,\d+,\d+ upperBrightness=[1-9]\d* ground=\d+,\d+,\d+ groundBrightness=\d+ sunPeak=[1-9]\d* sunPixel=\d+,\d+ sunHdrSaturatedPixels=[1-9]\d* totalHdrSaturatedPixels=[1-9]\d* surfaceAmbientBrightness=[1-9]\d*,\d+ skyModelError=\S+ hdrFinite=pass resize=pass result=pass') {
     throw "Dedicated Vulkan sky-atmosphere smoke did not prove finite production sky, sun disk, ground response, and resize survival."
 }
 
@@ -179,7 +179,7 @@ $RequiredMarkers = @(
     "SceneShadowMapV1 backend=Vulkan"
     "stabilization=texel-snapped filter=3x3-pcf"
     "receiverExclusions=deferred graphLabel=Scene-Primary-Directional-Shadow-Map result=pass"
-    "SceneSkyAtmosphereV1 backend=Vulkan model=Preetham1999"
+    "SceneSkyAtmosphereV1 backend=Vulkan model=Hillaire2020"
     "skyDome=procedural-fullscreen diffuseIrradiance=first-order-zonal graphLabel=Scene-Sky-Atmosphere result=pass"
     "SceneViewportRenderGraphV1 backend=Vulkan passes=8 labels=light-payload-copy,primary-directional-shadow-map,clear,sky-atmosphere,raster,tone-map,spatial-antialiasing,output-handoff execution=pass reference=direct comparator=exact-byte-pass"
     "SceneColorPipelineV2 backend=Vulkan sceneLinear=pre-exposed-finite-RGBA16F exposurePlacement=before-storage toneMapExposure=none finiteClamp=65504 manualExposureEV100=13"

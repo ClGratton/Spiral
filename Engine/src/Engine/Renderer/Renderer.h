@@ -12,6 +12,7 @@
 #include "Engine/Renderer/SceneRasterPreparation.h"
 #include "Engine/Renderer/UiTexture.h"
 #include "Engine/Renderer/UiViewportPolicy.h"
+#include "Engine/Renderer/SceneSkySettings.h"
 #include "Engine/Scene/SceneRenderSnapshot.h"
 
 #include <algorithm>
@@ -462,6 +463,9 @@ namespace Engine
         static SceneRenderingSettings GetSceneRenderingSettings();
         static void PublishSceneRenderingStatus(SceneRenderingStatus status);
         static const SceneRenderingStatus& GetSceneRenderingStatus();
+        // Rejects out-of-range values and keeps the current ones; applies from the next prepared frame.
+        static bool SetSceneSkySettings(const SceneSkySettings& settings);
+        static SceneSkySettings GetSceneSkySettings();
         static bool SetSceneDebugVisualization(
             const SceneDebugVisualizationSettings& settings);
         static SceneDebugVisualizationPublication GetSceneDebugVisualization();

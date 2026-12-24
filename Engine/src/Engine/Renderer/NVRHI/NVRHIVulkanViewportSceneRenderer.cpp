@@ -142,6 +142,7 @@ namespace Engine
                         || !commands->BindGraphicsSampledTextureTable(*m_TextureRuntime->GetBindingTable())
                         || !commands->BindGraphicsSampledTexture(shadowDepth)
                         || !commands->BindGraphicsReadOnlyStructuredBuffer(*lightPayload->Gpu)) return false;
+                    commands->SetGraphicsConstantBuffer(1, *skyConstants.Buffer);
                     commands->SetViewport({ 0.0f, 0.0f, static_cast<float>(width), static_cast<float>(height), 0.0f, 1.0f }); commands->SetScissorRect({ 0, 0, static_cast<int>(width), static_cast<int>(height) });
                     for (const SceneMeshDraw& draw : draws) { commands->SetVertexBuffer(0, *draw.Bundle->VertexBuffer); commands->SetIndexBuffer(*draw.Bundle->IndexBuffer, RHI::IndexFormat::Uint32); commands->SetGraphicsConstantBuffer(0, *constants[draw.ConstantIndex].Buffer); commands->DrawIndexed(draw.Primitive.IndexCount, 1, draw.Primitive.FirstIndex, draw.Primitive.BaseVertex, 0); }
                 }
@@ -211,7 +212,7 @@ namespace Engine
                 m_Device->GetCapabilities()).Active;
             m_Settings.SampleCount = settings.SampleCount;
 
-            ShaderSourceFile source = ShaderLibrary::LoadSource("Engine/Shaders/EditorViewport.hlsl", "Vulkan Scene viewport");
+            ShaderSourceFile source = LoadSkyShaderSource("Engine/Shaders/EditorViewport.hlsl", "Vulkan Scene viewport");
             if (source.Status != ShaderSourceStatus::Loaded)
                 return false;
             const std::string viewportConstantsShape =
@@ -244,6 +245,7 @@ namespace Engine
                     request.ExpectedLayout.push_back({ "SceneShadowDepth", 't', 0, 2, RHI::ShaderStage::Pixel, "Texture2D", "float32", 1, 0, 1, 1 });
                 }
                 if (lightPayload) request.ExpectedLayout.push_back({ "SceneLightPayload", 't', 0, 3, RHI::ShaderStage::Pixel, "StructuredBuffer", "uint32x4", 1, 0, 1, 4 });
+                if (lightPayload) request.ExpectedLayout.insert(request.ExpectedLayout.begin() + 1, MakeSkyConstantsLayout(1, RHI::ShaderStage::Pixel));
                 if (stage == RHI::ShaderStage::Vertex) request.ExpectedVertexInputs = {{ "Position", "POSITION", 0, 0, "float32x3", 12, 1, 3 }, { "Normal", "NORMAL", 0, 1, "float32x3", 12, 1, 3 }, { "Color", "COLOR", 0, 2, "float32x3", 12, 1, 3 }, { "UV", "TEXCOORD", 0, 3, "float32x2", 8, 1, 2 }};
                 return request;
             };
@@ -287,7 +289,7 @@ namespace Engine
             m_VertexShader = m_Device->CreateShader(vs); m_PixelShader = m_Device->CreateShader(ps);
             m_ShadowVertexShader = m_Device->CreateShader(shadowVs); m_ShadowPixelShader = m_Device->CreateShader(shadowPs);
             const std::vector<RHI::VertexInputAttribute> vertexInputs = {{ "POSITION", 0, RHI::Format::R32G32B32Float, 0, offsetof(MeshArtifactVertex, Position) }, { "NORMAL", 0, RHI::Format::R32G32B32Float, 0, offsetof(MeshArtifactVertex, Normal) }, { "COLOR", 0, RHI::Format::R32G32B32Float, 0, offsetof(MeshArtifactVertex, Color) }, { "TEXCOORD", 0, RHI::Format::R32G32Float, 0, offsetof(MeshArtifactVertex, UV) }};
-            RHI::PipelineDescription pipeline; pipeline.DebugName = "Vulkan Scene Viewport Pipeline"; pipeline.VertexShader = m_VertexShader.get(); pipeline.PixelShader = m_PixelShader.get(); pipeline.VertexInputs = vertexInputs; pipeline.VertexStrideBytes = sizeof(MeshArtifactVertex); pipeline.ConstantBufferBindings = {{ 0, 0, RHI::ShaderStage::AllGraphics }}; pipeline.SampledTextureTable = RHI::SampledTextureTableBinding { m_TextureTableCapacity }; pipeline.FixedSampledTexture = RHI::FixedSampledTextureBinding {}; pipeline.FixedSampledTexture->PointSampling = true; pipeline.FixedReadOnlyStructuredBuffer = RHI::FixedReadOnlyStructuredBufferBinding {}; pipeline.ColorFormat = RHI::Format::R16G16B16A16Float; pipeline.SampleCount = m_Settings.SampleCount; pipeline.DepthFormat = RHI::Format::D32Float; pipeline.DepthTestEnable = true; pipeline.DepthWriteEnable = true; pipeline.RasterCullMode = RHI::CullMode::None;
+            RHI::PipelineDescription pipeline; pipeline.DebugName = "Vulkan Scene Viewport Pipeline"; pipeline.VertexShader = m_VertexShader.get(); pipeline.PixelShader = m_PixelShader.get(); pipeline.VertexInputs = vertexInputs; pipeline.VertexStrideBytes = sizeof(MeshArtifactVertex); pipeline.ConstantBufferBindings = {{ 0, 0, RHI::ShaderStage::AllGraphics }, { 1, 0, RHI::ShaderStage::AllGraphics }}; pipeline.SampledTextureTable = RHI::SampledTextureTableBinding { m_TextureTableCapacity }; pipeline.FixedSampledTexture = RHI::FixedSampledTextureBinding {}; pipeline.FixedSampledTexture->PointSampling = true; pipeline.FixedReadOnlyStructuredBuffer = RHI::FixedReadOnlyStructuredBufferBinding {}; pipeline.ColorFormat = RHI::Format::R16G16B16A16Float; pipeline.SampleCount = m_Settings.SampleCount; pipeline.DepthFormat = RHI::Format::D32Float; pipeline.DepthTestEnable = true; pipeline.DepthWriteEnable = true; pipeline.RasterCullMode = RHI::CullMode::None;
             m_Pipeline = m_VertexShader && m_PixelShader ? m_Device->CreatePipeline(pipeline) : nullptr;
             RHI::PipelineDescription shadowPipeline; shadowPipeline.DebugName = "Vulkan Scene Primary Directional Shadow Pipeline"; shadowPipeline.VertexShader = m_ShadowVertexShader.get(); shadowPipeline.PixelShader = m_ShadowPixelShader.get(); shadowPipeline.VertexInputs = vertexInputs; shadowPipeline.VertexStrideBytes = sizeof(MeshArtifactVertex); shadowPipeline.ConstantBufferBindings = {{ 0, 0, RHI::ShaderStage::AllGraphics }}; shadowPipeline.SampledTextureTable = RHI::SampledTextureTableBinding { m_TextureTableCapacity }; shadowPipeline.ColorFormat = RHI::Format::Unknown; shadowPipeline.DepthFormat = RHI::Format::D32Float; shadowPipeline.DepthTestEnable = true; shadowPipeline.DepthWriteEnable = true; shadowPipeline.RasterCullMode = RHI::CullMode::None;
             m_ShadowPipeline = m_ShadowVertexShader && m_ShadowPixelShader
@@ -720,12 +722,12 @@ namespace Engine
             graph->AddWrite(rasterPass, hdrColor, RHI::ResourceState::RenderTarget); graph->AddWrite(rasterPass, depth, RHI::ResourceState::DepthWrite);
             graph->AddRead(rasterPass, lightGpu, RHI::ResourceState::ShaderResource, RHI::ShaderStage::Pixel);
             graph->AddRead(rasterPass, shadowDepth, RHI::ResourceState::ShaderResource, RHI::ShaderStage::Pixel);
-            graph->SetPassCallback(rasterPass, [this, textureTable, hdrColor, depth, lightGpu, shadowDepth, width, height, &frame, constantBufferSet, draws](RenderGraph::ExecutionContext& context)
+            graph->SetPassCallback(rasterPass, [this, textureTable, hdrColor, depth, lightGpu, shadowDepth, width, height, &frame, constantBufferSet, skyConstants, draws](RenderGraph::ExecutionContext& context)
             {
                 RHI::Texture* graphColor = context.GetTexture(hdrColor); RHI::Texture* graphDepth = context.GetTexture(depth); RHI::Texture* graphShadow = context.GetTexture(shadowDepth); RHI::CommandList& commands = context.GetCommandList();
                 RHI::Buffer* graphLightPayload = context.GetBuffer(lightGpu);
                 if (!graphColor || !graphDepth || !commands.BindViewportOutputs(*graphColor, graphDepth)) return false;
-                commands.SetGraphicsPipeline(*m_Pipeline); if (!textureTable || !graphLightPayload || !graphShadow || !commands.BindGraphicsSampledTextureTable(*textureTable) || !commands.BindGraphicsSampledTexture(*graphShadow) || !commands.BindGraphicsReadOnlyStructuredBuffer(*graphLightPayload)) return false; commands.SetViewport({ 0.0f, 0.0f, static_cast<float>(width), static_cast<float>(height), 0.0f, 1.0f }); commands.SetScissorRect({ 0, 0, static_cast<int>(width), static_cast<int>(height) });
+                commands.SetGraphicsPipeline(*m_Pipeline); if (!textureTable || !graphLightPayload || !graphShadow || !commands.BindGraphicsSampledTextureTable(*textureTable) || !commands.BindGraphicsSampledTexture(*graphShadow) || !commands.BindGraphicsReadOnlyStructuredBuffer(*graphLightPayload)) return false; commands.SetGraphicsConstantBuffer(1, *skyConstants->Buffer); commands.SetViewport({ 0.0f, 0.0f, static_cast<float>(width), static_cast<float>(height), 0.0f, 1.0f }); commands.SetScissorRect({ 0, 0, static_cast<int>(width), static_cast<int>(height) });
                 for (const SceneMeshDraw& draw : draws) { commands.SetVertexBuffer(0, *draw.Bundle->VertexBuffer); commands.SetIndexBuffer(*draw.Bundle->IndexBuffer, RHI::IndexFormat::Uint32); commands.SetGraphicsConstantBuffer(0, *constantBufferSet->Allocations[draw.ConstantIndex].Buffer); commands.DrawIndexed(draw.Primitive.IndexCount, 1, draw.Primitive.FirstIndex, draw.Primitive.BaseVertex, 0); ++frame.IssuedDrawCount; }
                 return true;
             });
@@ -859,13 +861,13 @@ namespace Engine
             if (Application::Get().GetSpecification().CommandLineArgs.HasFlag("--scene-viewport-render-graph-smoke")) Log::Info("SceneShadowMapV1 backend=Vulkan light=", shadowFrame->PrimaryLightEntity, " resolution=", shadowFrame->Resolution, " stabilization=texel-snapped filter=", m_Settings.ShadowFilterTexels, "x", m_Settings.ShadowFilterTexels, "-pcf casters=", shadowFrame->Casters.size(), " opaque=", shadowFrame->OpaqueCasterCount, " masked=", shadowFrame->AlphaTestedCasterCount, " conservativeError=", shadowFrame->ConservativeErrorCasterCount, " componentExcluded=", shadowFrame->ComponentExcludedCount, " blendExcluded=", shadowFrame->BlendExcludedCount, " receiverExclusions=deferred graphLabel=Scene-Primary-Directional-Shadow-Map result=pass");
             if (args.HasFlag("--scene-viewport-render-graph-smoke")
                 || args.HasFlag("--scene-sky-atmosphere-smoke"))
-                Log::Info("SceneSkyAtmosphereV1 backend=Vulkan model=Preetham1999 enabled=",
+                Log::Info("SceneSkyAtmosphereV1 backend=Vulkan model=Hillaire2020 enabled=",
                     frame.SkyAtmosphere.Enabled ? "yes" : "no", " sunEntity=",
                     frame.SkyAtmosphere.SunEntity, " sunLightIndex=",
                     frame.SkyAtmosphere.SunLightIndex, " turbidity=",
-                    frame.SkyAtmosphere.Turbidity, " groundAlbedo=",
-                    frame.SkyAtmosphere.GroundAlbedo, " angularRadiusDegrees=",
-                    kBasicSunAngularRadiusDegrees,
+                    frame.SkyAtmosphere.Settings.Turbidity, " groundAlbedo=",
+                    frame.SkyAtmosphere.Settings.GroundColor.Y, " angularRadiusDegrees=",
+                    frame.SkyAtmosphere.Settings.SunAngularRadiusDegrees,
                     " skyDome=procedural-fullscreen diffuseIrradiance=first-order-zonal graphLabel=Scene-Sky-Atmosphere result=pass");
             const bool comparisonRequested = Application::Get().GetSpecification().CommandLineArgs.HasFlag("--scene-viewport-render-graph-smoke");
             if (comparisonRequested)

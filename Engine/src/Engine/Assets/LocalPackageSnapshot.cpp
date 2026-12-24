@@ -341,7 +341,6 @@ namespace Engine
         m_StagingName.clear();
     }
 
-#if defined(GE_PLATFORM_LINUX) || defined(GE_PLATFORM_WINDOWS)
     namespace
     {
         struct ProgressState
@@ -3282,7 +3281,6 @@ namespace Engine
         }
 #endif
     }
-#endif
 
     bool ResolveGltfDependencyUri(std::string_view rootRelativePath, std::string_view jsonDecodedUri,
         const LocalPackageSnapshotLimits& limits, std::string& relativePath, std::string& error)

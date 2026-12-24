@@ -38,6 +38,24 @@ namespace Engine
             return L"\\\\?\\" + absolute.lexically_normal().make_preferred().native();
         }
 
+        // Bounds a retry by time: Sleep(1) lasts up to one 15.6 ms timer tick, so a count of 2000
+        // was half a minute. The minimum count keeps a starved process trying.
+        class RetryWindow
+        {
+        public:
+            bool Wait()
+            {
+                if (++m_Attempts >= 100 && ::GetTickCount64() >= m_End)
+                    return false;
+                ::Sleep(1);
+                return true;
+            }
+
+        private:
+            ULONGLONG m_End = ::GetTickCount64() + 2000;
+            u32 m_Attempts = 0;
+        };
+
         // Replacing a file must not silently change who can read it.
         bool CopyExistingDacl(const std::filesystem::path& from, const std::filesystem::path& to)
         {
@@ -135,7 +153,8 @@ namespace Engine
         bool published = false;
         if (CopyExistingDacl(target, temporary))
         {
-            for (u32 attempt = 0; attempt < 2000 && !published; ++attempt)
+            RetryWindow retry;
+            do
             {
                 published = ::MoveFileExW(temporary.c_str(), target.c_str(),
                     MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH) != FALSE;
@@ -145,8 +164,7 @@ namespace Engine
                 if ((moveError != ERROR_ACCESS_DENIED && moveError != ERROR_SHARING_VIOLATION)
                     || std::filesystem::is_directory(path, filesystemError))
                     break;
-                ::Sleep(1);
-            }
+            } while (retry.Wait());
         }
         if (!published)
         {
@@ -263,12 +281,13 @@ namespace Engine
         std::ifstream input(path, mode);
 #if defined(_WIN32)
         // shortcut: a permanently denied file also waits ~2 s before failing.
-        for (u32 attempt = 0; !input && errno == EACCES && attempt < 2000; ++attempt)
+        for (RetryWindow retry; !input && errno == EACCES;)
         {
             std::error_code error;
             if (std::filesystem::is_directory(path, error))
                 break;
-            ::Sleep(1);
+            if (!retry.Wait())
+                break;
             input.clear();
             input.open(path, mode);
         }
@@ -392,15 +411,15 @@ namespace Engine
         // MOVEFILE_COPY_ALLOWED it stays one rename on one volume.
         // A scanner that briefly holds a file inside the tree blocks the rename; retry for ~2 s.
         DWORD moveError = ERROR_SUCCESS;
-        for (u32 attempt = 0; attempt < 2000; ++attempt)
+        RetryWindow retry;
+        do
         {
             moveError = ::MoveFileExW(stagedDirectory.c_str(), finalDirectory.c_str(), MOVEFILE_WRITE_THROUGH)
                 ? ERROR_SUCCESS : ::GetLastError();
             if ((moveError != ERROR_ACCESS_DENIED && moveError != ERROR_SHARING_VIOLATION)
                 || ::GetFileAttributesW(finalDirectory.c_str()) != INVALID_FILE_ATTRIBUTES)
                 break;
-            ::Sleep(1);
-        }
+        } while (retry.Wait());
         if (moveError != ERROR_SUCCESS)
         {
             if (moveError == ERROR_ALREADY_EXISTS || moveError == ERROR_FILE_EXISTS

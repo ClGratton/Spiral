@@ -2,6 +2,8 @@
 
 #include "Engine/Core/Base.h"
 #include "Engine/Renderer/SceneSkyAtmosphere.h"
+#include "Engine/Renderer/PortableShaderContract.h"
+#include "Engine/Renderer/ShaderLibrary.h"
 #include "Engine/RHI/Device.h"
 
 #include <array>
@@ -16,6 +18,12 @@ namespace Engine
         u64 FrameIndex = 0;
         u64 Generation = 0;
     };
+
+    // Loads a shader with the shared sky functions in front of it.
+    ShaderSourceFile LoadSkyShaderSource(std::string_view relativePath, std::string_view debugName);
+    // The binding every shader that reads the sky constants must reflect.
+    PortableShaderBinding MakeSkyConstantsLayout(
+        u32 shaderRegister, RHI::ShaderStage stage);
 
     class SkyAtmospherePass final
     {

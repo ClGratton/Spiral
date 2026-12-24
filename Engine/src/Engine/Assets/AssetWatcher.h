@@ -50,6 +50,8 @@ namespace Engine
 
         std::size_t GetTrackedCount() const { return m_Records.size(); }
         std::size_t GetMissingCount() const;
+        // File metadata queries since construction: one per tracked asset and poll.
+        std::size_t GetFileQueryCount() const { return m_FileQueryCount; }
 
     private:
         struct Snapshot
@@ -68,7 +70,7 @@ namespace Engine
             Snapshot LastSnapshot;
         };
 
-        static Snapshot Capture(const std::filesystem::path& path);
+        Snapshot Capture(const std::filesystem::path& path);
         static bool IsDifferent(const Snapshot& previous, const Snapshot& current);
         Record* FindRecord(AssetHandle handle);
         std::filesystem::path Resolve(std::string_view sourcePath) const;
@@ -82,5 +84,6 @@ namespace Engine
         std::chrono::milliseconds m_MinimumPollInterval { 0 };
         std::chrono::steady_clock::time_point m_LastPoll {};
         bool m_HasPolled = false;
+        std::size_t m_FileQueryCount = 0;
     };
 }

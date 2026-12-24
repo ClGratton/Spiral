@@ -76,6 +76,7 @@
 #include "HistoryStoreTests.h"
 #include "CommandsCoreTests.h"
 #include "SelectionLayoutTests.h"
+#include "SkyScatteringTests.h"
 #include "GizmoInteractionTests.h"
 #include "GizmoSessionTests.h"
 #include "MathRayTests.h"
@@ -91,6 +92,7 @@
 #include "BrowserSigninPolicyTests.h"
 #include "FabImportControllerTests.h"
 #include "TestSupport.h"
+#include "ThreadCpuTime.h"
 #include "UiTextureServiceTests.h"
 #include "UiViewportTests.h"
 #include "InputEventTests.h"
@@ -1207,6 +1209,10 @@ namespace
 
     bool TestLocalPackageSnapshotCopiesDeterministically()
     {
+#if !defined(GE_PLATFORM_LINUX) && !defined(GE_PLATFORM_WINDOWS)
+        SpiralTests::ReportSkipped("local package snapshots are implemented only on Windows and Linux");
+        return true;
+#endif
         using namespace Engine;
         ScopedPackageTestRoot fixture;
         const std::filesystem::path source = fixture.Root / "source";
@@ -1332,6 +1338,10 @@ namespace
 
     bool TestLocalPackageSnapshotRejectsHostileInputs()
     {
+#if !defined(GE_PLATFORM_LINUX) && !defined(GE_PLATFORM_WINDOWS)
+        SpiralTests::ReportSkipped("local package snapshots are implemented only on Windows and Linux");
+        return true;
+#endif
         using namespace Engine;
         ScopedPackageTestRoot fixture;
         const std::filesystem::path staging = fixture.Root / "private-staging";
@@ -1632,6 +1642,10 @@ namespace
 
     bool TestLocalPackageSnapshotLimitsRacesAndCancellation()
     {
+#if !defined(GE_PLATFORM_LINUX) && !defined(GE_PLATFORM_WINDOWS)
+        SpiralTests::ReportSkipped("local package snapshots are implemented only on Windows and Linux");
+        return true;
+#endif
         using namespace Engine;
         ScopedPackageTestRoot fixture;
         const std::filesystem::path source = fixture.Root / "source";
@@ -2930,7 +2944,7 @@ namespace
                 jobs.Submit([&]() { ++completedChildren; }, "stealable child");
             }
 
-            const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+            const auto deadline = std::chrono::steady_clock::now() + SpiralTests::kHangGuard;
             while (completedChildren.load() != childCount && std::chrono::steady_clock::now() < deadline)
                 std::this_thread::yield();
             timedOut = completedChildren.load() != childCount;
@@ -3654,8 +3668,8 @@ namespace
 
     // Behavior: the per-frame mesh path (200 instances sharing 20 meshes)
     // costs a map lookup per instance, not a disk parse, validation and deep
-    // compare. Oracle: the previous frame loop, which still exists as the
-    // by-value public API, run on the same fixture and device.
+    // compare. Oracle: exact decode and hit counts, and the previous frame loop,
+    // which still exists as the by-value public API, on the same fixture and device.
     bool TestRendererFrameMeshPathCostWithSharedMeshes()
     {
         using namespace Engine;
@@ -3663,6 +3677,8 @@ namespace
         constexpr u32 kMeshCount = 20;
         constexpr u32 kInstanceCount = 200;
         constexpr u32 kGrid = 48;
+        // The previous loop pays per instance, so one instance per mesh gives its cost.
+        constexpr u32 kPreviousInstanceCount = kMeshCount;
         AssetRegistry registry;
         registry.SetCookedArtifactBasePath(root);
         std::vector<AssetHandle> meshes;
@@ -3689,7 +3705,7 @@ namespace
         const auto previousFrame = [&](MeshGpuResourceCache& cache, MeshGpuCacheTestDevice& device)
         {
             double maxX = 0.0;
-            for (u32 instance = 0; instance < kInstanceCount; ++instance)
+            for (u32 instance = 0; instance < kPreviousInstanceCount; ++instance)
             {
                 MeshArtifact artifact;
                 if (!Renderer::ResolvePublishedMeshArtifact(*snapshot, meshes[instance % kMeshCount], artifact, error))
@@ -3717,35 +3733,28 @@ namespace
             }
             return maxX;
         };
-        const auto millisecondsFor = [](auto&& body)
-        {
-            const auto start = std::chrono::steady_clock::now();
-            body();
-            return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
-        };
-
         MeshGpuResourceCache previousCache(32), currentCache(32);
         MeshGpuCacheTestDevice previousDevice, currentDevice;
         double previousResult = 0.0, currentResult = 0.0;
         // Frame 1 warms both caches (first decode and upload); frame 2 is the steady state.
         previousResult = previousFrame(previousCache, previousDevice);
         currentResult = currentFrame(currentCache, currentDevice);
-        const double previousSteadyMs = millisecondsFor([&] { previousResult = previousFrame(previousCache, previousDevice); });
-        constexpr int kCurrentFrames = 50;
-        const double currentSteadyMs = millisecondsFor([&] { for (int frame = 0; frame < kCurrentFrames; ++frame) currentResult = currentFrame(currentCache, currentDevice); })
+        const double previousSteadyMs = SpiralTests::CpuMillisecondsOf([&] { previousResult = previousFrame(previousCache, previousDevice); });
+        constexpr u32 kCurrentFrames = 50;
+        const double currentSteadyMs = SpiralTests::CpuMillisecondsOf([&] { for (u32 frame = 0; frame < kCurrentFrames; ++frame) currentResult = currentFrame(currentCache, currentDevice); })
             / kCurrentFrames;
         const ArtifactResolverCacheStats stats = Renderer::GetArtifactResolverSnapshotCacheStats(*snapshot);
         std::cout << "RendererFrameMeshPathCost instances=" << kInstanceCount << " meshes=" << kMeshCount
-            << " verticesPerMesh~" << kGrid * kGrid << " previousSteadyFrameMs=" << previousSteadyMs
+            << " verticesPerMesh~" << kGrid * kGrid << " previousSteady" << kPreviousInstanceCount << "InstancesMs=" << previousSteadyMs
             << " retainedSteadyFrameMs=" << currentSteadyMs << " meshDecodes=" << stats.MeshLoads << '\n';
 
         const bool correct = stored && previousResult > 0.0 && currentResult == previousResult
             && previousDevice.UploadCount == currentDevice.UploadCount
             && currentDevice.UploadCount == static_cast<int>(2 * kMeshCount);
-        const bool decodedOnce = stats.MeshLoads == kMeshCount;
-        // Both loops include the same synthetic instance count; the retained
-        // path must be at least an order of magnitude cheaper in steady state.
-        const bool faster = currentSteadyMs * 10.0 < previousSteadyMs;
+        const bool decodedOnce = stats.MeshLoads == kMeshCount
+            && stats.MeshLoads + stats.MeshHits == u64 { kInstanceCount } * (kCurrentFrames + 1);
+        // Per instance, the retained path must be at least an order of magnitude cheaper.
+        const bool faster = currentSteadyMs / kInstanceCount * 10.0 < previousSteadyMs / kPreviousInstanceCount;
 
         Renderer::ClearArtifactResolvers();
         std::error_code cleanup;
@@ -7186,8 +7195,8 @@ namespace
         { return std::abs(left - right) <= tolerance; };
         const bool model = accepted && error.empty() && full.Enabled
             && full.SunEntity == 41 && full.SunLightIndex == 1
-            && near(full.Turbidity, 3.0f, 0.0f)
-            && near(full.GroundAlbedo, 0.1f, 0.0f)
+            && near(full.Settings.Turbidity, 3.0f, 0.0f)
+            && near(full.Settings.GroundColor.Y, 0.1f, 0.0f)
             && near(full.SunAngularRadiusRadians,
                 Math::DegreesToRadians(0.266f), 0.0000001f)
             && near(full.SunZenithRadians,
@@ -7195,16 +7204,14 @@ namespace
             && near(full.SurfaceToSunWorld.X, 0.0f, 0.000001f)
             && near(full.SurfaceToSunWorld.Y, 0.70710677f, 0.000001f)
             && near(full.SurfaceToSunWorld.Z, -0.70710677f, 0.000001f)
-            && near(full.LuminancePerez.A, -0.9269f, 0.00001f)
-            && near(full.LuminancePerez.B, -0.6387f, 0.00001f)
-            && near(full.LuminancePerez.C, 5.2570f, 0.00001f)
-            && near(full.LuminancePerez.D, -2.2153f, 0.00001f)
-            && near(full.LuminancePerez.E, 0.1693f, 0.00001f)
-            && full.ZenithChromaticityX > 0.2f
-            && full.ZenithChromaticityX < 0.4f
-            && full.ZenithChromaticityY > 0.2f
-            && full.ZenithChromaticityY < 0.4f
-            && full.ZenithLuminanceCdPerSquareMeter > 1000.0f
+            // Path-traced reference (Tests/Reference/SkyPathTracer.cpp), sun at 45
+            // degrees: 0.62479 of the sunlight above the atmosphere reaches the ground,
+            // and the sky adds 0.13417, 0.1713, 0.23143 of it as diffuse light.
+            && near(full.SunIlluminanceAboveAtmosphere, 100000.0f / 0.62479f, 1600.0f)
+            && near(full.UpperDiffuseIrradiance.X, 0.13417f * 100000.0f / 0.62479f, 2150.0f)
+            && near(full.UpperDiffuseIrradiance.Y, 0.1713f * 100000.0f / 0.62479f, 2750.0f)
+            && near(full.UpperDiffuseIrradiance.Z, 0.23143f * 100000.0f / 0.62479f, 3700.0f)
+            && full.CameraAltitudeMeters == 1.0f
             && full.UpperDiffuseIrradiance.X > 0.0f
             && full.UpperDiffuseIrradiance.Y > 0.0f
             && full.UpperDiffuseIrradiance.Z > 0.0f
@@ -7232,10 +7239,9 @@ namespace
         const bool halfAccepted = TryPrepareSceneSkyAtmosphere(
             halfSnapshot, 0, half, error);
         const bool scales = halfAccepted && half.Enabled
-            && near(half.ZenithChromaticityX, full.ZenithChromaticityX, 0.0f)
-            && near(half.ZenithChromaticityY, full.ZenithChromaticityY, 0.0f)
-            && near(half.ZenithLuminanceCdPerSquareMeter,
-                full.ZenithLuminanceCdPerSquareMeter * 0.5f, 0.01f)
+            && half.Scattering.Multiple == full.Scattering.Multiple
+            && near(half.SunIlluminanceAboveAtmosphere,
+                full.SunIlluminanceAboveAtmosphere * 0.5f, 0.01f)
             && near(half.SunRadiance.X, full.SunRadiance.X * 0.5f, 8.0f)
             && near(half.UpperDiffuseIrradiance.X,
                 full.UpperDiffuseIrradiance.X * 0.5f, 0.02f)
@@ -7247,16 +7253,16 @@ namespace
         SceneSkyAtmosphereGpuConstants gpu;
         const bool gpuBuilt = TryBuildSceneSkyAtmosphereGpuConstants(
                 full, 1.0f / 2048.0f, gpu, error)
-            && sizeof(SceneSkyAtmosphereGpuConstants) == 160
+            && sizeof(SceneSkyAtmosphereGpuConstants) == 3952
             && gpu.ProjectionAndExposure[0] == full.TanHalfVerticalFov
             && gpu.ProjectionAndExposure[1] == full.AspectRatio
             && gpu.ProjectionAndExposure[2] == 1.0f / 2048.0f
             && gpu.ViewUpAndEnabled[3] == 1.0f
-            && gpu.ZenithxyYAndSunTheta[2]
-                == full.ZenithLuminanceCdPerSquareMeter
-            && gpu.PerezE[0] == full.LuminancePerez.E
-            && gpu.PerezE[1] == full.ChromaticityXPerez.E
-            && gpu.PerezE[2] == full.ChromaticityYPerez.E;
+            && gpu.ProjectionAndExposure[3] == full.CameraAltitudeMeters
+            && gpu.SkyTable[0][0] == full.Scattering.Rayleigh[0][0] * full.SunIlluminanceAboveAtmosphere
+            && gpu.SkyTable[80][1] == full.Scattering.Mie[0][1] * full.SunIlluminanceAboveAtmosphere
+            && gpu.SkyTable[239][2] == full.Scattering.Multiple[79][2] * full.SunIlluminanceAboveAtmosphere
+            && gpu.MieExtinction[1] == GetSkyExtinction().Mie[1];
 
         SceneSurfaceConstants surface;
         const bool surfaceApplied = TryApplySceneSkyIrradianceConstants(
@@ -7299,10 +7305,10 @@ namespace
             && preservedGpu.ViewUpAndEnabled[3] == 77.0f;
 
         return Expect(model,
-                "the first directional produces the fixed Preetham daylight and finite upper/lower irradiance")
+                "the first directional lights the fixed clear sky and finite upper/lower irradiance")
             && Expect(tintedBounce, "the ground returns the tinted sun as well as the sky")
             && Expect(scales,
-                "analytic sky luminance, sun radiance, and diffuse irradiance scale linearly with authored lux")
+                "sky luminance, sun radiance, and diffuse irradiance scale linearly with authored lux")
             && Expect(gpuBuilt && surfaceApplied,
                 "sky GPU and exact 512-byte surface constants preserve model, exposure, and irradiance inputs")
             && Expect(disabledClears,
@@ -9416,13 +9422,13 @@ float4 main(VertexInput input) : SV_Position
         request.Targets = { PortableShaderTarget::Dxil, PortableShaderTarget::Spirv };
         request.CompilerIdentity = "ControlledCompiler";
 
-        const auto begin = std::chrono::steady_clock::now();
-        const ShaderPackageRequestHandle first = service.Request(request);
-        const auto requestDuration = std::chrono::steady_clock::now() - begin;
+        // Waiting for the compile would hang here, since only this thread opens the gate later.
+        ShaderPackageRequestHandle first;
+        const double requestCpuMs = SpiralTests::CpuMillisecondsOf([&] { first = service.Request(request); });
         const ShaderPackageRequestHandle duplicate = service.Request(request);
         {
             std::unique_lock lock(gateMutex);
-            gate.wait_for(lock, std::chrono::seconds(2), [&]() { return entered; });
+            gate.wait_for(lock, SpiralTests::kHangGuard, [&]() { return entered; });
         }
         const ShaderPackageRequestResult pending = service.Poll(first);
         {
@@ -9435,7 +9441,7 @@ float4 main(VertexInput input) : SV_Position
         const ShaderPackageRequestResult published = service.Poll(first);
         const ShaderPackageRequestHandle cacheRequest = service.Request(request);
         const ShaderPackageRequestResult cacheHit = service.Poll(cacheRequest);
-        const bool nonblocking = requestDuration < std::chrono::milliseconds(100);
+        const bool nonblocking = requestCpuMs < 100.0;
         const bool deduplicated = first.Id == duplicate.Id && compileCalls == 1;
         const bool atomic = pending.Status == ShaderPackageRequestStatus::Pending && !pending.Package
             && published.Status == ShaderPackageRequestStatus::Success && published.Package
@@ -9523,7 +9529,7 @@ float4 main(VertexInput input) : SV_Position
         const ShaderPackageRequestHandle cancellationHandle = cancellingService.Request(request);
         {
             std::unique_lock lock(gateMutex);
-            gate.wait_for(lock, std::chrono::seconds(2), [&]() { return entered; });
+            gate.wait_for(lock, SpiralTests::kHangGuard, [&]() { return entered; });
         }
         cancellingService.Shutdown();
         const ShaderPackageRequestResult cancelledBeforeCompletion = cancellingService.Poll(cancellationHandle);
@@ -12039,7 +12045,7 @@ float4 main(VertexInput input) : SV_Position
             std::unique_lock lock(overlapMutex);
             ++entered;
             overlapReady.notify_all();
-            overlapObservedByCallbacks = overlapReady.wait_for(lock, std::chrono::seconds(2), [&]() { return entered == 2; });
+            overlapObservedByCallbacks = overlapReady.wait_for(lock, SpiralTests::kHangGuard, [&]() { return entered == 2; });
             return overlapObservedByCallbacks && jobs.GetCurrentWorkerIndex() != kInvalidJobWorkerIndex;
         };
         overlapGraph.SetPassCallback(first, overlapCallback);
@@ -14274,6 +14280,10 @@ int main(int argc, char** argv)
         INTEGRATION_TEST("Generated scene populations save only what loads back identically", SpiralTests::TestSceneGeneratedPopulationsSaveOnlyWhatLoadsBack),
         INTEGRATION_TEST("Deadline waiter charges only the waiting thread's CPU time", SpiralTests::TestDeadlineWaiterChargesOnlyTheWaitingThreadsCpu),
         INTEGRATION_TEST("Frame pacing capture retain and amend cost is independent of capture size", SpiralTests::TestFramePacingCaptureAmendAndRecordCostIsIndependentOfCaptureSize),
+        FAST_TEST("Sky scattering matches the path-traced reference", SpiralTests::TestSkyScatteringMatchesThePathTracedReference),
+        FAST_TEST("Sky sun transmittance matches the spectral reference", SpiralTests::TestSkySunTransmittanceMatchesTheReference),
+        FAST_TEST("Sky illuminance follows the sun from noon to the horizon", SpiralTests::TestSkyIlluminanceFollowsTheSunFromNoonToTheHorizon),
+        FAST_TEST("Sky and haze settings change the frame and reject bad values", SpiralTests::TestSkySettings),
         INTEGRATION_TEST("Sky atmosphere preparation cost is reported and stays finite", SpiralTests::TestSceneSkyAtmospherePreparationCostIsReported),
         FAST_TEST("Texture GPU resource cache publishes exact immutable generations", TestTextureGpuResourceCache),
         INTEGRATION_TEST("Scene version 5 canonical persistence", TestSceneVersionFiveCanonicalPersistence),

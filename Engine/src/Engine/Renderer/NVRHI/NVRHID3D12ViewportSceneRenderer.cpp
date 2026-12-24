@@ -171,6 +171,7 @@ namespace Engine
                         || !commands->BindGraphicsSampledTexture(shadowDepth)
                         || !commands->BindGraphicsReadOnlyStructuredBuffer(*lightPayload->Gpu))
                         return false;
+                    commands->SetGraphicsConstantBuffer(1, *skyConstants.Buffer);
                     commands->SetViewport({ 0.0f, 0.0f, static_cast<float>(width), static_cast<float>(height), 0.0f, 1.0f });
                     commands->SetScissorRect({ 0, 0, static_cast<int>(width), static_cast<int>(height) });
                     for (const SceneMeshDraw& draw : draws)
@@ -853,7 +854,7 @@ namespace Engine
                 RHI::ShaderStage::Pixel);
             graph->SetPassCallback(rasterPass, [activePipeline, textureTable, lightPayload,
                 hdrColor, depth, shadowDepth, lightGpu, width, height,
-                &rasterFrame, constantBuffers, draws](RenderGraph::ExecutionContext& context)
+                &rasterFrame, constantBuffers, skyConstants, draws](RenderGraph::ExecutionContext& context)
             {
                 RHI::Texture* graphColor = context.GetTexture(hdrColor);
                 RHI::Texture* graphDepth = context.GetTexture(depth);
@@ -868,6 +869,7 @@ namespace Engine
                     || !commands.BindGraphicsSampledTextureTable(*textureTable)
                     || !commands.BindGraphicsSampledTexture(*graphShadow)
                     || !commands.BindGraphicsReadOnlyStructuredBuffer(*graphLightPayload)) return false;
+                commands.SetGraphicsConstantBuffer(1, *skyConstants->Buffer);
                 commands.SetViewport({ 0.0f, 0.0f, static_cast<float>(width), static_cast<float>(height), 0.0f, 1.0f });
                 commands.SetScissorRect({ 0, 0, static_cast<int>(width), static_cast<int>(height) });
                 for (const SceneMeshDraw& draw : draws)
@@ -1053,13 +1055,13 @@ namespace Engine
                     " blendExcluded=", shadowFrame->BlendExcludedCount,
                     " receiverExclusions=deferred graphLabel=Scene-Primary-Directional-Shadow-Map result=pass");
             if (args.HasFlag("--scene-viewport-render-graph-smoke"))
-                Log::Info("SceneSkyAtmosphereV1 backend=D3D12 model=Preetham1999 enabled=",
+                Log::Info("SceneSkyAtmosphereV1 backend=D3D12 model=Hillaire2020 enabled=",
                     rasterFrame.SkyAtmosphere.Enabled ? "yes" : "no", " sunEntity=",
                     rasterFrame.SkyAtmosphere.SunEntity, " sunLightIndex=",
                     rasterFrame.SkyAtmosphere.SunLightIndex, " turbidity=",
-                    rasterFrame.SkyAtmosphere.Turbidity, " groundAlbedo=",
-                    rasterFrame.SkyAtmosphere.GroundAlbedo, " angularRadiusDegrees=",
-                    kBasicSunAngularRadiusDegrees,
+                    rasterFrame.SkyAtmosphere.Settings.Turbidity, " groundAlbedo=",
+                    rasterFrame.SkyAtmosphere.Settings.GroundColor.Y, " angularRadiusDegrees=",
+                    rasterFrame.SkyAtmosphere.Settings.SunAngularRadiusDegrees,
                     " skyDome=procedural-fullscreen diffuseIrradiance=first-order-zonal graphLabel=Scene-Sky-Atmosphere result=pass");
             const bool comparisonRequested = Application::Get().GetSpecification().CommandLineArgs.HasFlag("--scene-viewport-render-graph-smoke");
             if (comparisonRequested)
@@ -1165,7 +1167,7 @@ namespace Engine
 
         bool RequestInitialPipeline()
         {
-            m_ShaderSource = ShaderLibrary::LoadSource(ViewportShaderPath(), "Editor Viewport");
+            m_ShaderSource = LoadSkyShaderSource(ViewportShaderPath(), "Editor Viewport");
             if (m_ShaderSource.Status != ShaderSourceStatus::Loaded)
             {
                 Log::Error("Could not load viewport shader: ", m_ShaderSource.ResolvedPath.string(), " (", ShaderLibrary::ToString(m_ShaderSource.Status), ")");
@@ -1214,6 +1216,7 @@ namespace Engine
                 request.ExpectedLayout.push_back({ "SceneShadowDepth", 't', 0, 2, RHI::ShaderStage::Pixel, "Texture2D", "float32", 1, 0, 1, 1 });
             }
             if (lightPayload) request.ExpectedLayout.push_back({ "SceneLightPayload", 't', 0, 3, RHI::ShaderStage::Pixel, "StructuredBuffer", "uint32x4", 1, 0, 1, 4 });
+            if (lightPayload) request.ExpectedLayout.insert(request.ExpectedLayout.begin() + 1, MakeSkyConstantsLayout(1, RHI::ShaderStage::Pixel));
             if (stage == RHI::ShaderStage::Vertex)
             {
                 request.ExpectedVertexInputs = {
@@ -1440,7 +1443,8 @@ namespace Engine
             };
             pipelineDesc.VertexStrideBytes = sizeof(MeshArtifactVertex);
             pipelineDesc.ConstantBufferBindings = {
-                { 0, 0, RHI::ShaderStage::AllGraphics }
+                { 0, 0, RHI::ShaderStage::AllGraphics },
+                { 1, 0, RHI::ShaderStage::AllGraphics }
             };
             pipelineDesc.SampledTextureTable = RHI::SampledTextureTableBinding {
                 m_TextureTableCapacity };

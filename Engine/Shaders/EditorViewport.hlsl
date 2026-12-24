@@ -1,3 +1,5 @@
+// Slang numbers SPIR-V buffers by declaration, so the slot next to the sky constants is explicit.
+[[vk::binding(0, 0)]]
 cbuffer ViewportConstants : register(b0)
 {
     row_major float4x4 ViewProjection;
@@ -565,6 +567,16 @@ bool EvaluateSceneLightRecord(uint lightIndex, bool requireDirectional,
 }
 #endif
 
+float3 ApplySceneHaze(float3 radiance, float3 viewPosition)
+{
+#if GE_SCENE_LIGHT_PAYLOAD
+    const float distance = length(viewPosition);
+    return distance > 0.0f ? ApplySkyHaze(radiance, viewPosition / distance, distance) : radiance;
+#else
+    return radiance;
+#endif
+}
+
 float4 PSMain(VSOutput input) : SV_Target0
 {
     float preExposure = 1.0f;
@@ -640,7 +652,7 @@ float4 PSMain(VSOutput input) : SV_Target0
     const float3 emissive = max(EmissiveAndStrength.rgb, 0.0f)
         * max(EmissiveAndStrength.a, 0.0f) * emissiveSample;
     if (TextureState.w == 1u)
-        return StoreSceneLinearHdr(baseColor + emissive,
+        return StoreSceneLinearHdr(ApplySceneHaze(baseColor + emissive, input.ViewPosition),
             TextureState.z == 2u ? alpha : 1.0f, preExposure);
 
     const float3 N = NormalizeOrFallback(input.ViewNormal, float3(0.0f, 0.0f, -1.0f));
@@ -709,7 +721,7 @@ float4 PSMain(VSOutput input) : SV_Target0
         perceptualRoughness, N, V, previewL, 4.0f.xxx) + emissive;
 #endif
     const float3 finiteShaded = all(isfinite(shaded))
-        ? max(shaded, 0.0f) : float3(4.0f, 0.0f, 4.0f);
+        ? ApplySceneHaze(max(shaded, 0.0f), input.ViewPosition) : float3(4.0f, 0.0f, 4.0f);
     return StoreSceneLinearHdr(finiteShaded,
         TextureState.z == 2u ? alpha : 1.0f, preExposure);
 }
