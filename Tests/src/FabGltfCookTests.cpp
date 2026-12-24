@@ -1,4 +1,5 @@
 #include "FabGltfCookTests.h"
+#include "TestSupport.h"
 
 #include "Engine/Assets/FabGltfCook.h"
 #include "Engine/Core/Sha256.h"
@@ -71,7 +72,9 @@ namespace
                     + std::to_string(sequence.fetch_add(1, std::memory_order_relaxed)));
             if (error)
                 return;
-            m_Ready = std::filesystem::create_directory(m_Root, error) && !error;
+            // %TEMP% may hand other principals inheritable access, which staging refuses.
+            m_Ready = std::filesystem::create_directory(m_Root, error) && !error
+                && SpiralTests::MakeTestDirectoryPrivate(m_Root);
         }
 
         ~ScopedFixtureRoot()

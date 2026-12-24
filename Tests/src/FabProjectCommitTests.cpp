@@ -1,4 +1,5 @@
 #include "FabProjectCommitTests.h"
+#include "TestSupport.h"
 
 #include "Engine/Assets/AssetRegistry.h"
 #include "Engine/Assets/FabImportReceipt.h"
@@ -475,6 +476,7 @@ namespace SpiralTests
             check(result.Outcome == ProjectCommitOutcome::NotCommitted && result.Error == ProjectCommitError::Unsupported
                     && !result.Message.empty() && TakeSnapshot(workspace.Project()) == before,
                 "an unsupported platform fails closed with an explicit status and changes nothing");
+            SpiralTests::ReportSkipped("project commit is Linux-only; only the fail-closed refusal ran");
             return check.Passed;
         }
 
@@ -617,7 +619,10 @@ namespace SpiralTests
     {
         Checker check { true, "Project commit failure-injection test failed" };
         if (!IsProjectCommitSupported())
+        {
+            SpiralTests::ReportSkipped("project commit is Linux-only");
             return true;
+        }
 
         // Learn the hook table once from an uninjected commit.
         std::vector<ProjectCommitHook> hooks;
@@ -799,7 +804,10 @@ namespace SpiralTests
     {
         Checker check { true, "Project commit generation test failed" };
         if (!IsProjectCommitSupported())
+        {
+            SpiralTests::ReportSkipped("project commit is Linux-only");
             return true;
+        }
 
         // Every case starts from a fresh project plus a candidate for the same generation, then
         // prepares the final location differently and asserts nothing there was ever replaced.
@@ -1275,7 +1283,10 @@ namespace SpiralTests
     {
         Checker check { true, "Project commit concurrency test failed" };
         if (!IsProjectCommitSupported())
+        {
+            SpiralTests::ReportSkipped("project commit is Linux-only");
             return true;
+        }
 
         for (const size_t writers : { size_t { 2 }, size_t { 6 } })
         {
@@ -1353,7 +1364,10 @@ namespace SpiralTests
     {
         Checker check { true, "Fab project state test failed" };
         if (!IsProjectCommitSupported())
+        {
+            SpiralTests::ReportSkipped("project commit is Linux-only");
             return true;
+        }
 
         struct Mutation
         {
@@ -1561,7 +1575,10 @@ namespace SpiralTests
     {
         Checker check { true, "Immutable material load test failed" };
         if (!IsProjectCommitSupported())
+        {
+            SpiralTests::ReportSkipped("project commit is Linux-only");
             return true;
+        }
 
         Workspace workspace;
         BuiltGeneration generation;

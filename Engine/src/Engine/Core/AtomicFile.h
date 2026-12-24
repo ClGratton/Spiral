@@ -1,6 +1,7 @@
 #pragma once
 
 #include <filesystem>
+#include <fstream>
 #include <string>
 #include <string_view>
 
@@ -18,6 +19,11 @@ namespace Engine
     bool WriteFileAtomically(const std::filesystem::path& path, std::string_view bytes,
         std::string& outError, bool* outDirectoryDurable = nullptr);
 
+    // Opens a file that WriteFileAtomically may be replacing. On Windows the name
+    // is briefly unopenable during the rename, so an access failure is retried.
+    std::ifstream OpenAtomicallyReplacedFile(const std::filesystem::path& path,
+        std::ios::openmode mode = std::ios::in);
+
     enum class DirectoryPublishStatus
     {
         Published,
@@ -29,7 +35,7 @@ namespace Engine
 
     // Moves a fully written directory to a final path that must not exist, in one
     // namespace operation that never replaces an existing entry (Linux
-    // renameat2 RENAME_NOREPLACE). A filesystem or platform that cannot provide
+    // renameat2 RENAME_NOREPLACE, Windows MoveFileEx without replace). A filesystem or platform that cannot provide
     // that guarantee returns Unsupported and changes nothing; there is no
     // replacing fallback. Both paths must be on one filesystem. The final path's
     // parent is created when missing. outError is cleared on Published* only.

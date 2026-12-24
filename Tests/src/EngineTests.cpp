@@ -85,6 +85,7 @@
 #include "FabSafeguardTests.h"
 #include "BrowserSigninPolicyTests.h"
 #include "FabImportControllerTests.h"
+#include "TestSupport.h"
 #include "UiTextureServiceTests.h"
 #include "UiViewportTests.h"
 #include "InputEventTests.h"
@@ -169,7 +170,10 @@ namespace
         const TestCase* Test = nullptr;
         bool Passed = false;
         double DurationMs = 0.0;
+        std::string SkipReason;
     };
+
+    std::string g_SkipReason;
 
     enum class SelectionKind
     {
@@ -497,7 +501,7 @@ namespace
             const TestResult& result = results[index];
             output << "    {\"name\":\"" << EscapeJson(result.Test->Name)
                 << "\",\"tier\":\"" << ToString(result.Test->Tier)
-                << "\",\"status\":\"" << (result.Passed ? "passed" : "failed")
+                << "\",\"status\":\"" << (!result.Passed ? "failed" : result.SkipReason.empty() ? "passed" : "skipped")
                 << "\",\"durationMs\":" << result.DurationMs << "}";
             output << (index + 1 == results.size() ? "\n" : ",\n");
         }
@@ -6287,6 +6291,8 @@ namespace
 
     bool TestSceneRasterOriginEpochInvariance()
     {
+        // Preparation needs a published resolver catalog; do not depend on an earlier test.
+        Engine::Renderer::PublishArtifactResolvers(Engine::AssetRegistry {});
         constexpr double base = 1000000000000.0;
         Engine::Scene scene("Raster Origin Epochs");
         const Engine::Entity mesh = scene.CreateEntity("Origin Mesh");
@@ -13559,6 +13565,22 @@ static bool TestBackgroundWindowDecision()
 }
 
 
+void SpiralTests::ReportSkipped(std::string_view reason)
+{
+    g_SkipReason = reason;
+}
+
+bool SpiralTests::MakeTestDirectoryPrivate(const std::filesystem::path& path)
+{
+#if defined(GE_PLATFORM_WINDOWS)
+    return MakePackageTestDirectoryPrivate(path);
+#else
+    std::error_code error;
+    std::filesystem::permissions(path, std::filesystem::perms::owner_all, std::filesystem::perm_options::replace, error);
+    return !error;
+#endif
+}
+
 int main(int argc, char** argv)
 {
 #if defined(_WIN32)
@@ -13964,11 +13986,13 @@ int main(int argc, char** argv)
     std::vector<TestResult> results;
     results.reserve(selected.size());
     size_t failures = 0;
+    size_t skipped = 0;
     for (const TestCase* test : selected)
     {
         std::cout << "[ RUN      ] " << test->Name << " [" << ToString(test->Tier) << "]\n";
         const auto start = std::chrono::steady_clock::now();
         bool passed = false;
+        g_SkipReason.clear();
         try
         {
             passed = test->Function();
@@ -13983,8 +14007,13 @@ int main(int argc, char** argv)
         }
         const double durationMs = std::chrono::duration<double, std::milli>(
             std::chrono::steady_clock::now() - start).count();
-        results.push_back({ test, passed, durationMs });
-        if (passed)
+        results.push_back({ test, passed, durationMs, g_SkipReason });
+        if (passed && !g_SkipReason.empty())
+        {
+            std::cout << "[  SKIPPED ] " << test->Name << ": " << g_SkipReason << '\n';
+            ++skipped;
+        }
+        else if (passed)
             std::cout << "[       OK ] " << test->Name << " (" << std::fixed << std::setprecision(3) << durationMs << " ms)\n";
         else
         {
@@ -14009,7 +14038,8 @@ int main(int argc, char** argv)
 
     Engine::JobSystem::Get().Shutdown();
     Engine::Log::Shutdown();
-    std::cout << selected.size() - failures << "/" << selected.size() << " selected tests passed\n";
+    std::cout << selected.size() - failures - skipped << "/" << selected.size() << " selected tests passed, "
+        << skipped << " skipped\n";
     std::cout << "EngineTestSummaryV1 selection=\"" << selection
         << "\" selected=" << selected.size()
         << " failures=" << failures
@@ -14017,6 +14047,7 @@ int main(int argc, char** argv)
         << " budgetMs=" << budgetMs
         << " totalMs=" << std::fixed << std::setprecision(3) << totalMs
         << " budgetExceeded=" << (budgetExceeded ? "yes" : "no")
-        << " report=" << (options.ReportPath ? (reportWritten ? "written" : "failed") : "not-requested") << '\n';
+        << " report=" << (options.ReportPath ? (reportWritten ? "written" : "failed") : "not-requested")
+        << " skipped=" << skipped << '\n';
     return failures == 0 && !budgetExceeded && reportWritten ? 0 : 1;
 }

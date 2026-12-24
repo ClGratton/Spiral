@@ -761,9 +761,11 @@ namespace
             g_DestroyedInsidePump = false;
             Textures.EventLog = &Log;
             Wrapper = std::make_unique<RecordingSurface>(Fake, Log);
-            Config.EditorDirectory = "/opt/spiral-fab-panel-test/editor";
-            Config.ProfileDirectory = "/opt/spiral-fab-panel-test/profile";
-            Config.DownloadStagingDirectory = "/opt/spiral-fab-panel-test/staging";
+            // "/opt" alone is not absolute on Windows; the drive name is empty elsewhere.
+            const std::filesystem::path root = std::filesystem::current_path().root_name() / "/opt/spiral-fab-panel-test";
+            Config.EditorDirectory = root / "editor";
+            Config.ProfileDirectory = root / "profile";
+            Config.DownloadStagingDirectory = root / "staging";
 
             BrowserPanelEnvironment environment;
             environment.Textures = &Textures;

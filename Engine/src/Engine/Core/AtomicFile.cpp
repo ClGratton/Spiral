@@ -12,6 +12,7 @@
 #if defined(_WIN32)
     #define WIN32_LEAN_AND_MEAN
     #include <Windows.h>
+    #include <Aclapi.h>
 #elif defined(GE_PLATFORM_LINUX) || defined(GE_PLATFORM_MACOS)
     #include <cstring>
     #include <fcntl.h>
@@ -23,6 +24,33 @@
 
 namespace Engine
 {
+#if defined(_WIN32)
+    namespace
+    {
+        // Replacing a file must not silently change who can read it.
+        bool CopyExistingDacl(const std::filesystem::path& from, const std::filesystem::path& to)
+        {
+            PACL dacl = nullptr;
+            PSECURITY_DESCRIPTOR descriptor = nullptr;
+            const DWORD read = ::GetNamedSecurityInfoW(from.c_str(), SE_FILE_OBJECT, DACL_SECURITY_INFORMATION,
+                nullptr, nullptr, &dacl, nullptr, &descriptor);
+            if (read == ERROR_FILE_NOT_FOUND)
+                return true;
+            if (read != ERROR_SUCCESS)
+                return false;
+            SECURITY_DESCRIPTOR_CONTROL control = 0;
+            DWORD revision = 0;
+            const bool copied = ::GetSecurityDescriptorControl(descriptor, &control, &revision)
+                && ::SetNamedSecurityInfoW(const_cast<wchar_t*>(to.c_str()), SE_FILE_OBJECT,
+                    DACL_SECURITY_INFORMATION | ((control & SE_DACL_PROTECTED)
+                        ? PROTECTED_DACL_SECURITY_INFORMATION : UNPROTECTED_DACL_SECURITY_INFORMATION),
+                    nullptr, nullptr, dacl, nullptr) == ERROR_SUCCESS;
+            ::LocalFree(descriptor);
+            return copied;
+        }
+    }
+#endif
+
     bool WriteFileAtomically(const std::filesystem::path& path, std::string_view bytes,
         std::string& outError, bool* outDirectoryDurable)
     {
@@ -55,7 +83,7 @@ namespace Engine
             temporary = path.wstring() + L".tmp." + std::to_wstring(GetCurrentProcessId())
                 + L"." + std::to_wstring(sequence.fetch_add(1, std::memory_order_relaxed));
             output = ::CreateFileW(temporary.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_NEW,
-                FILE_ATTRIBUTE_TEMPORARY, nullptr);
+                FILE_ATTRIBUTE_NORMAL, nullptr);
             if (output != INVALID_HANDLE_VALUE || ::GetLastError() != ERROR_FILE_EXISTS)
                 break;
         }
@@ -88,22 +116,31 @@ namespace Engine
             outError = "could not flush the temporary file";
             return false;
         }
-        if (!::ReplaceFileW(path.c_str(), temporary.c_str(), nullptr,
-            REPLACEFILE_WRITE_THROUGH, nullptr, nullptr))
+        // One rename, so a reader never finds the name missing (ReplaceFileW has that window).
+        // A reader that holds the old file without delete sharing blocks it briefly; retry for ~2 s.
+        bool published = false;
+        if (CopyExistingDacl(path, temporary))
         {
-            const DWORD replaceError = ::GetLastError();
-            if (replaceError != ERROR_FILE_NOT_FOUND
-                || !::MoveFileExW(temporary.c_str(), path.c_str(),
-                    MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH))
+            for (u32 attempt = 0; attempt < 2000 && !published; ++attempt)
             {
-                std::filesystem::remove(temporary, filesystemError);
-                outError = "could not atomically publish the file";
-                return false;
+                published = ::MoveFileExW(temporary.c_str(), path.c_str(),
+                    MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH) != FALSE;
+                if (published)
+                    break;
+                const DWORD moveError = ::GetLastError();
+                if ((moveError != ERROR_ACCESS_DENIED && moveError != ERROR_SHARING_VIOLATION)
+                    || std::filesystem::is_directory(path, filesystemError))
+                    break;
+                ::Sleep(1);
             }
-            directoryDurable = true;
         }
-        // REPLACEFILE_WRITE_THROUGH is documented as unsupported, so a successful
-        // ReplaceFileW leaves directory durability unconfirmed.
+        if (!published)
+        {
+            std::filesystem::remove(temporary, filesystemError);
+            outError = "could not atomically publish the file";
+            return false;
+        }
+        directoryDurable = true;
 #elif defined(GE_PLATFORM_LINUX) || defined(GE_PLATFORM_MACOS)
         const std::filesystem::path parentPath = path.parent_path().empty()
             ? std::filesystem::path(".") : path.parent_path();
@@ -196,6 +233,24 @@ namespace Engine
         return true;
     }
 
+
+    std::ifstream OpenAtomicallyReplacedFile(const std::filesystem::path& path, std::ios::openmode mode)
+    {
+        std::ifstream input(path, mode);
+#if defined(_WIN32)
+        // shortcut: a permanently denied file also waits ~2 s before failing.
+        for (u32 attempt = 0; !input && errno == EACCES && attempt < 2000; ++attempt)
+        {
+            std::error_code error;
+            if (std::filesystem::is_directory(path, error))
+                break;
+            ::Sleep(1);
+            input.clear();
+            input.open(path, mode);
+        }
+#endif
+        return input;
+    }
 
     DirectoryPublishStatus PublishDirectoryNoReplace(const std::filesystem::path& stagedDirectory,
         const std::filesystem::path& finalDirectory, std::string& outError)
@@ -291,6 +346,40 @@ namespace Engine
         close(finalParent);
         close(sourceParent);
         return status;
+#elif defined(_WIN32)
+        const DWORD attributes = ::GetFileAttributesW(stagedDirectory.c_str());
+        if (attributes == INVALID_FILE_ATTRIBUTES || !(attributes & FILE_ATTRIBUTE_DIRECTORY)
+            || (attributes & FILE_ATTRIBUTE_REPARSE_POINT))
+        {
+            outError = "the staged directory is missing or is not a real directory";
+            return DirectoryPublishStatus::Failed;
+        }
+        std::error_code filesystemError;
+        if (!finalDirectory.parent_path().empty())
+        {
+            std::filesystem::create_directories(finalDirectory.parent_path(), filesystemError);
+            if (filesystemError)
+            {
+                outError = "could not create the directory publication parent";
+                return DirectoryPublishStatus::Failed;
+            }
+        }
+        // Without MOVEFILE_REPLACE_EXISTING any existing entry refuses the move, and without
+        // MOVEFILE_COPY_ALLOWED it stays one rename on one volume.
+        if (!::MoveFileExW(stagedDirectory.c_str(), finalDirectory.c_str(), MOVEFILE_WRITE_THROUGH))
+        {
+            const DWORD moveError = ::GetLastError();
+            if (moveError == ERROR_ALREADY_EXISTS || moveError == ERROR_FILE_EXISTS)
+            {
+                outError = "the final directory already exists";
+                return DirectoryPublishStatus::AlreadyExists;
+            }
+            outError = "could not publish the directory";
+            return DirectoryPublishStatus::Failed;
+        }
+        outError.clear();
+        // NTFS has no directory flush equivalent to confirm the parent entry.
+        return DirectoryPublishStatus::PublishedDurabilityUnconfirmed;
 #else
         outError = "no-replace directory publication is not implemented on this platform";
         return DirectoryPublishStatus::Unsupported;

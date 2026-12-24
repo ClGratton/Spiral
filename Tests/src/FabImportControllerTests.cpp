@@ -1,4 +1,5 @@
 #include "FabImportControllerTests.h"
+#include "TestSupport.h"
 
 #include "FabImportController.h"
 
@@ -571,6 +572,7 @@ namespace
             "unsupported platform: the import fails closed as Unsupported");
         check(TakeTree(workspace.Project()) == before && CountEntries(workspace.PackageStaging()) == 0,
             "unsupported platform: nothing is created");
+        SpiralTests::ReportSkipped("Fab import needs ZIP staging and project commit, which are Linux-only; only the fail-closed refusal ran");
         return check.Passed;
     }
 
@@ -632,6 +634,7 @@ namespace SpiralTests
             check(!PrepareFabStagingRoot(workspace.Base() / "root", error) && !error.empty()
                     && !FabStagingDirectory::Create(workspace.Base(), "x", directory, error),
                 "an unsupported platform fails closed");
+            SpiralTests::ReportSkipped("Fab ZIP staging is Linux-only; only the fail-closed refusal ran");
             return check.Passed;
         }
 

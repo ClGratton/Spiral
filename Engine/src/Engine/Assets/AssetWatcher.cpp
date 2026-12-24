@@ -163,20 +163,18 @@ namespace Engine
         Snapshot snapshot;
 
 #if !defined(GE_PLATFORM_LINUX)
+        // One attribute query: MSVC's directory_entry caches existence, type, size and time,
+        // where the four path-based calls each opened the file again.
         std::error_code error;
-        snapshot.Exists = std::filesystem::exists(path, error);
-        if (error || !snapshot.Exists)
+        const std::filesystem::directory_entry entry(path, error);
+        if (error || !entry.exists(error) || error)
             return snapshot;
-
-        snapshot.LastWriteTime = std::filesystem::last_write_time(path, error);
+        snapshot.LastWriteTime = entry.last_write_time(error);
         if (error)
-        {
-            snapshot.Exists = false;
             return snapshot;
-        }
-
-        if (std::filesystem::is_regular_file(path, error) && !error)
-            snapshot.Size = std::filesystem::file_size(path, error);
+        snapshot.Exists = true;
+        if (entry.is_regular_file(error) && !error)
+            snapshot.Size = entry.file_size(error);
         if (error)
             snapshot.Size = 0;
 #else

@@ -1,4 +1,5 @@
 #include "CoreReviewFixTests.h"
+#include "TestSupport.h"
 
 #include "Engine/Core/Application.h"
 #include "Engine/Core/AtomicFile.h"
@@ -397,6 +398,7 @@ namespace SpiralTests
         std::filesystem::remove_all(root, error);
         return ok;
 #else
+        SpiralTests::ReportSkipped("the NAME_MAX temporary-name case is POSIX-only");
         return true;
 #endif
     }

@@ -352,7 +352,7 @@ namespace Engine
     bool ReadProjectManifestBytes(
         const std::filesystem::path& path, std::string& outBytes, std::string& outError)
     {
-        std::ifstream input(path, std::ios::in | std::ios::binary);
+        std::ifstream input = OpenAtomicallyReplacedFile(path, std::ios::in | std::ios::binary);
         if (!input)
         {
             outError = "could not open the project manifest";

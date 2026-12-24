@@ -363,7 +363,7 @@ namespace Engine
 
     bool MaterialAsset::LoadFromFile(const std::filesystem::path& path, MaterialAsset& outMaterial)
     {
-        std::ifstream input(path);
+        std::ifstream input = OpenAtomicallyReplacedFile(path);
         if (!input)
             return false;
 

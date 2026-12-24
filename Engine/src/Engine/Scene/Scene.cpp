@@ -676,7 +676,7 @@ namespace Engine
 
     bool Scene::LoadFromFile(const std::filesystem::path& path, Scene& outScene)
     {
-        std::ifstream input(path);
+        std::ifstream input = OpenAtomicallyReplacedFile(path);
         if (!input)
         {
             Log::Error("Could not open scene file for reading: ", path.string());
