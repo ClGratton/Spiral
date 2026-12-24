@@ -4,6 +4,10 @@
 #include <Engine/Core/EntryPoint.h>
 #include <Engine/Renderer/FramePacingBenchmark.h>
 
+#include <algorithm>
+#include <cstdlib>
+#include <string>
+
 class EditorApplication final : public Engine::Application
 {
 public:
@@ -53,6 +57,10 @@ Engine::Application* Engine::CreateApplication(ApplicationCommandLineArgs args)
         ? 60
         : (args.HasFlag("--frame-pacing-benchmark") ? static_cast<Engine::u32>(benchmarkSamples + 30) : ((args.HasFlag("--presentation-policy-smoke") || args.HasFlag("--frame-lifecycle-telemetry-smoke") || args.HasFlag("--smooth-frametime-candidate-smoke")) ? 12
             : (args.HasFlag("--scene-origin-raster-smoke") ? 5 : (args.HasFlag("--editor-control-mailbox-smoke") ? 5 : (extendedSmoke ? 4 : (args.HasFlag("--smoke-test") ? 2 : 0)))))));
+
+    // "--capture-viewport-frame=N" captures after the panel layout has settled and then closes.
+    if (const std::string_view captureFrame = args.GetOptionValue("--capture-viewport-frame"); !captureFrame.empty())
+        specification.MaxFrames = static_cast<Engine::u32>(std::clamp(std::atoi(std::string(captureFrame).c_str()), 2, 600));
 
     return new EditorApplication(specification);
 }

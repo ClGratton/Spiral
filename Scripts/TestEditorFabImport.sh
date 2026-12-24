@@ -81,7 +81,7 @@ import zlib
 from pathlib import Path
 
 
-def png(seed: int = 0, corrupt_crc: bool = False) -> bytes:
+def png(seed: int = 0, corrupt_crc: bool = False, pixel=None) -> bytes:
     def chunk(kind: bytes, data: bytes) -> bytes:
         body = kind + data
         return struct.pack(">I", len(data)) + body + struct.pack(">I", zlib.crc32(body) & 0xFFFFFFFF)
@@ -91,6 +91,8 @@ def png(seed: int = 0, corrupt_crc: bool = False) -> bytes:
     colors = (bytes([240 + seed, 120, 20, 255]), bytes([20, 60, 200, 255]))
     raw = b"".join(b"\x00" + b"".join(colors[(row // 16 + column // 16) % 2] for column in range(size))
                    for row in range(size))
+    if pixel:
+        raw = b"".join(b"\x00" + b"".join(bytes(pixel(column, row)) for column in range(size)) for row in range(size))
     data = (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", size, size, 8, 6, 0, 0, 0))
             + chunk(b"IDAT", zlib.compress(raw)) + chunk(b"IEND", b""))
     if corrupt_crc:
@@ -151,6 +153,70 @@ def glb(seed: int = 0, corrupt_png: bool = False) -> bytes:
             + struct.pack("<I", len(binary)) + b"BIN\x00" + binary)
 
 
+def tree_glb() -> bytes:
+    # A model like the ones people download: a stone block, a cut-out two-sided leaf card with a
+    # normal map, a transparent pane and a part without a material, as four primitives of one mesh.
+    def leaf(x: int, y: int) -> tuple:
+        inside = (x % 32 - 16) ** 2 + (y % 32 - 16) ** 2 < 150
+        return (60, 170, 40, 255) if inside else (255, 0, 255, 0)
+
+    def bumps(x: int, y: int) -> tuple:
+        return (190 if x % 32 < 16 else 66, 128, 230, 255)
+
+    images = [png(), png(pixel=leaf), png(pixel=bumps)]
+    binary, views, accessors, primitives = b"", [], [], []
+
+    def view(data: bytes) -> int:
+        nonlocal binary
+        binary += b"\x00" * (-len(binary) % 4)
+        views.append({"buffer": 0, "byteOffset": len(binary), "byteLength": len(data)})
+        binary += data
+        return len(views) - 1
+
+    def part(positions: list, normals: list, uvs: list, indices: list, material) -> None:
+        attributes = {}
+        for name, kind, width, values in (("POSITION", "VEC3", 3, positions), ("NORMAL", "VEC3", 3, normals),
+                                          ("TEXCOORD_0", "VEC2", 2, uvs)):
+            accessors.append({"bufferView": view(struct.pack(f"<{len(values)}f", *values)), "componentType": 5126,
+                              "count": len(values) // width, "type": kind})
+            attributes[name] = len(accessors) - 1
+        accessors.append({"bufferView": view(struct.pack(f"<{len(indices)}H", *indices)), "componentType": 5123,
+                          "count": len(indices), "type": "SCALAR"})
+        primitives.append({"attributes": attributes, "indices": len(accessors) - 1,
+                           **({} if material is None else {"material": material})})
+
+    def card(x: float, y: float, z: float, size: float, material) -> None:
+        # Faces +Z, so the default camera at -Z sees the back.
+        part([x, y, z, x + size, y, z, x + size, y + size, z, x, y + size, z], [0, 0, 1] * 4,
+             [0, 1, 1, 1, 1, 0, 0, 0], [0, 1, 2, 0, 2, 3], material)
+
+    block = geometry()
+    floats = struct.unpack("<192f", block[:768])
+    part(list(floats[:72]), list(floats[72:144]), list(floats[144:]), list(struct.unpack("<36H", block[768:840])), 0)
+    card(0.6, -0.5, 0.0, 1.2, 1)
+    card(-1.5, -0.5, 0.0, 0.8, 2)
+    card(-1.4, 0.45, 0.0, 0.5, None)
+    document = {
+        "asset": {"version": "2.0"}, "scene": 0, "scenes": [{"nodes": [0]}], "nodes": [{"mesh": 0}],
+        "meshes": [{"primitives": primitives}],
+        "materials": [
+            {"name": "Stone", "pbrMetallicRoughness": {"baseColorTexture": {"index": 0}, "metallicFactor": 0.0}},
+            {"name": "Leaves", "alphaMode": "MASK", "alphaCutoff": 0.5, "doubleSided": True, "normalTexture": {"index": 2},
+             "pbrMetallicRoughness": {"baseColorTexture": {"index": 1}, "metallicFactor": 0.0}},
+            {"name": "Glass", "alphaMode": "BLEND", "doubleSided": True,
+             "pbrMetallicRoughness": {"baseColorFactor": [0.9, 0.2, 0.2, 0.3], "metallicFactor": 0.0}}],
+        "textures": [{"source": index} for index in range(3)],
+        "images": [{"bufferView": view(image), "mimeType": "image/png"} for image in images],
+        "accessors": accessors, "bufferViews": views,
+    }
+    binary += b"\x00" * (-len(binary) % 4)
+    document["buffers"] = [{"byteLength": len(binary)}]
+    text = json.dumps(document, separators=(",", ":")).encode("ascii")
+    text += b" " * (-len(text) % 4)
+    return (b"glTF" + struct.pack("<II", 2, 28 + len(text) + len(binary)) + struct.pack("<I", len(text)) + b"JSON" + text
+            + struct.pack("<I", len(binary)) + b"BIN\x00" + binary)
+
+
 def write_zip(path: Path, members: list[tuple[str, bytes]], stored: bool = False) -> None:
     method = zipfile.ZIP_STORED if stored else zipfile.ZIP_DEFLATED
     with zipfile.ZipFile(path, "w", method) as archive:
@@ -192,6 +258,12 @@ def main() -> None:
     write_zip(root / "traversal.zip", [("../evil.txt", b"escaped\n"), ("model.glb", good)])
     (root / "truncated.zip").write_bytes((root / "good.zip").read_bytes()[:-40])
     (root / "notes.txt").write_bytes(b"not a package\n")
+    # The panel smoke runs a second time on a model with several materials.
+    several = root / "several"
+    several.mkdir()
+    (several / "good.glb").write_bytes(tree_glb())
+    for name in ("badpng.glb", "notes.txt"):
+        (several / name).write_bytes((root / name).read_bytes())
 
 
 main()
@@ -663,14 +735,19 @@ grep -Fq 'ProjectRevision 2' "$project" || fail "final manifest revision"
 
 # The Fab Import panel's ImGui code runs headlessly through every workflow state
 # (a private ImGui context asserts on unbalanced stacks and duplicate IDs).
-ui_log="$smoke_root/ui-editor.log"
+for ui in uiproject severalproject; do
+ui_log="$smoke_root/$ui-editor.log"
+ui_fixtures="$fixtures"
+[[ "$ui" == uiproject ]] || ui_fixtures="$fixtures/several"
 log_path="$ui_log"
-timeout 120s "$editor" --headless "--project=$smoke_root/uiproject/ui.spiralproject" \
-    --fab-panel-ui-smoke "--fab-ui-smoke-fixtures=$fixtures" >"$ui_log" 2>&1 \
+timeout 120s "$editor" --headless "--project=$smoke_root/$ui/ui.spiralproject" \
+    --fab-panel-ui-smoke "--fab-ui-smoke-fixtures=$ui_fixtures" >"$ui_log" 2>&1 \
     || fail "the Fab panel UI smoke failed"
 grep -Fq -- "FabPanelUiSmokeV1 states=" "$ui_log" || fail "the Fab panel UI smoke did not report"
 grep -Fq -- "result=pass" "$ui_log" || fail "the Fab panel UI smoke did not pass"
-grep -Fq -- "ProjectRevision 1" "$smoke_root/uiproject/ui.spiralproject" || fail "the UI smoke commit did not persist"
+grep -Fq -- "ProjectRevision 1" "$smoke_root/$ui/ui.spiralproject" || fail "the UI smoke commit did not persist"
+done
+grep -Eq -- "^MeshMaterials [0-9]+ 3 " "$smoke_root"/severalproject/*/*.spiral || fail "the imported parts did not keep their materials"
 staging_clean
 
 # The Fab browser kill switch. A headless Editor has no panel to show, so the refusal order is the

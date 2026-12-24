@@ -478,25 +478,62 @@ bool EditorLayer::AdoptFabImportCommit(std::string& error)
 
 // ---------------------------------------------------------------- placing meshes
 
-Engine::AssetHandle EditorLayer::FindFabMaterialForMesh(Engine::AssetHandle mesh) const
+std::vector<Engine::AssetHandle> EditorLayer::FindImportedMaterials(Engine::AssetHandle mesh) const
 {
-    // The material comes from the same Fab receipt that lists the mesh; later
+    // The materials come from the same Fab receipt that lists the mesh; later
     // receipts win so a replacement generation's pairing is preferred.
+    std::vector<Engine::AssetHandle> materials;
     const auto& receipts = m_FabProject.Receipts.Receipts;
     for (auto receipt = receipts.rbegin(); receipt != receipts.rend(); ++receipt)
     {
-        bool hasMesh = false;
-        Engine::AssetHandle material = Engine::kInvalidAssetHandle;
+        const bool hasMesh = std::any_of(receipt->Assets.begin(), receipt->Assets.end(), [mesh](const Engine::FabImportedAssetRecord& asset)
+        {
+            return asset.Type == Engine::AssetType::Mesh && asset.Handle == mesh;
+        });
+        if (!hasMesh)
+            continue;
         for (const Engine::FabImportedAssetRecord& asset : receipt->Assets)
         {
-            hasMesh |= asset.Type == Engine::AssetType::Mesh && asset.Handle == mesh;
-            if (asset.Type == Engine::AssetType::Material)
-                material = asset.Handle;
+            constexpr std::string_view slotRole = "material.slot-";
+            const size_t slot = asset.SemanticRole.starts_with(slotRole)
+                ? std::strtoul(asset.SemanticRole.c_str() + slotRole.size(), nullptr, 10) : 0;
+            if (asset.Type != Engine::AssetType::Material || slot >= Engine::kMaxMeshMaterialSlots
+                || !m_AssetRegistry.Contains(asset.Handle))
+                continue;
+            materials.resize(std::max(materials.size(), slot + 1), Engine::kInvalidAssetHandle);
+            materials[slot] = asset.Handle;
         }
-        if (hasMesh && material != Engine::kInvalidAssetHandle && m_AssetRegistry.Contains(material))
-            return material;
+        if (!materials.empty() && materials.front() != Engine::kInvalidAssetHandle)
+            return materials;
+        materials.clear();
     }
-    return Engine::kInvalidAssetHandle;
+    // The other glTF importer names its material files after the mesh.
+    if (const Engine::AssetMetadata* metadata = m_AssetRegistry.GetAsset(mesh))
+        for (size_t slot = 0; slot < GetMeshMaterialSlots(mesh); ++slot)
+        {
+            const Engine::AssetHandle material = m_AssetRegistry.FindAssetByPath(Engine::AssetType::Material,
+                GetImportedMaterialPath(mesh, metadata->SourcePath, slot).generic_string());
+            if (material == Engine::kInvalidAssetHandle)
+                break;
+            materials.push_back(material);
+        }
+    return materials;
+}
+
+Engine::u32 EditorLayer::GetMeshMaterialSlots(Engine::AssetHandle mesh) const
+{
+    Engine::PublishedMeshRecord record;
+    std::string error;
+    const auto resolvers = Engine::Renderer::GetPublishedArtifactResolverSnapshot();
+    return resolvers && Engine::Renderer::ResolvePublishedMeshRecord(*resolvers, mesh, record, error)
+        ? Engine::GetMeshMaterialSlotCount(*record.Artifact) : 1;
+}
+
+std::filesystem::path EditorLayer::GetImportedMaterialPath(Engine::AssetHandle mesh, const fs::path& source, size_t slot) const
+{
+    // The mesh handle keeps two models with the same file name apart.
+    return fs::path(m_AssetRegistryPath).parent_path() / (source.stem().string() + "-" + std::to_string(mesh)
+        + (slot == 0 ? "" : "-" + std::to_string(slot)) + ".spiralmat");
 }
 
 Engine::Entity EditorLayer::PlaceMeshAssetInScene(Engine::AssetHandle mesh, std::string& error,
@@ -508,12 +545,12 @@ Engine::Entity EditorLayer::PlaceMeshAssetInScene(Engine::AssetHandle mesh, std:
         error = "mesh_asset_not_registered_mesh";
         return {};
     }
-    Engine::AssetHandle material = FindFabMaterialForMesh(mesh);
-    if (material == Engine::kInvalidAssetHandle)
+    std::vector<Engine::AssetHandle> materials = FindImportedMaterials(mesh);
+    if (materials.empty())
     {
-        // Not a Fab mesh: the project's default material.
+        // It came without materials: the project's default one.
         const Engine::MeshRendererComponent* prototype = m_ActiveScene.TryGetMeshRendererComponent(m_PrototypeMeshEntity);
-        material = prototype ? prototype->MaterialAsset : Engine::kInvalidAssetHandle;
+        materials = { prototype ? prototype->MaterialAsset : Engine::kInvalidAssetHandle };
     }
 
     const HistorySnapshot before = CaptureBeforeSnapshot();
@@ -521,7 +558,8 @@ Engine::Entity EditorLayer::PlaceMeshAssetInScene(Engine::AssetHandle mesh, std:
     const Engine::Entity entity = m_ActiveScene.CreateEntity(placedName);
     Engine::MeshRendererComponent renderer;
     renderer.MeshAsset = mesh;
-    renderer.MaterialAsset = material;
+    renderer.MaterialAsset = materials.front();
+    renderer.ExtraMaterialAssets.assign(materials.begin() + 1, materials.end());
     renderer.MeshName = meshMetadata->Name;
     if (!entity || !m_ActiveScene.AddMeshRendererComponent(entity, renderer))
     {
@@ -626,6 +664,7 @@ void EditorLayer::FillFabReceiptBlock(EditorFabControlReceipt& block) const
         block.MeshAsset = result->MeshAsset;
         block.MaterialAsset = result->MaterialHandle;
         block.ResultHandles = { result->MeshAsset, result->MaterialHandle };
+        block.ResultHandles.insert(block.ResultHandles.end(), result->ExtraMaterialHandles.begin(), result->ExtraMaterialHandles.end());
         block.ResultHandles.insert(block.ResultHandles.end(), result->TextureAssets.begin(), result->TextureAssets.end());
         block.ResultHandleCount = block.ResultHandles.size();
         if (block.ResultHandles.size() > EditorMaterialControlMailbox::MaximumFabResultHandles)
@@ -940,17 +979,18 @@ EditorMaterialControlTransaction EditorLayer::ExecuteFabControlRequest(
             return reject("mesh_asset_not_registered_mesh");
 
         // Stage on a copy to predict the new entity (ids are deterministic).
-        Engine::AssetHandle material = FindFabMaterialForMesh(fab.MeshAsset);
-        if (material == Engine::kInvalidAssetHandle)
+        std::vector<Engine::AssetHandle> materials = FindImportedMaterials(fab.MeshAsset);
+        if (materials.empty())
         {
             const Engine::MeshRendererComponent* prototype = m_ActiveScene.TryGetMeshRendererComponent(m_PrototypeMeshEntity);
-            material = prototype ? prototype->MaterialAsset : Engine::kInvalidAssetHandle;
+            materials = { prototype ? prototype->MaterialAsset : Engine::kInvalidAssetHandle };
         }
         Engine::Scene staged = m_ActiveScene;
         const Engine::Entity predicted = staged.CreateEntity(UniqueEntityName(staged, meshMetadata->Name));
         Engine::MeshRendererComponent renderer;
         renderer.MeshAsset = fab.MeshAsset;
-        renderer.MaterialAsset = material;
+        renderer.MaterialAsset = materials.front();
+        renderer.ExtraMaterialAssets.assign(materials.begin() + 1, materials.end());
         renderer.MeshName = meshMetadata->Name;
         if (!predicted || !staged.AddMeshRendererComponent(predicted, renderer))
             return reject("entity_creation_failed");
@@ -963,7 +1003,7 @@ EditorMaterialControlTransaction EditorLayer::ExecuteFabControlRequest(
         receipt.BeforeMeshRendererPresent = false;
         receipt.AfterMeshRendererPresent = true;
         receipt.AfterMeshRenderer = renderer;
-        receipt.MaterialHandle = material;
+        receipt.MaterialHandle = renderer.MaterialAsset;
         receipt.SelectedEntityIdAfter = predicted.Id;
         receipt.SelectionCommitted = true;
         receipt.PivotRetargeted = true;
@@ -1031,7 +1071,20 @@ EditorMaterialControlTransaction EditorLayer::ExecuteFabControlRequest(
     if (fab.NewMeshAsset == fab.ExpectedMeshAsset && fab.NewMaterialAsset == fab.ExpectedMaterialAsset)
         return reject("no_change");
 
+    // Naming the mesh's own first material asks for the look it was imported with; any
+    // other material dresses every part of a new mesh.
+    std::vector<Engine::AssetHandle> extraMaterials = entity->MeshRenderer->ExtraMaterialAssets;
+    if (fab.NewMeshAsset != fab.ExpectedMeshAsset)
+    {
+        extraMaterials = FindImportedMaterials(fab.NewMeshAsset);
+        if (!extraMaterials.empty() && extraMaterials.front() == fab.NewMaterialAsset)
+            extraMaterials.erase(extraMaterials.begin());
+        else
+            extraMaterials.clear();
+    }
+
     const std::shared_ptr<Rollback> rollback = captureRollback();
+    receipt.AfterMeshRenderer.ExtraMaterialAssets = extraMaterials;
     receipt.AfterMeshRenderer.MeshAsset = fab.NewMeshAsset;
     receipt.AfterMeshRenderer.MaterialAsset = fab.NewMaterialAsset;
     receipt.Succeeded = true;
@@ -1043,7 +1096,7 @@ EditorMaterialControlTransaction EditorLayer::ExecuteFabControlRequest(
     receipt.PostconditionVerified = true;
     FillFabReceiptBlock(receipt.Fab);
     transaction.Mutating = true;
-    transaction.Commit = [this, entityHandle, expectedName = request.ExpectedEntityName, fab, rollback](std::string& error)
+    transaction.Commit = [this, entityHandle, expectedName = request.ExpectedEntityName, fab, extraMaterials, rollback](std::string& error)
     {
         Engine::SceneEntity* current = m_ActiveScene.TryGetEntity(entityHandle);
         if (!current || current->Name != expectedName || !current->MeshRenderer
@@ -1056,6 +1109,7 @@ EditorMaterialControlTransaction EditorLayer::ExecuteFabControlRequest(
         rollback->MutationStarted = true;
         current->MeshRenderer->MeshAsset = fab.NewMeshAsset;
         current->MeshRenderer->MaterialAsset = fab.NewMaterialAsset;
+        current->MeshRenderer->ExtraMaterialAssets = extraMaterials;
         const EditorHistory::HistoryResult recorded = RecordHistory(
             EditorHistory::MakeComponentEditLabel("Mesh Renderer", current->Name, EditorHistory::HistorySource::Agent),
             rollback->State);
@@ -1074,7 +1128,8 @@ EditorMaterialControlTransaction EditorLayer::ExecuteFabControlRequest(
         const bool restored = restoreRollback(rollback, rolledBack);
         const Engine::MeshRendererComponent* current = m_ActiveScene.TryGetMeshRendererComponent(entityHandle);
         return restored && current && current->MeshAsset == rolledBack.BeforeMeshRenderer.MeshAsset
-            && current->MaterialAsset == rolledBack.BeforeMeshRenderer.MaterialAsset;
+            && current->MaterialAsset == rolledBack.BeforeMeshRenderer.MaterialAsset
+            && current->ExtraMaterialAssets == rolledBack.BeforeMeshRenderer.ExtraMaterialAssets;
     };
     return transaction;
 }

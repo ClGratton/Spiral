@@ -535,6 +535,9 @@ void FabImportPanel::DrawJob(const Fab::FabImportStatus& status)
     else if (status.State == Fab::FabImportState::ReadyToCommit)
         DrawReadyToCommit(status);
 
+    // Shown from the preview to the result, so it is read before and after committing.
+    if (!status.Summary.MaterialNote.empty())
+        ImGui::TextWrapped("Note: %s", status.Summary.MaterialNote.c_str());
     if (!status.LastRejection.empty())
         ImGui::TextColored(ImVec4(1.0f, 0.55f, 0.35f, 1.0f), "%s", status.LastRejection.c_str());
     if (!m_Note.empty())
@@ -563,7 +566,7 @@ void FabImportPanel::DrawProvenanceForm(const Fab::FabImportStatus& status)
     ImGui::TextUnformatted("Package summary");
     ImGui::Text("Format %s: %u vertices, %u triangles, %u primitive instance(s)", Engine::ToString(status.Format),
         status.Summary.VertexCount, status.Summary.TriangleCount, status.Summary.PrimitiveInstanceCount);
-    ImGui::Text("Material: %s; %llu source file(s), %llu bytes", status.Summary.MaterialName.c_str(),
+    ImGui::TextWrapped("Material: %s; %llu source file(s), %llu bytes", status.Summary.MaterialName.c_str(),
         static_cast<unsigned long long>(status.Summary.SourceFileCount),
         static_cast<unsigned long long>(status.Summary.SourceBytes));
     for (const Fab::FabImportTextureSummary& texture : status.Summary.Textures)

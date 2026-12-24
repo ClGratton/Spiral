@@ -546,7 +546,8 @@ bool EditorLayer::RunFabPanelUiSmokeFrame()
             const Fab::FabImportCommitResult* committed = m_FabImport.Controller().GetCommitResult();
             const Engine::MeshRendererComponent* prototype = m_ActiveScene.TryGetMeshRendererComponent(m_PrototypeMeshEntity);
             if (!committed || !committed->AssignmentApplied || !prototype || prototype->MeshAsset != committed->MeshAsset
-                || prototype->MaterialAsset != committed->MaterialHandle || History().UndoDepth() != 0 || History().RedoDepth() != 0
+                || prototype->MaterialAsset != committed->MaterialHandle
+                || prototype->ExtraMaterialAssets != committed->ExtraMaterialHandles || History().UndoDepth() != 0 || History().RedoDepth() != 0
                 || m_EditorFabAdoptionReloads != 0)
                 fail("in-memory adoption must apply the assignment, clear history, and not fall back to a reload");
             if (!m_FabImport.Dismiss(error))
