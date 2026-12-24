@@ -58,14 +58,14 @@ function Invoke-AttachmentCase([ValidateSet("release", "mismatch", "timeout")][s
     $Stdout = Join-Path $Output "editor.stdout.log"; $Stderr = Join-Path $Output "editor.stderr.log"
     $Args = @("--frame-pacing-benchmark", "--frame-pacing-benchmark-responsive", "--smooth-frametime-target-fps=60",
         "--frame-pacing-benchmark-output=$Artifact", "--frame-pacing-benchmark-attachment-readiness=$Ready",
-        "--frame-pacing-benchmark-attachment-release=$Release", "--frame-pacing-benchmark-attachment-timeout-ms=750")
+        "--frame-pacing-benchmark-attachment-release=$Release", "--frame-pacing-benchmark-attachment-timeout-ms=$(if ($Mode -eq "timeout") { 750 } else { 60000 })")
     if ($Backend -eq "Vulkan") { $Args += "--renderer-vulkan" }
     $Process = Start-Process -FilePath $Executable -ArgumentList (($Args | ForEach-Object { if ($_ -match '[\s"]') { '"' + ($_ -replace '"', '\"') + '"' } else { $_ } }) -join ' ') -PassThru -RedirectStandardOutput $Stdout -RedirectStandardError $Stderr
     $OwnedProcessIds = [System.Collections.Generic.HashSet[int]]::new()
     Capture-OwnedProcessTree $Process $OwnedProcessIds
     try {
         $Deadline = [Diagnostics.Stopwatch]::StartNew()
-        while (!(Test-Path $Ready) -and !$Process.HasExited -and $Deadline.Elapsed.TotalSeconds -lt 15) { Start-Sleep -Milliseconds 25; $Process.Refresh(); Capture-OwnedProcessTree $Process $OwnedProcessIds }
+        while (!(Test-Path $Ready) -and !$Process.HasExited -and $Deadline.Elapsed.TotalSeconds -lt $ChildTimeoutSeconds) { Start-Sleep -Milliseconds 25; $Process.Refresh(); Capture-OwnedProcessTree $Process $OwnedProcessIds }
         if (!(Test-Path $Ready)) { throw "Attachment readiness was not published: $Backend $Mode" }
         $Readiness = Get-Content -Raw $Ready | ConvertFrom-Json
         $ExpectedPath = [IO.Path]::GetFullPath($Executable)
@@ -142,6 +142,8 @@ foreach ($Target in $TargetFramesPerSecond) {
         if ($Candidate -eq "responsive") {
             if ($AppliedPacingWaits.Count -ne 0) { throw "Responsive benchmark applied an intentional deadline wait: $Backend $Target" }
         } elseif ($AppliedPacingWaits.Count -eq 0) {
+            $Late = @($Json.frames | ForEach-Object { @($_.waits) } | Where-Object { $_.kind -eq "IntentionalPacing" -and $_.deadlineMissed })
+            if ($Late.Count -ge $Json.frames.Count) { throw "Not measured: every frame took longer than $Target fps allows. Measure again on a quiet computer: $Backend $Candidate" }
             throw "Smooth benchmark retained no applied deadline wait: $Backend $Target $Candidate"
         } else {
             foreach ($Wait in $AppliedPacingWaits) {

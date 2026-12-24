@@ -185,6 +185,49 @@ namespace Engine
         Platform::DeadlineWaitTelemetry m_LastTelemetry;
     };
 
+    // For the pacing smoke: the caller says how long each frame took, so a busy computer cannot
+    // make a frame late. That time and the wait both really pass, on the real clock.
+    class ScriptedFramePacingClock final : public FramePacingClock
+    {
+    public:
+        explicit ScriptedFramePacingClock(FramePacingClock& real)
+            : m_Real(real), m_RealRelease(real.NowMilliseconds()) {}
+
+        void SetFrameMilliseconds(double milliseconds) { m_FrameMilliseconds = milliseconds; }
+
+        double NowMilliseconds() override
+        {
+            if (m_FrameMilliseconds)
+            {
+                PassUntil(m_RealRelease + *m_FrameMilliseconds);
+                m_Now += *m_FrameMilliseconds;
+                m_FrameMilliseconds.reset();
+            }
+            return m_Now;
+        }
+
+        void WaitUntilMilliseconds(double deadlineMilliseconds) override
+        {
+            PassUntil(m_Real.NowMilliseconds() + deadlineMilliseconds - m_Now);
+            m_Now = deadlineMilliseconds;
+        }
+
+        Platform::DeadlineWaitTelemetry LastWaitTelemetry() const override { return m_Real.LastWaitTelemetry(); }
+
+    private:
+        void PassUntil(double realMilliseconds)
+        {
+            if (m_Real.NowMilliseconds() < realMilliseconds)
+                m_Real.WaitUntilMilliseconds(realMilliseconds);
+            m_RealRelease = m_Real.NowMilliseconds();
+        }
+
+        FramePacingClock& m_Real;
+        double m_RealRelease;
+        double m_Now = 0.0;
+        std::optional<double> m_FrameMilliseconds;
+    };
+
     struct FramePacingWaitResult
     {
         bool Applied = false;
@@ -193,6 +236,9 @@ namespace Engine
         double ActualReleaseMilliseconds = 0.0;
         double WaitMilliseconds = 0.0;
         Platform::DeadlineWaitTelemetry Telemetry;
+        // Real times, whichever clock decided the wait: they show where in the frame it ran.
+        std::chrono::steady_clock::time_point Began;
+        std::chrono::steady_clock::time_point Released;
     };
 
     class SmoothFrametimePacer
@@ -210,6 +256,7 @@ namespace Engine
             }
 
             const double now = clock.NowMilliseconds();
+            result.Began = result.Released = std::chrono::steady_clock::now();
             const double cadence = 1000.0 / *policy.SmoothTargetFramesPerSecond;
             DeadlineState& state = controlPoint == SmoothFrametimeCandidate::InterFrame
                 ? m_InterFrame : m_SubmissionGate;
@@ -240,6 +287,7 @@ namespace Engine
             if (!result.DeadlineMissed)
             {
                 clock.WaitUntilMilliseconds(*state.NextDeadlineMilliseconds);
+                result.Released = std::chrono::steady_clock::now();
                 result.Telemetry = clock.LastWaitTelemetry();
                 const double released = clock.NowMilliseconds();
                 result.Applied = true;

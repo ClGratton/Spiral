@@ -178,6 +178,9 @@ namespace Engine
         double RequestedDeadlineMilliseconds = 0.0;
         double ActualReleaseMilliseconds = 0.0;
         Platform::DeadlineWaitTelemetry DeadlineWaitTelemetry;
+        // Real times of an intentional wait; negative when it ran before the frame started.
+        double BeganMillisecondsFromFrameStart = 0.0;
+        double ReleasedMillisecondsFromFrameStart = 0.0;
     };
 
     struct RendererFrameTiming
@@ -362,13 +365,17 @@ namespace Engine
             && hasAppliedCandidate(*sourceWork, SmoothFrametimeCandidate::SubmissionGate) && nearRequested(*sourceWork))
             candidates.push_back({ RendererEffectiveLimitingSource::RequestedTargetCadence, sourceWork->FrameIndex });
         const double sourceRequested = requestedCadence(*sourceWork).value_or(0.0);
-        const double tolerance = sourceRequested > 0.0 ? std::max(0.5, sourceRequested * .10) : .5;
+        // The request that released this interval: an inter-frame wait belongs to N, so the interval
+        // that follows a target change is already measured against the new target.
+        const double intervalRequested = cadence.FramePacingPolicy.Candidate == SmoothFrametimeCandidate::InterFrame
+            ? requestedCadence(cadence).value_or(sourceRequested) : sourceRequested;
+        const double tolerance = std::max(0.5, intervalRequested * .10);
         if (sourceRequested > 0.0 && sourceWork->GpuStatus == RendererTimingStatus::Ready && sourceWork->GpuMilliseconds >= observed - tolerance)
             candidates.push_back({ RendererEffectiveLimitingSource::GpuWork, sourceWork->FrameIndex });
         if (sourceRequested > 0.0 && sourceWork->CpuActiveMilliseconds >= observed - tolerance)
             candidates.push_back({ RendererEffectiveLimitingSource::CpuActiveWork, sourceWork->FrameIndex });
         if (sourceWork->Presentation.ApplicationFrameIndex && *sourceWork->Presentation.ApplicationFrameIndex == sourceWork->FrameIndex
-            && sourceWork->Presentation.PresentSucceeded && sourceRequested > 0.0 && observed > sourceRequested + tolerance)
+            && sourceWork->Presentation.PresentSucceeded && sourceRequested > 0.0 && observed > intervalRequested + tolerance)
         {
             if (backend == RendererBackend::NVRHID3D12) candidates.push_back({ RendererEffectiveLimitingSource::D3D12SynchronizedPresent, sourceWork->FrameIndex });
             if (backend == RendererBackend::NVRHIVulkan) candidates.push_back({ RendererEffectiveLimitingSource::VulkanFifoPresent, sourceWork->FrameIndex });
@@ -483,6 +490,8 @@ namespace Engine
         static void RecordFrameWait(u64 applicationFrameIndex, RendererFrameWaitKind kind, bool applied, double milliseconds);
         static void RecordCpuPassTiming(std::string name, double milliseconds);
         static FramePacingWaitResult ApplySmoothFrametimeCandidate(SmoothFrametimeCandidate candidate);
+        // Pacing smoke only: from now on the pacer is told how long each frame took. See ScriptedFramePacingClock.
+        static void SetScriptedFrameMilliseconds(double milliseconds);
         static void BeginFramePacingBenchmark(size_t capacity, double targetFramesPerSecond, u32 warmupFrames,
             FramePacingBenchmarkIdentity identity = {});
         static std::shared_ptr<const FramePacingBenchmarkSnapshot> GetFramePacingBenchmarkSnapshot();

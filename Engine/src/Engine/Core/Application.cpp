@@ -6,6 +6,7 @@
 #include "Engine/Jobs/FrameTaskGraph.h"
 #include "Engine/Jobs/JobSystem.h"
 #include "Engine/RHI/Device.h"
+#include "Engine/Renderer/FramePacingSmoke.h"
 #include "Engine/Renderer/Renderer.h"
 #include "Engine/Renderer/FramePacingBenchmark.h"
 #include "Engine/UI/ImGuiLayer.h"
@@ -387,6 +388,7 @@ namespace Engine
         Log::Info("Running application: ", m_Specification.Name);
 
         auto lastFrameTime = std::chrono::steady_clock::now();
+        std::optional<FramePacingSmoke> pacingSmoke;
 
         while (m_Running && !m_Window->ShouldClose())
         {
@@ -416,6 +418,8 @@ namespace Engine
                         m_FramePacingAttachmentExecutablePath, m_FramePacingAttachmentQpcFrequency });
                 m_FramePacingBenchmarkStarted = true;
             }
+            if (!pacingSmoke && m_Specification.CommandLineArgs.HasFlag("--smooth-frametime-candidate-smoke"))
+                pacingSmoke.emplace(Renderer::GetFramePacingPolicy().SmoothTargetFramesPerSecond.value());
             const bool targetChangeSmoke = m_Specification.CommandLineArgs.HasFlag("--smooth-frametime-target-change-smoke");
             if (targetChangeSmoke && !m_SmoothFrametimeTargetChangeApplied && m_FrameIndex == 2)
             {
@@ -433,6 +437,11 @@ namespace Engine
                     " newTargetFps=", m_SmoothFrametimeNewTargetFramesPerSecond, " applicationFrame=", m_FrameIndex,
                     " firstControlPoint=next-valid-frame-boundary");
             }
+            // The smoke's own record of the target: the renderer's could ignore the change.
+            const double pacingSmokeTarget = m_SmoothFrametimeTargetChangeApplied ? m_SmoothFrametimeNewTargetFramesPerSecond
+                : pacingSmoke ? pacingSmoke->FirstTargetFramesPerSecond : 0.0;
+            if (pacingSmoke)
+                Renderer::SetScriptedFrameMilliseconds(pacingSmoke->NextFrameMilliseconds(pacingSmokeTarget));
             const FramePacingWaitResult preFramePacing = Renderer::WaitForInterFrameBeforeFrame();
             const auto now = std::chrono::steady_clock::now();
             const std::chrono::duration<float> delta = now - lastFrameTime;
@@ -617,10 +626,19 @@ namespace Engine
                     layer->OnBackgroundUpdate();
             }
 
+            if (pacingSmoke && uiFrameActive)
+            {
+                const std::string problem = pacingSmoke->Check(Renderer::GetLastFrameTiming(), pacingSmokeTarget,
+                    Renderer::GetLastCompletedFrameTiming().GpuMilliseconds);
+                if (!problem.empty())
+                    throw std::runtime_error("Smooth Frametime candidate smoke, frame " + std::to_string(m_FrameIndex) + ": " + problem);
+            }
+
             if (const RendererFrameTiming& timing = Renderer::GetLastFrameTiming();
                 (m_Specification.CommandLineArgs.HasFlag("--frame-lifecycle-telemetry-smoke")
                     || m_Specification.CommandLineArgs.HasFlag("--smooth-frametime-candidate-smoke"))
                 && !m_FrameLifecycleTelemetrySmokeComplete
+                && (!pacingSmoke || pacingSmoke->IsComplete())
                 && Renderer::GetLastFrameTiming().HasGpuCompletionObservation
                 && (!targetChangeSmoke || (m_SmoothFrametimeTargetChangeApplied
                     && timing.FramePacingPolicy.SmoothTargetFramesPerSecond
@@ -632,14 +650,9 @@ namespace Engine
                 {
                     throw std::runtime_error("frame lifecycle telemetry smoke did not preserve the required trace/fallback contract");
                 }
-                const bool pacingSmoke = m_Specification.CommandLineArgs.HasFlag("--smooth-frametime-candidate-smoke");
-                bool intentionalWaitApplied = !pacingSmoke;
-                for (const RendererFrameWaitTiming& wait : timing.Waits)
-                    intentionalWaitApplied |= wait.Kind == RendererFrameWaitKind::IntentionalPacing && wait.Applied && wait.Milliseconds > 0.0;
-                const bool pacingWaitRequired = !targetChangeSmoke
-                    || timing.EffectiveLimitingSource == RendererEffectiveLimitingSource::RequestedTargetCadence;
-                if (pacingSmoke && pacingWaitRequired && !intentionalWaitApplied)
-                    throw std::runtime_error("Smooth Frametime candidate smoke did not observe a nonzero intentional wait");
+                if (pacingSmoke)
+                    Log::Info("SmoothFrametimeScriptedFramesV1 backend=", Renderer::GetActiveBackendName(),
+                        " candidate=", ToString(timing.FramePacingPolicy.Candidate), " ", pacingSmoke->Describe(), " result=pass");
                 Log::Info(pacingSmoke ? "SmoothFrametimeCandidateSmokeV1 backend=" : "FrameLifecycleTelemetryV1 backend=", Renderer::GetActiveBackendName(),
                     " frame=", timing.FrameIndex,
                     " phases=frame-start,input-sample,input-simulation,render-submission,present-begin,present-end",

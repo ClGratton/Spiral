@@ -81,6 +81,7 @@ namespace Engine
         PresentationPolicy s_PresentationPolicy = PresentationPolicy::Synchronized;
         RendererPresentationPolicyDiagnostics s_PresentationPolicyDiagnostics;
         SystemFramePacingClock s_FramePacingClock;
+        std::optional<ScriptedFramePacingClock> s_ScriptedFramePacingClock;
         SmoothFrametimePacer s_SmoothFrametimePacer;
         AtomicSharedPointer<SceneRenderSnapshot> s_SceneRenderSnapshot;
         std::atomic<u64> s_SceneCutCount { 0 };
@@ -114,6 +115,11 @@ namespace Engine
                 if (timing.FrameIndex == frameIndex)
                     return &timing;
             return nullptr;
+        }
+
+        FramePacingClock& PacingClock()
+        {
+            return s_ScriptedFramePacingClock ? static_cast<FramePacingClock&>(*s_ScriptedFramePacingClock) : s_FramePacingClock;
         }
 
         void RefreshEffectiveLimitingSource(RendererFrameTiming& cadence)
@@ -276,6 +282,16 @@ namespace Engine
             group->Qualification = RHI::QualificationLevel::Presentation;
         }
 
+        void RecordPacingWait(const FramePacingWaitResult& result, SmoothFrametimeCandidate candidate)
+        {
+            RendererFrameWaitTiming& wait = s_FrameTiming.Waits.emplace_back(RendererFrameWaitKind::IntentionalPacing,
+                result.Applied, result.WaitMilliseconds, candidate, result.DeadlineMissed,
+                result.RequestedDeadlineMilliseconds, result.ActualReleaseMilliseconds, result.Telemetry);
+            wait.BeganMillisecondsFromFrameStart = ToMilliseconds(result.Began - s_RendererFrameStart);
+            wait.ReleasedMillisecondsFromFrameStart = ToMilliseconds(result.Released - s_RendererFrameStart);
+            s_FrameTiming.IntentionalPacingMilliseconds += result.WaitMilliseconds;
+        }
+
         void BeginTimingFrame(u64 applicationFrameIndex, const FramePacingWaitResult& preFramePacing)
         {
             if (s_RendererFrameTimingActive)
@@ -301,12 +317,7 @@ namespace Engine
             // an opted-in candidate adds a separately classified record.
             s_FrameTiming.Waits.push_back({ RendererFrameWaitKind::IntentionalPacing, false, 0.0 });
             if (s_FramePacingPolicy.EffectiveMode == FramePacingMode::SmoothFrametime && s_FramePacingPolicy.Candidate == SmoothFrametimeCandidate::InterFrame)
-            {
-                s_FrameTiming.Waits.push_back({ RendererFrameWaitKind::IntentionalPacing, preFramePacing.Applied, preFramePacing.WaitMilliseconds,
-                    SmoothFrametimeCandidate::InterFrame, preFramePacing.DeadlineMissed, preFramePacing.RequestedDeadlineMilliseconds,
-                    preFramePacing.ActualReleaseMilliseconds, preFramePacing.Telemetry });
-                s_FrameTiming.IntentionalPacingMilliseconds += preFramePacing.WaitMilliseconds;
-            }
+                RecordPacingWait(preFramePacing, SmoothFrametimeCandidate::InterFrame);
             RefreshEffectiveLimitingSource(s_FrameTiming);
         }
 
@@ -440,6 +451,7 @@ namespace Engine
         s_CompletedFrameTimings.clear();
         s_RendererFrameTimingActive = false;
         s_SmoothFrametimePacer.Reset();
+        s_ScriptedFramePacingClock.reset();
         s_HasDeviceCapabilities = false;
         s_PresentationPolicyDiagnostics = {};
         s_PresentationPolicyDiagnostics.Requested = s_PresentationPolicy;
@@ -508,6 +520,7 @@ namespace Engine
         s_CompletedFrameTimings.clear();
         s_RendererFrameTimingActive = false;
         s_SmoothFrametimePacer.Reset();
+        s_ScriptedFramePacingClock.reset();
         s_FramePacingBenchmark.reset();
         s_FramePacingBenchmarkQpcActive = false;
         s_PresentationPolicyDiagnostics = {};
@@ -533,7 +546,7 @@ namespace Engine
 
     FramePacingWaitResult Renderer::WaitForInterFrameBeforeFrame()
     {
-        return s_SmoothFrametimePacer.Apply(s_FramePacingPolicy, SmoothFrametimeCandidate::InterFrame, s_FramePacingClock);
+        return s_SmoothFrametimePacer.Apply(s_FramePacingPolicy, SmoothFrametimeCandidate::InterFrame, PacingClock());
     }
 
     void Renderer::BeginFrame(u64 applicationFrameIndex, const FramePacingWaitResult& preFramePacing)
@@ -1023,6 +1036,13 @@ namespace Engine
         s_FrameTiming.Passes.push_back(std::move(pass));
     }
 
+    void Renderer::SetScriptedFrameMilliseconds(double milliseconds)
+    {
+        if (!s_ScriptedFramePacingClock)
+            s_ScriptedFramePacingClock.emplace(s_FramePacingClock);
+        s_ScriptedFramePacingClock->SetFrameMilliseconds(milliseconds);
+    }
+
     FramePacingWaitResult Renderer::ApplySmoothFrametimeCandidate(SmoothFrametimeCandidate candidate)
     {
         FramePacingWaitResult result;
@@ -1030,14 +1050,11 @@ namespace Engine
             return result;
 
         const ResolvedFramePacingPolicy& framePolicy = s_FrameTiming.FramePacingPolicy;
-        result = s_SmoothFrametimePacer.Apply(framePolicy, candidate, s_FramePacingClock);
+        result = s_SmoothFrametimePacer.Apply(framePolicy, candidate, PacingClock());
         if (framePolicy.EffectiveMode == FramePacingMode::SmoothFrametime
             && framePolicy.Candidate == candidate)
         {
-            s_FrameTiming.Waits.push_back({ RendererFrameWaitKind::IntentionalPacing, result.Applied,
-                result.WaitMilliseconds, candidate, result.DeadlineMissed,
-                result.RequestedDeadlineMilliseconds, result.ActualReleaseMilliseconds, result.Telemetry });
-            s_FrameTiming.IntentionalPacingMilliseconds += result.WaitMilliseconds;
+            RecordPacingWait(result, candidate);
             s_InFrameIntentionalPacingMilliseconds += result.WaitMilliseconds;
             AddLifecyclePhase(RendererFrameLifecyclePhase::IntentionalPacingWait);
             RefreshTimingFrameTotal();

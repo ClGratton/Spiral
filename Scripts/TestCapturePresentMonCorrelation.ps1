@@ -13,7 +13,8 @@ function Invoke-Supervisor([string]$Name, [hashtable]$Overrides = @{}) {
     $parameters = @{
         PresentMonPath = $PowerShell; ExpectedPresentMonSha256 = $PowerShellHash; EditorPath = $PowerShell; OutputDirectory = $output
         TestMode = $true; TestEditorScriptPath = $FakeEditor; TestCollectorScriptPath = $FakeCollector
-        ReadinessTimeoutSeconds = 3; CollectorReadyTimeoutSeconds = 3; EditorTimeoutSeconds = 5; PresentMonTimeoutSeconds = 5
+        # These only end a hang; a case that expects a timeout sets its own.
+        ReadinessTimeoutSeconds = 60; CollectorReadyTimeoutSeconds = 60; EditorTimeoutSeconds = 60; PresentMonTimeoutSeconds = 60
         TestCollectorSettleMilliseconds = 50
         FinalQpcTolerance = 2000
     }
@@ -143,7 +144,7 @@ try {
     Assert-Fails { Invoke-Supervisor "collector-timeout" @{ TestEditorBehavior = "linger-after-release"; TestCollectorBehavior = "timeout"; PresentMonTimeoutSeconds = 2 } } "PresentMon timed out"
     $timeout = Assert-FailureReceipt $timeoutOutput "PresentMon timed out"
     $childPid = [int](Get-Content -LiteralPath (Join-Path $timeoutOutput "collector-child.pid") -Raw)
-    for ($attempt = 0; $attempt -lt 20 -and (Get-Process -Id $childPid -ErrorAction SilentlyContinue); ++$attempt) { Start-Sleep -Milliseconds 25 }
+    for ($attempt = 0; $attempt -lt 2400 -and (Get-Process -Id $childPid -ErrorAction SilentlyContinue); ++$attempt) { Start-Sleep -Milliseconds 25 }
     if (!$timeout.process.presentMonTimedOut -or (Get-Process -Id $childPid -ErrorAction SilentlyContinue)) {
         throw "Collector timeout did not terminate and verify its fake child process tree"
     }

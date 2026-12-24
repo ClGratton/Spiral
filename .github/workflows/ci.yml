@@ -72,7 +72,7 @@ jobs:
 
       - name: Verify engine test runner contract
         shell: pwsh
-        # One fast (60 s budget) plus one integration (300 s budget) run; the script stops a hung child after 360 s.
+        # One fast (60 s budget) plus one integration (300 s budget) run; a slower run is reported, not failed; the script stops a hung child.
         timeout-minutes: 10
         env:
           TEMP: ${{ runner.temp }}

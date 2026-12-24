@@ -14,7 +14,10 @@ function Invoke-BoundedProcess {
         [int]$TimeoutSeconds = 180,
 
         [ValidateRange(1, 200)]
-        [int]$LastOutputLineCount = 40
+        [int]$LastOutputLineCount = 40,
+
+        # Called with each output line and the process while it runs, to act on an event instead of after a time.
+        [scriptblock]$OnLine
     )
 
     function Get-ProcessTreeIds([int]$RootProcessId) {
@@ -96,6 +99,7 @@ function Invoke-BoundedProcess {
                     }
                     $Lines.Add($Line)
                     Write-Host $Line
+                    if ($OnLine) { & $OnLine $Line $Process }
                     if ($Read.Stream -eq "StandardOutput") {
                         $StandardOutputRead = $StandardOutputReader.ReadLineAsync()
                         $Read.Task = $StandardOutputRead
