@@ -2,6 +2,15 @@
 # that multisampling mixes the colors on both sides of geometry edges. The camera is
 # rolled because a level horizon can fall where no sample differs. The caller must have
 # set the Editor state aside: this replaces the default project's scene.
+
+# With a project it cannot load the Editor still ends normally and captures its built-in scene.
+function Invoke-SceneEditor([scriptblock]$Invoke, [string]$Editor, [string[]]$Arguments, [string]$Label, [int]$TimeoutSeconds) {
+    $Result = & $Invoke $Editor $Arguments $Label $TimeoutSeconds
+    $Failure = $Result.Output -match "Could not load project" | Select-Object -First 1
+    if ($Failure) { throw "$Label did not show the test's scene: $Failure" }
+    return $Result
+}
+
 function Read-SceneCapture([string]$Path) {
     $Bytes = [System.IO.File]::ReadAllBytes($Path)
     return [PSCustomObject]@{
@@ -105,7 +114,7 @@ function Assert-SceneAntialiasing([string]$Editor, [string]$Backend, [string]$Ca
         $Path = Join-Path $Output $Part
         if (Test-Path $Path) { Remove-Item -LiteralPath $Path -Recurse -Force }
     }
-    $Seed = & $Invoke $Editor @("--renderer-$Backend", "--smoke-test", "--project-save-smoke") "$Backend antialiasing scene" $TimeoutSeconds
+    $Seed = Invoke-SceneEditor $Invoke $Editor @("--renderer-$Backend", "--smoke-test", "--project-save-smoke") "$Backend antialiasing scene" $TimeoutSeconds
     $Scene = Join-Path $Output "scenes/sample.spiral"
     if ($Seed.TimedOut -or $Seed.ExitCode -ne 0 -or !(Test-Path $Scene)) { throw "Could not save the antialiasing scene." }
     $Text = [System.IO.File]::ReadAllText($Scene)
@@ -118,7 +127,7 @@ function Assert-SceneAntialiasing([string]$Editor, [string]$Backend, [string]$Ca
         if (Test-Path $CapturePath) { Remove-Item -LiteralPath $CapturePath }
         # Four samples is the default, so it is requested by saying nothing.
         $Request = if ($Samples -eq 4) { @() } else { @("--scene-sample-count=$Samples") }
-        $Result = & $Invoke $Editor (@("--renderer-$Backend", "--capture-viewport", "--smoke-test",
+        $Result = Invoke-SceneEditor $Invoke $Editor (@("--renderer-$Backend", "--capture-viewport", "--smoke-test",
             "--scene-viewport-render-graph-smoke", "--scene-edge-cleanup=none") + $Request) "$Name Scene at $Samples samples" $TimeoutSeconds
         $Log = $Result.Output -join "`n"
         if ($Result.TimedOut -or $Result.ExitCode -ne 0 -or !(Test-Path $CapturePath)) {
@@ -145,7 +154,7 @@ function Assert-SceneAntialiasing([string]$Editor, [string]$Backend, [string]$Ca
     foreach ($Cleanup in "cmaa2", "fxaa") {
         Remove-Item -LiteralPath $CapturePath
         $Request = if ($Cleanup -eq "cmaa2") { @() } else { @("--scene-edge-cleanup=$Cleanup") }
-        $Result = & $Invoke $Editor (@("--renderer-$Backend", "--capture-viewport", "--smoke-test",
+        $Result = Invoke-SceneEditor $Invoke $Editor (@("--renderer-$Backend", "--capture-viewport", "--smoke-test",
             "--scene-viewport-render-graph-smoke") + $Request) "$Name Scene with $Cleanup" $TimeoutSeconds
         $Log = $Result.Output -join "`n"
         if ($Result.TimedOut -or $Result.ExitCode -ne 0 -or !(Test-Path $CapturePath) -or
@@ -170,7 +179,7 @@ function Assert-SceneAntialiasing([string]$Editor, [string]$Backend, [string]$Ca
     # Automatic meters the scene with meshes and the one without them differently.
     $Project = Join-Path $Output "projects/default.spiralproject"
     $Automatic = [System.IO.File]::ReadAllText($Project)
-    $Fixed = $Automatic -replace '(?m)^ExposureMode Automatic$', 'ExposureMode Manual'
+    $Fixed = $Automatic -replace '(?m)^ExposureMode Automatic$', 'ExposureMode ManualEV100'
     if ($Fixed -eq $Automatic) { throw "The antialiasing project has no automatic exposure to fix." }
     [System.IO.File]::WriteAllText($Project, $Fixed)
     foreach ($View in "lit", "material-id", "geometric-normal", "shadow-caster") {
@@ -179,16 +188,19 @@ function Assert-SceneAntialiasing([string]$Editor, [string]$Backend, [string]$Ca
             @{ Text = $WithMeshes; Extra = $Plain }, @{ Text = $WithMeshes; Extra = @() }) {
             [System.IO.File]::WriteAllText($Scene, $Shot.Text)
             if (Test-Path $CapturePath) { Remove-Item -LiteralPath $CapturePath }
-            $Result = & $Invoke $Editor (@("--renderer-$Backend", "--capture-viewport", "--smoke-test") + $Request + $Shot.Extra) "$Name Scene $View view" $TimeoutSeconds
+            $Result = Invoke-SceneEditor $Invoke $Editor (@("--renderer-$Backend", "--capture-viewport", "--smoke-test") + $Request + $Shot.Extra) "$Name Scene $View view" $TimeoutSeconds
             if ($Result.TimedOut -or $Result.ExitCode -ne 0 -or !(Test-Path $CapturePath)) {
                 throw "$Name Scene $View view capture failed."
             }
+            if ($Result.Output -match "SceneExposureCutV1") { throw "$Name Scene $View view did not keep the fixed exposure." }
             Read-SceneCapture $CapturePath
         }
         $Mix = Measure-SceneBlendedPixels $Images[1] $Images[2] $Images[0]
         Write-Host "$Name $View view: $($Mix.MeshColors) mesh colors, $($Mix.Blended) blended pixels with default antialiasing."
         if ($View -eq "lit") {
-            if ($Mix.Blended -eq 0) { throw "$Name lit view shows no blended color, so the diagnostic check proves nothing." }
+            if ($Mix.MeshColors -eq 0 -or $Mix.Blended -eq 0) {
+                throw "$Name lit view shows no mesh or no blended color, so the diagnostic check proves nothing."
+            }
         } elseif ($Mix.MeshColors -eq 0 -or $Mix.Blended -ne 0) {
             throw "$Name $View view is empty or contains blended colors."
         }
@@ -197,11 +209,12 @@ function Assert-SceneAntialiasing([string]$Editor, [string]$Backend, [string]$Ca
             # still show the same identifiers, whatever the exposure.
             [System.IO.File]::WriteAllText($Project, $Automatic)
             Remove-Item -LiteralPath $CapturePath
-            $Result = & $Invoke $Editor (@("--renderer-$Backend", "--capture-viewport", "--smoke-test") + $Request) "$Name Scene $View view with automatic exposure" $TimeoutSeconds
+            $Result = Invoke-SceneEditor $Invoke $Editor (@("--renderer-$Backend", "--capture-viewport", "--smoke-test") + $Request) "$Name Scene $View view with automatic exposure" $TimeoutSeconds
             [System.IO.File]::WriteAllText($Project, $Fixed)
             if ($Result.TimedOut -or $Result.ExitCode -ne 0 -or !(Test-Path $CapturePath)) {
                 throw "$Name Scene $View view capture with automatic exposure failed."
             }
+            if (!($Result.Output -match "SceneExposureCutV1")) { throw "$Name Scene $View view did not use automatic exposure." }
             $Changed = Measure-SceneChangedMeshPixels $Images[2] (Read-SceneCapture $CapturePath) $Images[0]
             Write-Host "$Name $View view: $Changed mesh pixels change with automatic exposure."
             if ($Changed -ne 0) { throw "$Name $View view depends on the exposure mode." }
@@ -209,7 +222,7 @@ function Assert-SceneAntialiasing([string]$Editor, [string]$Backend, [string]$Ca
     }
 
     [System.IO.File]::WriteAllText($Project, $Automatic)
-    $Result = & $Invoke $Editor @("--renderer-$Backend", "--smoke-test", "--scene-rendering-settings-smoke") "$Name rendering settings" $TimeoutSeconds
+    $Result = Invoke-SceneEditor $Invoke $Editor @("--renderer-$Backend", "--smoke-test", "--scene-rendering-settings-smoke") "$Name rendering settings" $TimeoutSeconds
     if ($Result.TimedOut -or $Result.ExitCode -ne 0 -or
         ($Result.Output -join "`n") -notmatch "SceneRenderingSettingsSmokeV1 live=pass undo=pass invalid=rejected saveReload=pass result=pass") {
         throw "$Name rendering settings did not apply live, undo, save and reload."

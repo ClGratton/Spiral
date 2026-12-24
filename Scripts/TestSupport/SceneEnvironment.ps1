@@ -1,6 +1,6 @@
 # Renders the default Scene with its saved Environment record edited and checks the pixels:
 # sky off shows the camera's background colour, and haze moves distant ground toward the sky
-# above the horizon. Uses Read-SceneCapture from SceneAntialiasing.ps1. The caller must have
+# above the horizon. Uses the functions of SceneAntialiasing.ps1. The caller must have
 # set the Editor state aside: this replaces the default project's scene.
 function Assert-SceneEnvironment([string]$Editor, [string]$Backend, [string]$CapturePath,
     [int]$TimeoutSeconds, [scriptblock]$Invoke) {
@@ -10,7 +10,7 @@ function Assert-SceneEnvironment([string]$Editor, [string]$Backend, [string]$Cap
         $Path = Join-Path $Output $Part
         if (Test-Path $Path) { Remove-Item -LiteralPath $Path -Recurse -Force }
     }
-    $Seed = & $Invoke $Editor @("--renderer-$Backend", "--smoke-test", "--project-save-smoke") "$Backend environment scene" $TimeoutSeconds
+    $Seed = Invoke-SceneEditor $Invoke $Editor @("--renderer-$Backend", "--smoke-test", "--project-save-smoke") "$Backend environment scene" $TimeoutSeconds
     $Scene = Join-Path $Output "scenes/sample.spiral"
     if ($Seed.TimedOut -or $Seed.ExitCode -ne 0 -or !(Test-Path $Scene)) { throw "Could not save the environment scene." }
     $Text = [System.IO.File]::ReadAllText($Scene)
@@ -31,7 +31,7 @@ function Assert-SceneEnvironment([string]$Editor, [string]$Backend, [string]$Cap
         [System.IO.File]::WriteAllText($Scene,
             [regex]::Replace($Text, '(?m)^Environment .*$', "Environment $Id $($Views[$View])"))
         if (Test-Path $CapturePath) { Remove-Item -LiteralPath $CapturePath }
-        $Result = & $Invoke $Editor @("--renderer-$Backend", "--capture-viewport", "--smoke-test") "$Backend environment $View" $TimeoutSeconds
+        $Result = Invoke-SceneEditor $Invoke $Editor @("--renderer-$Backend", "--capture-viewport", "--smoke-test") "$Backend environment $View" $TimeoutSeconds
         if ($Result.TimedOut -or $Result.ExitCode -ne 0 -or !(Test-Path $CapturePath)) {
             throw "$Backend environment $View capture failed."
         }
