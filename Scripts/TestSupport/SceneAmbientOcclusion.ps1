@@ -1,7 +1,7 @@
 # Renders the default Scene with ambient occlusion on and off and checks the pixels: it darkens
 # a scene lit by the sky, never brightens it, and leaves a scene lit only by the sun byte for
-# byte as it was, with and without multisampling. Uses Read-SceneCapture from
-# SceneAntialiasing.ps1. The caller must have set the Editor state aside: this replaces the
+# byte as it was, with and without multisampling. Uses Read-SceneCapture and
+# Invoke-SceneEditor from SceneAntialiasing.ps1. The caller must have set the Editor state aside: this replaces the
 # default project's scene.
 function Assert-SceneAmbientOcclusion([string]$Editor, [string]$Backend, [string]$CapturePath,
     [int]$TimeoutSeconds, [scriptblock]$Invoke) {
@@ -32,7 +32,7 @@ function Assert-SceneAmbientOcclusion([string]$Editor, [string]$Backend, [string
                 [System.IO.File]::WriteAllText($Project[0].FullName,
                     [regex]::Replace($Manifest, '(?m)^SceneAmbientOcclusion \w+', "SceneAmbientOcclusion $Quality"))
                 if (Test-Path $CapturePath) { Remove-Item -LiteralPath $CapturePath }
-                $Result = & $Invoke $Editor @("--renderer-$Backend", "--capture-viewport", "--smoke-test",
+                $Result = Invoke-SceneEditor $Invoke $Editor @("--renderer-$Backend", "--capture-viewport", "--smoke-test",
                     "--scene-sample-count=$Samples") "$Backend ambient occlusion $Quality, sky $Sky, $Samples samples" $TimeoutSeconds
                 if ($Result.TimedOut -or $Result.ExitCode -ne 0 -or !(Test-Path $CapturePath)) {
                     throw "$Backend ambient occlusion $Quality capture failed."
