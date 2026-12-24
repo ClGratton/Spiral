@@ -17,7 +17,8 @@ namespace Engine
 {
     namespace
     {
-        constexpr int kSceneFormatVersion = 5;
+        // 6 is taken by the per-part mesh materials work.
+        constexpr int kSceneFormatVersion = 7;
         // No legitimate record approaches this (the longest carry a name); it only
         // bounds the memory a hostile single-line file can make the loader hold.
         constexpr size_t kMaximumSceneLineBytes = 1024 * 1024;
@@ -143,7 +144,8 @@ namespace Engine
                 && HasStrictlyPositiveScale(entity.Transform.Scale)
                 && (!entity.Camera || HasUnitScale(entity.Transform.Scale))
                 && (!entity.Camera || IsValidCameraComponent(*entity.Camera))
-                && (!entity.Light || IsValidLightComponent(*entity.Light));
+                && (!entity.Light || IsValidLightComponent(*entity.Light))
+                && (!entity.Environment || IsValidSceneEnvironmentComponent(*entity.Environment));
         }
 
         // Everything Save writes must load back: the insertion invariants plus
@@ -180,6 +182,8 @@ namespace Engine
         snapshot.WorldGridPolicy = m_WorldGridPolicy;
         if (renderView.Valid)
             snapshot.Views.push_back({ renderView });
+        if (const SceneEntity* environment = FindEntityStorage(GetEnvironmentEntity()))
+            snapshot.Environment = *environment->Environment;
 
         // Size the three lists exactly once: this runs every frame, and growing
         // them by push_back reallocated each of them repeatedly.
@@ -484,6 +488,24 @@ namespace Engine
         return true;
     }
 
+    SceneEnvironmentComponent* Scene::AddEnvironmentComponent(Entity entity, const SceneEnvironmentComponent& environment)
+    {
+        SceneEntity* sceneEntity = FindEntityStorage(entity);
+        if (!sceneEntity || !IsValidSceneEnvironmentComponent(environment))
+            return nullptr;
+
+        sceneEntity->Environment = environment;
+        return &(*sceneEntity->Environment);
+    }
+
+    Entity Scene::GetEnvironmentEntity() const
+    {
+        for (const SceneEntity& entity : m_Entities)
+            if (entity.Environment)
+                return entity.EntityHandle;
+        return {};
+    }
+
     MeshRendererComponent* Scene::AddMeshRendererComponent(Entity entity, const MeshRendererComponent& meshRenderer)
     {
         SceneEntity* sceneEntity = FindEntityStorage(entity);
@@ -653,6 +675,20 @@ namespace Engine
                     << ' ' << entity.Light->InnerConeDegrees
                     << ' ' << entity.Light->OuterConeDegrees
                     << ' ' << (entity.Light->CastsShadows ? "true" : "false") << '\n';
+            }
+
+            if (entity.Environment)
+            {
+                const SceneEnvironmentComponent& environment = *entity.Environment;
+                output << "Environment " << entity.EntityHandle.Id
+                    << ' ' << (environment.SkyEnabled ? "true" : "false")
+                    << ' ' << environment.Turbidity
+                    << ' ' << environment.GroundColor.X
+                    << ' ' << environment.GroundColor.Y
+                    << ' ' << environment.GroundColor.Z
+                    << ' ' << environment.SunAngularRadiusDegrees
+                    << ' ' << (environment.HazeEnabled ? "true" : "false")
+                    << ' ' << environment.HazeStrength << '\n';
             }
 
             if (entity.MeshRenderer)
@@ -975,6 +1011,23 @@ namespace Engine
                         || scene.TryGetLightComponent(entity)
                         || !scene.AddLightComponent(entity, light))
                         return fail("invalid Light record or unknown entity");
+                }
+                else if (key == "Environment")
+                {
+                    Entity entity;
+                    std::string skyEnabled;
+                    std::string hazeEnabled;
+                    SceneEnvironmentComponent environment;
+                    const SceneEntity* owner = nullptr;
+                    if (version < 7 || !ReadUnsigned32(stream, entity.Id)
+                        || !(stream >> skyEnabled >> environment.Turbidity
+                            >> environment.GroundColor.X >> environment.GroundColor.Y >> environment.GroundColor.Z
+                            >> environment.SunAngularRadiusDegrees >> hazeEnabled >> environment.HazeStrength)
+                        || !ParseBoolean(skyEnabled, environment.SkyEnabled)
+                        || !ParseBoolean(hazeEnabled, environment.HazeEnabled)
+                        || !(owner = scene.FindEntityStorage(entity)) || owner->Environment
+                        || !scene.AddEnvironmentComponent(entity, environment))
+                        return fail("invalid Environment record or unknown entity");
                 }
                 else if (key == "MeshRenderer")
                 {

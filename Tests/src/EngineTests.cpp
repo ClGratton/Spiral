@@ -5804,7 +5804,7 @@ namespace
                     && inspectorTransform->GetPosition().Sector.Z == inspectorAxisPosition.Sector.Z
                     && inspectorTransform->GetPosition().Local.Z == inspectorAxisPosition.Local.Z,
                 "absolute inspector axis edits preserve untouched canonical sector/local axes")
-            && Expect(contents.find("SpiralScene 5") != std::string::npos
+            && Expect(contents.find("SpiralScene 7") != std::string::npos
                     && contents.find("[WorldGrid]") != std::string::npos
                     && contents.find("Version 1") != std::string::npos
                     && contents.find("SectorExtent 8192") != std::string::npos
@@ -8461,7 +8461,7 @@ namespace
         const bool gridBuilt = BuildClusteredLightGrid(
             snapshot, 0, 128, 64, gridConfig, grid, gridError);
         const bool roundTripPublicationValid = directionalAdded && pointAdded && saved
-            && savedContents.find("SpiralScene 5") != std::string::npos
+            && savedContents.find("SpiralScene 7") != std::string::npos
             && savedContents.find(" 45000 Lux ") != std::string::npos
             && savedContents.find(" Lumens ") != std::string::npos
             && loadedSuccessfully && loadedDirectionalLight && loadedPointLight
@@ -14301,6 +14301,7 @@ int main(int argc, char** argv)
         FAST_TEST("Sky sun transmittance matches the spectral reference", SpiralTests::TestSkySunTransmittanceMatchesTheReference),
         FAST_TEST("Sky illuminance follows the sun from noon to the horizon", SpiralTests::TestSkyIlluminanceFollowsTheSunFromNoonToTheHorizon),
         FAST_TEST("Sky and haze settings change the frame and reject bad values", SpiralTests::TestSkySettings),
+        FAST_TEST("Scene environment saves, loads and stays with its scene", SpiralTests::TestSceneEnvironment),
         INTEGRATION_TEST("Sky atmosphere preparation cost is reported and stays finite", SpiralTests::TestSceneSkyAtmospherePreparationCostIsReported),
         FAST_TEST("Texture GPU resource cache publishes exact immutable generations", TestTextureGpuResourceCache),
         INTEGRATION_TEST("Scene version 5 canonical persistence", TestSceneVersionFiveCanonicalPersistence),
