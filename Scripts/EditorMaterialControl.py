@@ -49,8 +49,81 @@ class ControlError(RuntimeError):
     pass
 
 
+def _windows_owner_only(path: Path) -> bool:
+    """The 0600/0700 equivalent: owned by this user, readable and writable by this user and SYSTEM only."""
+    from ctypes import wintypes
+
+    advapi = ctypes.WinDLL("advapi32", use_last_error=True)
+    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+    pointer = ctypes.c_void_p
+    kernel.GetCurrentProcess.restype = pointer
+    kernel.CloseHandle.argtypes = [pointer]
+    kernel.LocalFree.argtypes = [pointer]
+    advapi.OpenProcessToken.argtypes = [pointer, wintypes.DWORD, ctypes.POINTER(pointer)]
+    advapi.GetTokenInformation.argtypes = [pointer, ctypes.c_int, pointer, wintypes.DWORD,
+                                           ctypes.POINTER(wintypes.DWORD)]
+    advapi.ConvertSidToStringSidW.argtypes = [pointer, ctypes.POINTER(pointer)]
+    advapi.GetAce.argtypes = [pointer, wintypes.DWORD, ctypes.POINTER(pointer)]
+    advapi.GetNamedSecurityInfoW.argtypes = [wintypes.LPCWSTR, ctypes.c_int, wintypes.DWORD,
+                                             *[ctypes.POINTER(pointer)] * 5]
+
+    def sid_text(sid: object) -> str:
+        text = pointer()
+        if not advapi.ConvertSidToStringSidW(sid, ctypes.byref(text)):
+            raise ctypes.WinError(ctypes.get_last_error())
+        try:
+            return ctypes.wstring_at(text.value)
+        finally:
+            kernel.LocalFree(text)
+
+    def token_sid(token: object, information: int) -> str:
+        buffer = ctypes.create_string_buffer(256)
+        size = wintypes.DWORD()
+        if not advapi.GetTokenInformation(token, information, buffer, len(buffer), ctypes.byref(size)):
+            raise ctypes.WinError(ctypes.get_last_error())
+        return sid_text(pointer.from_buffer(buffer).value)
+
+    token = pointer()
+    if not advapi.OpenProcessToken(kernel.GetCurrentProcess(), 0x0008, ctypes.byref(token)):  # TOKEN_QUERY
+        raise ctypes.WinError(ctypes.get_last_error())
+    try:
+        user = token_sid(token, 1)  # TokenUser
+        default_owner = token_sid(token, 4)  # TokenOwner: Administrators in an elevated process
+    finally:
+        kernel.CloseHandle(token)
+
+    owner, acl, descriptor = pointer(), pointer(), pointer()
+    result = advapi.GetNamedSecurityInfoW(str(path), 1, 0x1 | 0x4, ctypes.byref(owner), None,
+                                          ctypes.byref(acl), None, ctypes.byref(descriptor))
+    if result != 0:
+        raise ctypes.WinError(result)
+    try:
+        if not acl or sid_text(owner) not in (user, default_owner):
+            return False
+        for index in range(ctypes.c_uint16.from_address(acl.value + 4).value):  # ACL.AceCount
+            ace = pointer()
+            if not advapi.GetAce(acl, index, ctypes.byref(ace)):
+                return False
+            kind = ctypes.c_uint8.from_address(ace.value).value
+            if kind == 1:  # ACCESS_DENIED_ACE_TYPE
+                continue
+            if kind != 0 or sid_text(ace.value + 8) not in (user, "S-1-5-18"):
+                return False
+        return True
+    finally:
+        kernel.LocalFree(descriptor)
+
+
+def _is_owner_only(path: Path, status: os.stat_result) -> bool:
+    if sys.platform == "win32":  # mode bits only mirror the read-only flag there
+        return _windows_owner_only(path)
+    return not stat.S_IMODE(status.st_mode) & 0o077
+
+
 def _read_private_regular(path: Path, maximum: int) -> str:
-    flags = os.O_RDONLY
+    if sys.platform == "win32" and path.is_symlink():  # no O_NOFOLLOW there
+        raise ControlError(f"refusing symlink: {path}")
+    flags = os.O_RDONLY | getattr(os, "O_BINARY", 0)
     if hasattr(os, "O_CLOEXEC"):
         flags |= os.O_CLOEXEC
     if hasattr(os, "O_NOFOLLOW"):
@@ -67,7 +140,7 @@ def _read_private_regular(path: Path, maximum: int) -> str:
             raise ControlError(f"not a regular file: {path}")
         if hasattr(os, "geteuid") and status.st_uid != os.geteuid():
             raise ControlError(f"file is not owned by this user: {path}")
-        if stat.S_IMODE(status.st_mode) & 0o077:
+        if not _is_owner_only(path, status):
             raise ControlError(f"file is not owner-only: {path}")
         if status.st_size > maximum:
             raise ControlError(f"file exceeds {maximum} bytes: {path}")
@@ -100,7 +173,7 @@ def _validate_private_directory(path: Path) -> None:
         raise ControlError(f"not a private regular directory: {path}")
     if hasattr(os, "geteuid") and status.st_uid != os.geteuid():
         raise ControlError(f"directory is not owned by this user: {path}")
-    if stat.S_IMODE(status.st_mode) & 0o077:
+    if not _is_owner_only(path, status):
         raise ControlError(f"directory is not owner-only: {path}")
 
 
@@ -333,6 +406,9 @@ def _publish_no_replace(temporary: Path, destination: Path) -> None:
                 raise FileExistsError(destination)
             if native_error not in (errno.ENOSYS, errno.EINVAL):
                 raise OSError(native_error, os.strerror(native_error), destination)
+    if sys.platform == "win32":
+        os.rename(temporary, destination)  # never replaces an existing name on Windows
+        return
     try:
         os.link(temporary, destination, follow_symlinks=False)
         temporary.unlink()
@@ -342,7 +418,7 @@ def _publish_no_replace(temporary: Path, destination: Path) -> None:
 
 def _atomic_request(path: Path, contents: bytes) -> None:
     temporary = path.parent / f".{path.stem}.{uuid.uuid4().hex}.tmp"
-    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0)
     if hasattr(os, "O_CLOEXEC"):
         flags |= os.O_CLOEXEC
     if hasattr(os, "O_NOFOLLOW"):
@@ -357,6 +433,8 @@ def _atomic_request(path: Path, contents: bytes) -> None:
         os.close(descriptor)
     try:
         _publish_no_replace(temporary, path)
+        if sys.platform == "win32":  # a directory cannot be opened for a flush
+            return
         directory = os.open(path.parent, os.O_RDONLY)
         try:
             os.fsync(directory)

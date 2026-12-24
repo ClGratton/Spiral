@@ -6,12 +6,19 @@
 # assignment commit, immutable-material protection, and project validation.
 # It opens no window, uses no synthetic input, and never touches the default
 # project: every project file lives under a temporary directory.
+# On Windows run it through Scripts/TestEditorFabImport.ps1.
 set -euo pipefail
 export PYTHONDONTWRITEBYTECODE=1
 
 script_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 repo_root="$(cd -- "$script_dir/.." && pwd)"
 editor="${1:-$repo_root/bin/Debug-linux-x86_64-gmake/Editor/Editor}"
+windows=0
+case "$(uname -s)" in MINGW*|MSYS*) windows=1 ;; esac
+if [[ "$windows" == 1 ]]; then
+    # Python prints CRLF there, and $(...) would keep the carriage return.
+    python3() { command python3 "$@" | tr -d '\r'; }
+fi
 
 if [[ ! -x "$editor" ]]; then
     echo "Editor executable is missing or not executable: $editor" >&2
@@ -20,6 +27,7 @@ fi
 python3 "$script_dir/EditorMaterialControl.py" --help >/dev/null
 
 smoke_root="$(mktemp -d "${TMPDIR:-/tmp}/spiral-fab-import.XXXXXX")"
+[[ "$windows" == 0 ]] || smoke_root="$(cygpath -m "$smoke_root")"
 out="$smoke_root/receipts"
 mkdir -p "$out"
 live_process=""
@@ -78,9 +86,12 @@ def png(seed: int = 0, corrupt_crc: bool = False) -> bytes:
         body = kind + data
         return struct.pack(">I", len(data)) + body + struct.pack(">I", zlib.crc32(body) & 0xFFFFFFFF)
 
-    rgba = bytes([10 + seed, 20, 30, 255, 40, 50, 60, 255, 70, 80, 90, 255, 100, 110, 120, 255])
-    raw = b"".join(b"\x00" + rgba[row * 8:(row + 1) * 8] for row in range(2))
-    data = (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", 2, 2, 8, 6, 0, 0, 0))
+    # An orange and blue checkerboard, so a capture shows whether the texture arrived.
+    size = 64
+    colors = (bytes([240 + seed, 120, 20, 255]), bytes([20, 60, 200, 255]))
+    raw = b"".join(b"\x00" + b"".join(colors[(row // 16 + column // 16) % 2] for column in range(size))
+                   for row in range(size))
+    data = (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", size, size, 8, 6, 0, 0, 0))
             + chunk(b"IDAT", zlib.compress(raw)) + chunk(b"IEND", b""))
     if corrupt_crc:
         data = bytearray(data)
@@ -90,11 +101,23 @@ def png(seed: int = 0, corrupt_crc: bool = False) -> bytes:
 
 
 def geometry() -> bytes:
-    positions = [0, 0, 0, 1, 0, 0, 1, 1, 0, 0, 1, 0]
-    normals = [0, 0, 1, 0, 0, 1, 0, 0, 1, 0, 0, 1]
-    uvs = [0, 0, 1, 0, 1, 1, 0, 1]
-    return (struct.pack("<12f", *positions) + struct.pack("<12f", *normals)
-            + struct.pack("<8f", *uvs) + struct.pack("<6H", 0, 1, 2, 0, 2, 3))
+    # A unit cube with four vertices per face: 24 vertices, 12 triangles.
+    positions, normals, uvs, indices = [], [], [], []
+    for axis in range(3):
+        for sign in (1, -1):
+            normal = [0, 0, 0]
+            normal[axis] = sign
+            u, v = [0, 0, 0], [0, 0, 0]
+            u[(axis + 1) % 3] = sign  # u x v = normal, so every face winds outwards
+            v[(axis + 2) % 3] = 1
+            base = len(positions) // 3
+            for s, t in ((-1, -1), (1, -1), (1, 1), (-1, 1)):
+                positions += [0.5 * (normal[k] + s * u[k] + t * v[k]) for k in range(3)]
+                normals += normal
+                uvs += [(s + 1) / 2, (1 - t) / 2]
+            indices += [base + corner for corner in (0, 1, 2, 0, 2, 3)]
+    return (struct.pack("<72f", *positions) + struct.pack("<72f", *normals)
+            + struct.pack("<48f", *uvs) + struct.pack("<36H", *indices))
 
 
 def glb(seed: int = 0, corrupt_png: bool = False) -> bytes:
@@ -109,16 +132,16 @@ def glb(seed: int = 0, corrupt_png: bool = False) -> bytes:
                                                 "metallicFactor": 0.5, "roughnessFactor": 0.5}}],
         "textures": [{"source": 0}], "images": [{"bufferView": 4, "mimeType": "image/png"}],
         "accessors": [
-            {"bufferView": 0, "componentType": 5126, "count": 4, "type": "VEC3"},
-            {"bufferView": 1, "componentType": 5126, "count": 4, "type": "VEC3"},
-            {"bufferView": 2, "componentType": 5126, "count": 4, "type": "VEC2"},
-            {"bufferView": 3, "componentType": 5123, "count": 6, "type": "SCALAR"}],
+            {"bufferView": 0, "componentType": 5126, "count": 24, "type": "VEC3"},
+            {"bufferView": 1, "componentType": 5126, "count": 24, "type": "VEC3"},
+            {"bufferView": 2, "componentType": 5126, "count": 24, "type": "VEC2"},
+            {"bufferView": 3, "componentType": 5123, "count": 36, "type": "SCALAR"}],
         "bufferViews": [
-            {"buffer": 0, "byteOffset": 0, "byteLength": 48},
-            {"buffer": 0, "byteOffset": 48, "byteLength": 48},
-            {"buffer": 0, "byteOffset": 96, "byteLength": 32},
-            {"buffer": 0, "byteOffset": 128, "byteLength": 12},
-            {"buffer": 0, "byteOffset": 140, "byteLength": len(image)}],
+            {"buffer": 0, "byteOffset": 0, "byteLength": 288},
+            {"buffer": 0, "byteOffset": 288, "byteLength": 288},
+            {"buffer": 0, "byteOffset": 576, "byteLength": 192},
+            {"buffer": 0, "byteOffset": 768, "byteLength": 72},
+            {"buffer": 0, "byteOffset": 840, "byteLength": len(image)}],
         "buffers": [{"byteLength": len(binary)}],
     }
     text = json.dumps(document, separators=(",", ":")).encode("ascii")
@@ -214,6 +237,12 @@ project_dir="$smoke_root/project"
 project="$project_dir/fabtest.spiralproject"
 export XDG_CACHE_HOME="$smoke_root/cache"
 export XDG_DATA_HOME="$smoke_root/data"
+if [[ "$windows" == 1 ]]; then
+    # Windows keeps the staging root under the local application data directory.
+    mkdir -p "$XDG_CACHE_HOME"
+    LOCALAPPDATA="$(cygpath -w "$XDG_CACHE_HOME")"
+    export LOCALAPPDATA
+fi
 staging_root="$XDG_CACHE_HOME/Spiral/FabStaging"
 
 fingerprint() { python3 "$smoke_root/fingerprint.py" "$project_dir" "$project" "$1"; }
@@ -341,7 +370,7 @@ inbox_put good.glb
 ok fa-03-select select-fab-package --inbox-name good.glb --kind glb
 job="$(val fa-03-select 'd["fab"]["jobId"]')"
 ok fa-04-await wait-fab-state --state AwaitingProvenance Failed --expected-job-id "$job"
-expect fa-04-await 'd["fab"]["state"] == "AwaitingProvenance" and d["fab"]["summary"]["triangles"] == 2' "summary"
+expect fa-04-await 'd["fab"]["state"] == "AwaitingProvenance" and d["fab"]["summary"]["triangles"] == 12' "summary"
 # The licence-kind gate through the typed action: a legacy Unreal Marketplace (UE-only) declaration is
 # stored but refused at confirmation with its own token, even with its reviewed digest, and a
 # Reference-Only declaration is refused by the helper before it reaches the mailbox.
@@ -469,7 +498,13 @@ inbox_put truncated.zip
 rejected fb-36-select-truncated intake_rejected_incomplete_zip select-fab-package --inbox-name truncated.zip --kind zip
 inbox_put notes.txt
 rejected fb-37-select-notes intake_rejected_unrecognized_content select-fab-package --inbox-name notes.txt --kind glb
-ln -s /etc/passwd "$control_dir/fab-inbox/link.glb"
+if [[ "$windows" == 1 ]]; then
+    # Symbolic links need a privilege there; a junction is the link any user can plant.
+    python3 -c 'import _winapi, sys; _winapi.CreateJunction(sys.argv[1], sys.argv[2])' \
+        "$(cygpath -w "$fixtures/package")" "$(cygpath -w "$control_dir/fab-inbox")\\link.glb"
+else
+    ln -s /etc/passwd "$control_dir/fab-inbox/link.glb"
+fi
 rejected fb-38-select-symlink intake_rejected_not_regular_object select-fab-package --inbox-name link.glb --kind glb
 inbox_put good.glb
 rejected fb-39-select-wrong-kind source_kind_mismatch select-fab-package --inbox-name good.glb --kind zip
@@ -492,7 +527,7 @@ session = helper._parse_session(control_dir)
 
 def raw(identifier, action, extra, expected_reason):
     lines = [helper.REQUEST_HEADER, f'RequestId "{identifier}"', f'SessionId "{session["session_id"]}"',
-             f'ProjectPath "{session["project_path"]}"', f"Action {action}", *extra]
+             f'ProjectPath {helper._quote(session["project_path"])}', f"Action {action}", *extra]
     # A request the parser refuses never reaches an action, so its receipt says Unknown.
     parser_level = expected_reason in ("unknown_field", "invalid_duplicate_or_oversized_attribution_text")
     receipt = helper._submit_request(control_dir, session, identifier,
@@ -510,16 +545,47 @@ raw("fb-45-attribution-cap", "SetFabProvenance",
      'VersionOrDownloadLabel "v"', "LicenseFamily CC-BY", "LicenseTier NotApplicable",
      'AttributionText "' + "a" * 2049 + '"', "NoAI Unknown", "GeneratedWithAI Unknown",
      "RawSourcePolicy ExcludedFromProject"], "invalid_duplicate_or_oversized_attribution_text")
+
+if sys.platform == "win32":
+    # A request that other accounts may read is refused by the Editor, and by the helper.
+    import subprocess
+    import time
+
+    request = control_dir / "requests" / ".open.tmp"
+    request.write_text("x")
+    helper._read_private_regular(request, 16)
+    subprocess.run(["icacls", str(request), "/grant", "*S-1-1-0:R"], check=True, stdout=subprocess.DEVNULL)
+    try:
+        helper._read_private_regular(request, 16)
+        raise AssertionError("the helper read a file that is open to everyone")
+    except helper.ControlError as error:
+        assert "not owner-only" in str(error), error
+    request.rename(control_dir / "requests" / "fb-46a-open-request.request")
+    response = control_dir / "responses" / "fb-46a-open-request.response"
+    deadline = time.monotonic() + 10
+    while not response.exists() and time.monotonic() < deadline:
+        time.sleep(0.02)
+    assert 'Reason "request_permissions_not_owner_only"' in helper._read_private_regular(response, 65536)
 PY
 client_refused fb-46-attribution-client "attribution text exceeds the 2048-byte mailbox cap" set-fab-provenance \
     --expected-job-id 1 "${provenance_args[@]}" --attribution-text "$(python3 -c 'print("a" * 2049)')"
 
 # A package folder is a valid intake kind too (copied into the inbox as a directory).
 cp -r -- "$fixtures/package" "$control_dir/fab-inbox/package"
+if [[ "$windows" == 1 ]]; then
+    # What Explorer leaves on every file it extracts from a downloaded archive.
+    python3 - "$control_dir/fab-inbox/package" <<'PY'
+import sys
+from pathlib import Path
+
+for entry in Path(sys.argv[1]).iterdir():
+    Path(f"{entry}:Zone.Identifier").write_bytes(b"[ZoneTransfer]\r\nZoneId=3\r\n")
+PY
+fi
 ok fb-47-select-directory select-fab-package --inbox-name package --kind directory
 job="$(val fb-47-select-directory 'd["fab"]["jobId"]')"
 ok fb-48-directory-await wait-fab-state --state AwaitingProvenance Failed --expected-job-id "$job"
-expect fb-48-directory-await 'd["fab"]["state"] == "AwaitingProvenance" and d["fab"]["sourceKind"] == "directory" and d["fab"]["summary"]["triangles"] == 2 and d["fab"]["sourceSha256"] == d["fab"]["expandedTreeSha256"]' "directory package summary"
+expect fb-48-directory-await 'd["fab"]["state"] == "AwaitingProvenance" and d["fab"]["sourceKind"] == "directory" and d["fab"]["summary"]["triangles"] == 12 and d["fab"]["sourceSha256"] == d["fab"]["expandedTreeSha256"]' "directory package summary"
 ok fb-49-directory-cancel cancel-fab-import --expected-job-id "$job"
 ok fb-49-directory-cancelled wait-fab-state --state Cancelled --expected-job-id "$job"
 ok fb-49-directory-dismiss dismiss-fab-import --expected-job-id "$job"
