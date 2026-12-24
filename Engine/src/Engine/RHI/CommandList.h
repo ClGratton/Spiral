@@ -48,6 +48,65 @@ namespace Engine::RHI
         bool ClearDepth = true;
     };
 
+    // Exactly one of the two is set.
+    struct ComputeStorageBinding
+    {
+        Texture* StorageTexture = nullptr;
+        Buffer* StorageBuffer = nullptr;
+    };
+
+    // One self-contained compute dispatch. Sampled textures (t0..) are in
+    // ShaderResource; storage (u0..) and the indirect arguments are in
+    // UnorderedAccess. The states are the same before and after the call.
+    struct ComputeDispatch
+    {
+        Pipeline* ComputePipeline = nullptr;
+        std::vector<Texture*> SampledTextures;
+        std::vector<ComputeStorageBinding> Storage;
+        u32 GroupCount[3] { 1, 1, 1 };
+        // Three u32 group counts at offset zero, replacing GroupCount. The buffer
+        // cannot also be bound as storage in the same dispatch.
+        Buffer* IndirectArguments = nullptr;
+    };
+
+    inline bool IsValidComputeDispatch(const ComputeDispatch& dispatch)
+    {
+        if (!dispatch.ComputePipeline || !IsValidComputePipeline(dispatch.ComputePipeline->GetDescription()))
+            return false;
+        const Shader* shader = dispatch.ComputePipeline->GetDescription().ComputeShader;
+        if (dispatch.SampledTextures.size() != CountComputeBindings(shader, 't')
+            || dispatch.Storage.size() != CountComputeBindings(shader, 'u'))
+            return false;
+        const auto has = [](auto usage, auto flag) { return (static_cast<u32>(usage) & static_cast<u32>(flag)) != 0; };
+        for (const Texture* texture : dispatch.SampledTextures)
+            if (!texture || texture->GetDescription().SampleCount != 1
+                || !has(texture->GetDescription().Usage, TextureUsage::ShaderResource))
+                return false;
+        for (size_t index = 0; index < dispatch.Storage.size(); ++index)
+        {
+            const ComputeStorageBinding& binding = dispatch.Storage[index];
+            const bool wantsTexture = IsStorageTextureBinding(*FindComputeBinding(shader, 'u', static_cast<u32>(index)));
+            if ((binding.StorageTexture != nullptr) != wantsTexture || (binding.StorageBuffer != nullptr) == wantsTexture)
+                return false;
+            if (wantsTexture)
+            {
+                if (!has(binding.StorageTexture->GetDescription().Usage, TextureUsage::UnorderedAccess))
+                    return false;
+                for (const Texture* texture : dispatch.SampledTextures)
+                    if (texture == binding.StorageTexture)
+                        return false;
+            }
+            else if (!has(binding.StorageBuffer->GetDescription().Usage, BufferUsage::Storage)
+                || binding.StorageBuffer == dispatch.IndirectArguments)
+                return false;
+        }
+        if (dispatch.IndirectArguments)
+            return has(dispatch.IndirectArguments->GetDescription().Usage, BufferUsage::IndirectArgs)
+                && has(dispatch.IndirectArguments->GetDescription().Usage, BufferUsage::Storage)
+                && dispatch.IndirectArguments->GetDescription().SizeBytes >= 3 * sizeof(u32);
+        return dispatch.GroupCount[0] != 0 && dispatch.GroupCount[1] != 0 && dispatch.GroupCount[2] != 0;
+    }
+
     class CommandList
     {
     public:
@@ -153,6 +212,13 @@ namespace Engine::RHI
             (void)destination; (void)source; return false;
         }
         virtual void DrawIndexed(u32 indexCount, u32 instanceCount, u32 startIndex, int baseVertex, u32 startInstance) = 0;
+        // Sees every earlier compute write in this list. It replaces the bound
+        // graphics pipeline, so set that again before the next draw.
+        virtual bool Dispatch(const ComputeDispatch& dispatch)
+        {
+            (void)dispatch;
+            return false;
+        }
         // False rejects the operation before an adapter records native work.
         virtual bool ResetQueryPool(QueryPool& queryPool, u32 firstQuery, u32 queryCount) = 0;
         virtual bool WriteTimestamp(QueryPool& queryPool, u32 queryIndex) = 0;

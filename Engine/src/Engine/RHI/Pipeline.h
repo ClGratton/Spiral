@@ -248,6 +248,8 @@ namespace Engine::RHI
         PipelineType Type = PipelineType::Graphics;
         Shader* VertexShader = nullptr;
         Shader* PixelShader = nullptr;
+        // Compute pipelines use only this shader; the graphics fields stay at their defaults.
+        Shader* ComputeShader = nullptr;
         std::vector<VertexInputAttribute> VertexInputs;
         // The currently admitted portable layout is one interleaved per-vertex
         // stream in slot zero. Empty-input pipelines use zero; every nonempty
@@ -351,6 +353,44 @@ namespace Engine::RHI
             ? IsValidFixedReadOnlyStructuredBufferPipeline(description)
             : !HasFixedStructuredBufferReflectionCandidate(
                 description.VertexShader, description.PixelShader);
+    }
+
+    // The shader's reflected 't' (sampled texture) or 'u' (storage) register, if declared.
+    inline const ShaderReflectionBinding* FindComputeBinding(const Shader* shader, char kind, u32 shaderRegister)
+    {
+        if (shader)
+            for (const ShaderReflectionBinding& binding : shader->GetDescription().Reflection)
+                if (binding.Kind == kind && binding.Register == shaderRegister)
+                    return &binding;
+        return nullptr;
+    }
+
+    inline u32 CountComputeBindings(const Shader* shader, char kind)
+    {
+        u32 count = 0;
+        while (FindComputeBinding(shader, kind, count))
+            ++count;
+        return count;
+    }
+
+    inline bool IsStorageTextureBinding(const ShaderReflectionBinding& binding)
+    {
+        return binding.Kind == 'u' && binding.ResourceKind.find("Texture") != std::string::npos;
+    }
+
+    // Compute layouts come from reflection: single resources in space zero, with
+    // consecutive t and u registers from zero, and no constant buffers or samplers.
+    inline bool IsValidComputePipeline(const PipelineDescription& description)
+    {
+        const Shader* shader = description.ComputeShader;
+        if (description.Type != PipelineType::Compute || !shader || description.VertexShader || description.PixelShader
+            || shader->GetDescription().Stage != ShaderStage::Compute || CountComputeBindings(shader, 'u') == 0)
+            return false;
+        for (const ShaderReflectionBinding& binding : shader->GetDescription().Reflection)
+            if ((binding.Kind != 't' && binding.Kind != 'u') || binding.Space != 0 || binding.Count != 1)
+                return false;
+        return CountComputeBindings(shader, 't') + CountComputeBindings(shader, 'u')
+            == shader->GetDescription().Reflection.size();
     }
 
     class Pipeline

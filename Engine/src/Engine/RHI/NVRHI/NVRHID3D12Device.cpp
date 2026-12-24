@@ -316,13 +316,16 @@ namespace Engine::RHI
                 bufferDesc.SampleDesc.Count = 1;
                 bufferDesc.SampleDesc.Quality = 0;
                 bufferDesc.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
-                bufferDesc.Flags = D3D12_RESOURCE_FLAG_NONE;
+                const bool storage = m_Description.CpuAccess == BufferCpuAccess::None
+                    && HasBufferUsage(m_Description.Usage, BufferUsage::Storage);
+                bufferDesc.Flags = storage ? D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS : D3D12_RESOURCE_FLAG_NONE;
 
                 const HRESULT result = device->CreateCommittedResource(
                     &heapProperties,
                     D3D12_HEAP_FLAG_NONE,
                     &bufferDesc,
-                    GetInitialState(),
+                    // D3D12 creates default-heap buffers in COMMON and promotes them on first use.
+                    storage ? D3D12_RESOURCE_STATE_COMMON : GetInitialState(),
                     nullptr,
                     IID_PPV_ARGS(&m_Resource));
 
@@ -648,6 +651,73 @@ namespace Engine::RHI
             {
             }
 
+            // Descriptors of the last dispatch. The resources are held so that a later
+            // allocation at the same address cannot match a stale descriptor.
+            struct ComputeDescriptors
+            {
+                std::vector<ComPtr<ID3D12Resource>> Resources;
+                ComPtr<ID3D12DescriptorHeap> Heap;
+            };
+            ComputeDescriptors& GetComputeDescriptors() { return m_ComputeDescriptors; }
+            ID3D12CommandSignature* GetDispatchSignature() const { return m_DispatchSignature.Get(); }
+
+            bool InitializeCompute(ID3D12Device* device)
+            {
+                const NVRHID3D12ShaderNativeHandles shader = GetNVRHID3D12ShaderNativeHandles(*m_Description.ComputeShader);
+                if (!device || !shader.Bytecode || shader.BytecodeSize == 0)
+                    return false;
+                std::vector<D3D12_DESCRIPTOR_RANGE> ranges;
+                UINT offset = 0;
+                for (const char kind : { 't', 'u' })
+                {
+                    const UINT count = CountComputeBindings(m_Description.ComputeShader, kind);
+                    if (count == 0)
+                        continue;
+                    D3D12_DESCRIPTOR_RANGE range {};
+                    range.RangeType = kind == 't' ? D3D12_DESCRIPTOR_RANGE_TYPE_SRV : D3D12_DESCRIPTOR_RANGE_TYPE_UAV;
+                    range.NumDescriptors = count;
+                    range.OffsetInDescriptorsFromTableStart = offset;
+                    ranges.push_back(range);
+                    offset += count;
+                }
+                D3D12_ROOT_PARAMETER table {};
+                table.ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
+                table.DescriptorTable = { static_cast<UINT>(ranges.size()), ranges.data() };
+                table.ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
+                D3D12_ROOT_SIGNATURE_DESC rootDescription {};
+                rootDescription.NumParameters = 1;
+                rootDescription.pParameters = &table;
+                ComPtr<ID3DBlob> blob;
+                ComPtr<ID3DBlob> errors;
+                HRESULT result = D3D12SerializeRootSignature(&rootDescription, D3D_ROOT_SIGNATURE_VERSION_1, &blob, &errors);
+                if (SUCCEEDED(result))
+                    result = device->CreateRootSignature(0, blob->GetBufferPointer(), blob->GetBufferSize(), IID_PPV_ARGS(&m_RootSignature));
+                if (SUCCEEDED(result))
+                {
+                    D3D12_COMPUTE_PIPELINE_STATE_DESC pipeline {};
+                    pipeline.pRootSignature = m_RootSignature.Get();
+                    pipeline.CS = { shader.Bytecode, static_cast<SIZE_T>(shader.BytecodeSize) };
+                    result = device->CreateComputePipelineState(&pipeline, IID_PPV_ARGS(&m_PipelineState));
+                }
+                if (SUCCEEDED(result))
+                {
+                    D3D12_INDIRECT_ARGUMENT_DESC argument {};
+                    argument.Type = D3D12_INDIRECT_ARGUMENT_TYPE_DISPATCH;
+                    D3D12_COMMAND_SIGNATURE_DESC signature {};
+                    signature.ByteStride = sizeof(D3D12_DISPATCH_ARGUMENTS);
+                    signature.NumArgumentDescs = 1;
+                    signature.pArgumentDescs = &argument;
+                    result = device->CreateCommandSignature(&signature, nullptr, IID_PPV_ARGS(&m_DispatchSignature));
+                }
+                if (FAILED(result))
+                {
+                    Log::Error("Could not create D3D12 RHI compute pipeline '", m_Description.DebugName, "': ", HResultToString(result));
+                    return false;
+                }
+                m_PipelineState->SetName(Utf8ToWide(m_Description.DebugName).c_str());
+                return true;
+            }
+
             bool Initialize(ID3D12Device* device)
             {
                 if (!device || m_Description.Type != PipelineType::Graphics || !m_Description.VertexShader || !m_Description.PixelShader)
@@ -908,6 +978,8 @@ namespace Engine::RHI
 
         private:
             PipelineDescription m_Description;
+            ComputeDescriptors m_ComputeDescriptors;
+            ComPtr<ID3D12CommandSignature> m_DispatchSignature;
             ComPtr<ID3D12RootSignature> m_RootSignature;
             ComPtr<ID3D12PipelineState> m_PipelineState;
         };
@@ -1857,6 +1929,136 @@ namespace Engine::RHI
                 return true;
             }
 
+            bool Dispatch(const ComputeDispatch& dispatch) override
+            {
+                auto* pipeline = dynamic_cast<NVRHID3D12Pipeline*>(dispatch.ComputePipeline);
+                if (!m_CommandList || !m_Device || m_State != State::Recording || !pipeline || !IsValidComputeDispatch(dispatch)
+                    || !m_OwnershipTracker || !m_TextureOwnershipTracker)
+                    return false;
+                std::vector<ComPtr<ID3D12Resource>> resources;
+                const auto addTexture = [&](Texture* texture, D3D12_RESOURCE_STATES state)
+                {
+                    auto* native = dynamic_cast<NVRHID3D12Texture*>(texture);
+                    if (!native || !native->GetResource() || !m_TextureOwnershipTracker->CanUse(native) || GetTextureState(*native) != state)
+                        return false;
+                    resources.emplace_back(native->GetResource());
+                    return true;
+                };
+                const auto findBuffer = [&](Buffer* buffer) -> NVRHID3D12Buffer*
+                {
+                    auto* native = dynamic_cast<NVRHID3D12Buffer*>(buffer);
+                    return native && native->GetResource() && m_OwnershipTracker->CanUse(native)
+                        && GetBufferState(*native) == D3D12_RESOURCE_STATE_UNORDERED_ACCESS ? native : nullptr;
+                };
+                for (Texture* texture : dispatch.SampledTextures)
+                    if (!addTexture(texture, ConvertResourceState(ResourceState::ShaderResource)))
+                        return false;
+                for (const ComputeStorageBinding& binding : dispatch.Storage)
+                {
+                    if (binding.StorageTexture)
+                    {
+                        if (!addTexture(binding.StorageTexture, D3D12_RESOURCE_STATE_UNORDERED_ACCESS))
+                            return false;
+                        continue;
+                    }
+                    NVRHID3D12Buffer* native = findBuffer(binding.StorageBuffer);
+                    if (!native)
+                        return false;
+                    resources.emplace_back(native->GetResource());
+                }
+                NVRHID3D12Buffer* indirect = dispatch.IndirectArguments ? findBuffer(dispatch.IndirectArguments) : nullptr;
+                if (dispatch.IndirectArguments && !indirect)
+                    return false;
+
+                auto& descriptors = pipeline->GetComputeDescriptors();
+                if (!descriptors.Heap || descriptors.Resources != resources)
+                {
+                    D3D12_DESCRIPTOR_HEAP_DESC heapDescription {};
+                    heapDescription.Type = D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV;
+                    heapDescription.NumDescriptors = static_cast<UINT>(resources.size());
+                    heapDescription.Flags = D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE;
+                    ComPtr<ID3D12DescriptorHeap> heap;
+                    if (FAILED(m_Device->CreateDescriptorHeap(&heapDescription, IID_PPV_ARGS(&heap))))
+                        return false;
+                    const UINT increment = m_Device->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
+                    D3D12_CPU_DESCRIPTOR_HANDLE handle = heap->GetCPUDescriptorHandleForHeapStart();
+                    for (Texture* texture : dispatch.SampledTextures)
+                    {
+                        D3D12_SHADER_RESOURCE_VIEW_DESC view {};
+                        view.Format = TextureShaderResourceFormat(texture->GetDescription().TextureFormat);
+                        view.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D;
+                        view.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
+                        view.Texture2D.MipLevels = texture->GetDescription().MipLevels;
+                        m_Device->CreateShaderResourceView(dynamic_cast<NVRHID3D12Texture*>(texture)->GetResource(), &view, handle);
+                        handle.ptr += increment;
+                    }
+                    for (const ComputeStorageBinding& binding : dispatch.Storage)
+                    {
+                        D3D12_UNORDERED_ACCESS_VIEW_DESC view {};
+                        ID3D12Resource* resource = nullptr;
+                        if (binding.StorageTexture)
+                        {
+                            resource = dynamic_cast<NVRHID3D12Texture*>(binding.StorageTexture)->GetResource();
+                            view.Format = ConvertFormat(binding.StorageTexture->GetDescription().TextureFormat);
+                            view.ViewDimension = D3D12_UAV_DIMENSION_TEXTURE2D;
+                        }
+                        else
+                        {
+                            // Stride zero is a byte-address buffer; anything else is structured.
+                            const BufferDescription& buffer = binding.StorageBuffer->GetDescription();
+                            resource = dynamic_cast<NVRHID3D12Buffer*>(binding.StorageBuffer)->GetResource();
+                            const bool raw = buffer.StrideBytes == 0;
+                            view.Format = raw ? DXGI_FORMAT_R32_TYPELESS : DXGI_FORMAT_UNKNOWN;
+                            view.ViewDimension = D3D12_UAV_DIMENSION_BUFFER;
+                            view.Buffer.NumElements = static_cast<UINT>(buffer.SizeBytes / (raw ? 4 : buffer.StrideBytes));
+                            view.Buffer.StructureByteStride = buffer.StrideBytes;
+                            view.Buffer.Flags = raw ? D3D12_BUFFER_UAV_FLAG_RAW : D3D12_BUFFER_UAV_FLAG_NONE;
+                        }
+                        m_Device->CreateUnorderedAccessView(resource, nullptr, &view, handle);
+                        handle.ptr += increment;
+                    }
+                    descriptors.Resources = resources;
+                    descriptors.Heap = std::move(heap);
+                }
+
+                D3D12_RESOURCE_BARRIER uavBarrier {};
+                uavBarrier.Type = D3D12_RESOURCE_BARRIER_TYPE_UAV;
+                m_CommandList->ResourceBarrier(1, &uavBarrier);
+                ID3D12DescriptorHeap* heaps[] { descriptors.Heap.Get() };
+                m_CommandList->SetDescriptorHeaps(1, heaps);
+                m_CommandList->SetComputeRootSignature(pipeline->GetRootSignature());
+                m_CommandList->SetPipelineState(pipeline->GetPipelineState());
+                m_CommandList->SetComputeRootDescriptorTable(0, descriptors.Heap->GetGPUDescriptorHandleForHeapStart());
+                if (indirect)
+                {
+                    D3D12_RESOURCE_BARRIER barrier {};
+                    barrier.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+                    barrier.Transition.pResource = indirect->GetResource();
+                    barrier.Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
+                    barrier.Transition.StateBefore = D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
+                    barrier.Transition.StateAfter = D3D12_RESOURCE_STATE_INDIRECT_ARGUMENT;
+                    m_CommandList->ResourceBarrier(1, &barrier);
+                    m_CommandList->ExecuteIndirect(pipeline->GetDispatchSignature(), 1, indirect->GetResource(), 0, nullptr, 0);
+                    std::swap(barrier.Transition.StateBefore, barrier.Transition.StateAfter);
+                    m_CommandList->ResourceBarrier(1, &barrier);
+                    resources.emplace_back(indirect->GetResource());
+                    m_UsedBuffers.push_back(dispatch.IndirectArguments);
+                }
+                else
+                    m_CommandList->Dispatch(dispatch.GroupCount[0], dispatch.GroupCount[1], dispatch.GroupCount[2]);
+
+                for (const ComputeStorageBinding& binding : dispatch.Storage)
+                    if (binding.StorageBuffer)
+                        m_UsedBuffers.push_back(binding.StorageBuffer);
+                m_RetainedSrvHeaps.push_back(descriptors.Heap);
+                m_RetainedFixedTextureResources.insert(m_RetainedFixedTextureResources.end(), resources.begin(), resources.end());
+                m_ActivePipeline = nullptr;
+                m_TableBindingActive = false;
+                m_FixedBindingActive = false;
+                m_StructuredBufferBindingActive = false;
+                return true;
+            }
+
             void DrawIndexed(u32 indexCount, u32 instanceCount, u32 startIndex, int baseVertex, u32 startInstance) override
             {
                 if (m_State == State::Recording && m_CommandList && m_ActivePipeline
@@ -2247,6 +2449,14 @@ namespace Engine::RHI
 
             Scope<Pipeline> CreatePipeline(const PipelineDescription& description) override
             {
+                if (description.Type == PipelineType::Compute)
+                {
+                    if (!IsValidComputePipeline(description)) return nullptr;
+                    Scope<NVRHID3D12Pipeline> compute = CreateScope<NVRHID3D12Pipeline>(description);
+                    if (!compute->InitializeCompute(m_Device.Get()))
+                        return nullptr;
+                    return compute;
+                }
                 if (!IsValidVertexInputLayout(description)) return nullptr;
                 if (!IsValidGraphicsOutputContract(description)) return nullptr;
                 if (description.SampledTextureTable && !IsValidSampledTextureTablePipeline(description)) return nullptr;

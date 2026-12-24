@@ -52,6 +52,7 @@ namespace Engine::RHI
                 case Format::BC5Unorm: return nvrhi::Format::BC5_UNORM;
                 case Format::BC7Unorm: return nvrhi::Format::BC7_UNORM;
                 case Format::BC7UnormSrgb: return nvrhi::Format::BC7_UNORM_SRGB;
+                case Format::R32Uint: return nvrhi::Format::R32_UINT;
                 case Format::D32Float: return nvrhi::Format::D32;
                 default: return nvrhi::Format::UNKNOWN;
             }
@@ -89,6 +90,7 @@ namespace Engine::RHI
             {
                 case ShaderStage::Vertex: return nvrhi::ShaderType::Vertex;
                 case ShaderStage::Pixel: return nvrhi::ShaderType::Pixel;
+                case ShaderStage::Compute: return nvrhi::ShaderType::Compute;
                 default: return nvrhi::ShaderType::None;
             }
         }
@@ -296,6 +298,28 @@ namespace Engine::RHI
             nvrhi::FramebufferInfo m_FramebufferInfo;
             Ref<VulkanSampledTextureTableState> m_SampledTextureTableState;
             bool m_SampledTextureTableReuseReported = false;
+        };
+
+        class VulkanComputePipeline final : public Pipeline
+        {
+        public:
+            VulkanComputePipeline(PipelineDescription description, nvrhi::BindingLayoutHandle layout,
+                nvrhi::ComputePipelineHandle pipeline)
+                : m_Description(std::move(description)), m_Layout(std::move(layout)), m_Pipeline(std::move(pipeline)) {}
+            const PipelineDescription& GetDescription() const override { return m_Description; }
+            nvrhi::IComputePipeline* Native() const { return m_Pipeline; }
+            // Reuses the last binding set, which keeps its own resources alive.
+            nvrhi::BindingSetHandle GetBindingSet(nvrhi::IDevice* device, const nvrhi::BindingSetDesc& description)
+            {
+                if (!m_BindingSet || *m_BindingSet->getDesc() != description)
+                    m_BindingSet = device->createBindingSet(description, m_Layout);
+                return m_BindingSet;
+            }
+        private:
+            PipelineDescription m_Description;
+            nvrhi::BindingLayoutHandle m_Layout;
+            nvrhi::ComputePipelineHandle m_Pipeline;
+            nvrhi::BindingSetHandle m_BindingSet;
         };
 
         struct VulkanTimestampQueryState
@@ -879,6 +903,63 @@ namespace Engine::RHI
                     StageBufferState(*nativeSource, ResourceState::CopySource);
                 return true;
             }
+            bool Dispatch(const ComputeDispatch& dispatch) override
+            {
+                auto* pipeline = dynamic_cast<VulkanComputePipeline*>(dispatch.ComputePipeline);
+                if (m_State != State::Recording || !pipeline || !IsValidComputeDispatch(dispatch)) return false;
+                nvrhi::BindingSetDesc bindings;
+                for (u32 slot = 0; slot < dispatch.SampledTextures.size(); ++slot)
+                {
+                    auto* texture = dynamic_cast<VulkanTexture*>(dispatch.SampledTextures[slot]);
+                    if (!texture || !CanUseTexture(texture) || GetTextureState(*texture) != ResourceState::ShaderResource) return false;
+                    TrackTexture(*texture);
+                    bindings.bindings.push_back(nvrhi::BindingSetItem::Texture_SRV(slot, texture->Native()));
+                }
+                const auto trackBuffer = [&](Buffer* resource) -> VulkanBuffer*
+                {
+                    auto* buffer = dynamic_cast<VulkanBuffer*>(resource);
+                    if (!buffer || !CanUseBuffer(buffer) || GetBufferState(*buffer) != ResourceState::UnorderedAccess) return nullptr;
+                    if (std::find(m_UsedBuffers.begin(), m_UsedBuffers.end(), resource) == m_UsedBuffers.end())
+                    {
+                        m_List->beginTrackingBufferState(buffer->Native(), nvrhi::ResourceStates::UnorderedAccess);
+                        m_UsedBuffers.push_back(buffer);
+                    }
+                    return buffer;
+                };
+                for (u32 slot = 0; slot < dispatch.Storage.size(); ++slot)
+                {
+                    if (auto* texture = dynamic_cast<VulkanTexture*>(dispatch.Storage[slot].StorageTexture))
+                    {
+                        if (!CanUseTexture(texture) || GetTextureState(*texture) != ResourceState::UnorderedAccess) return false;
+                        TrackTexture(*texture);
+                        bindings.bindings.push_back(nvrhi::BindingSetItem::Texture_UAV(slot, texture->Native()));
+                        continue;
+                    }
+                    VulkanBuffer* buffer = trackBuffer(dispatch.Storage[slot].StorageBuffer);
+                    if (!buffer) return false;
+                    bindings.bindings.push_back(nvrhi::BindingSetItem::RawBuffer_UAV(slot, buffer->Native()));
+                }
+                VulkanBuffer* indirect = dispatch.IndirectArguments ? trackBuffer(dispatch.IndirectArguments) : nullptr;
+                if (dispatch.IndirectArguments && !indirect) return false;
+                const nvrhi::BindingSetHandle set = pipeline->GetBindingSet(m_Device, bindings);
+                if (!set) return false;
+                nvrhi::ComputeState state;
+                state.setPipeline(pipeline->Native()).addBindingSet(set);
+                if (indirect) state.setIndirectParams(indirect->Native());
+                // NVRHI omits the write-after-write barrier when a set stays bound.
+                m_List->clearState();
+                m_List->setComputeState(state);
+                if (indirect)
+                {
+                    m_List->dispatchIndirect(0);
+                    m_List->setBufferState(indirect->Native(), nvrhi::ResourceStates::UnorderedAccess);
+                    m_List->commitBarriers();
+                }
+                else
+                    m_List->dispatch(dispatch.GroupCount[0], dispatch.GroupCount[1], dispatch.GroupCount[2]);
+                m_Pipeline = nullptr;
+                return true;
+            }
             void DrawIndexed(u32 indexCount, u32 instanceCount, u32 startIndex, int baseVertex, u32 startInstance) override
             {
                 const bool vertexBufferRequired = m_Pipeline && !m_Pipeline->GetDescription().VertexInputs.empty();
@@ -1273,7 +1354,7 @@ namespace Engine::RHI
                     .setStructStride(HasBufferUsage(description.Usage, BufferUsage::Structured)
                         ? description.StrideBytes : 0)
                     .setDebugName(description.DebugName).enableAutomaticStateTracking(initialState);
-                d.setIsVertexBuffer(HasBufferUsage(description.Usage, BufferUsage::Vertex)).setIsIndexBuffer(HasBufferUsage(description.Usage, BufferUsage::Index)).setIsConstantBuffer(HasBufferUsage(description.Usage, BufferUsage::Constant)).setCanHaveUAVs(HasBufferUsage(description.Usage, BufferUsage::Storage));
+                d.setIsVertexBuffer(HasBufferUsage(description.Usage, BufferUsage::Vertex)).setIsIndexBuffer(HasBufferUsage(description.Usage, BufferUsage::Index)).setIsConstantBuffer(HasBufferUsage(description.Usage, BufferUsage::Constant)).setCanHaveUAVs(HasBufferUsage(description.Usage, BufferUsage::Storage)).setCanHaveRawViews(HasBufferUsage(description.Usage, BufferUsage::Storage)).setIsDrawIndirectArgs(HasBufferUsage(description.Usage, BufferUsage::IndirectArgs));
                 d.setCpuAccess(description.CpuAccess == BufferCpuAccess::Read ? nvrhi::CpuAccessMode::Read : description.CpuAccess == BufferCpuAccess::Write ? nvrhi::CpuAccessMode::Write : nvrhi::CpuAccessMode::None);
                 nvrhi::BufferHandle native = m_Device->createBuffer(d); if (!native) return nullptr;
                 const ResourceState trackedInitialState = (description.InitialState == ResourceState::Common || description.InitialState == ResourceState::Unknown)
@@ -1302,7 +1383,9 @@ namespace Engine::RHI
                             ? nvrhi::ResourceStates::RenderTarget
                             : HasTextureUsage(description.Usage, TextureUsage::CopyDest)
                                 ? nvrhi::ResourceStates::CopyDest
-                                : nvrhi::ResourceStates::CopySource;
+                                : HasTextureUsage(description.Usage, TextureUsage::UnorderedAccess)
+                                    ? nvrhi::ResourceStates::UnorderedAccess
+                                    : nvrhi::ResourceStates::CopySource;
                 nvrhi::TextureDesc d; d.setWidth(description.Extent.Width).setHeight(description.Extent.Height).setMipLevels(description.MipLevels).setArraySize(1).setSampleCount(description.SampleCount).setDimension(description.SampleCount > 1 ? nvrhi::TextureDimension::Texture2DMS : nvrhi::TextureDimension::Texture2D).setFormat(format).setDebugName(description.DebugName).setInitialState(initialState);
                 d.setIsRenderTarget(HasTextureUsage(description.Usage, TextureUsage::RenderTarget) || HasTextureUsage(description.Usage, TextureUsage::DepthStencil)).setIsUAV(HasTextureUsage(description.Usage, TextureUsage::UnorderedAccess)); d.isShaderResource = HasTextureUsage(description.Usage, TextureUsage::ShaderResource);
                 nvrhi::TextureHandle native = m_Device->createTexture(d);
@@ -1312,7 +1395,8 @@ namespace Engine::RHI
                     : description.InitialState == ResourceState::Common
                     ? HasTextureUsage(description.Usage, TextureUsage::DepthStencil) ? ResourceState::DepthWrite
                         : HasTextureUsage(description.Usage, TextureUsage::RenderTarget) ? ResourceState::RenderTarget
-                        : HasTextureUsage(description.Usage, TextureUsage::CopyDest) ? ResourceState::CopyDest : ResourceState::CopySource
+                        : HasTextureUsage(description.Usage, TextureUsage::CopyDest) ? ResourceState::CopyDest
+                        : HasTextureUsage(description.Usage, TextureUsage::UnorderedAccess) ? ResourceState::UnorderedAccess : ResourceState::CopySource
                     : description.InitialState;
                 result->SetCurrentState(trackedInitialState);
                 if (!m_TextureOwnership.Register(*result, QueueType::Graphics, trackedInitialState))
@@ -1380,6 +1464,8 @@ namespace Engine::RHI
             }
             Scope<Pipeline> CreatePipeline(const PipelineDescription& description) override
             {
+                if (description.Type == PipelineType::Compute)
+                    return CreateComputePipeline(description);
                 if (!IsValidVertexInputLayout(description))
                 { Log::Error("Vulkan graphics pipeline rejected by portable vertex-layout validation"); return nullptr; }
                 if (!IsValidGraphicsOutputContract(description))
@@ -1470,6 +1556,26 @@ namespace Engine::RHI
                 }
                 return CreateScope<VulkanPipeline>(description, inputLayout, bindings, tableBindings,
                     fixedBindings, structuredBindings, vertex->NativeHandle(), pixel->NativeHandle());
+            }
+            Scope<Pipeline> CreateComputePipeline(const PipelineDescription& description)
+            {
+                auto* shader = dynamic_cast<VulkanShader*>(description.ComputeShader);
+                if (!m_Device || !shader || !IsValidComputePipeline(description))
+                { Log::Error("Vulkan compute pipeline rejected by portable validation: ", description.DebugName); return nullptr; }
+                nvrhi::BindingLayoutDesc layout;
+                layout.setVisibility(nvrhi::ShaderType::Compute).setRegisterSpaceAndDescriptorSet(0)
+                    .setBindingOffsets(nvrhi::VulkanBindingOffsets().setShaderResourceOffset(100).setUnorderedAccessViewOffset(200));
+                for (u32 slot = 0; slot < CountComputeBindings(shader, 't'); ++slot)
+                    layout.addItem(nvrhi::BindingLayoutItem::Texture_SRV(slot));
+                for (u32 slot = 0; slot < CountComputeBindings(shader, 'u'); ++slot)
+                    layout.addItem(IsStorageTextureBinding(*FindComputeBinding(shader, 'u', slot))
+                        ? nvrhi::BindingLayoutItem::Texture_UAV(slot) : nvrhi::BindingLayoutItem::RawBuffer_UAV(slot));
+                nvrhi::BindingLayoutHandle bindings = m_Device->createBindingLayout(layout);
+                nvrhi::ComputePipelineHandle native = bindings ? m_Device->createComputePipeline(
+                    nvrhi::ComputePipelineDesc().setComputeShader(shader->Native()).addBindingLayout(bindings)) : nullptr;
+                if (!native)
+                { Log::Error("Vulkan compute pipeline creation failed: ", description.DebugName); return nullptr; }
+                return CreateScope<VulkanComputePipeline>(description, bindings, native);
             }
             Scope<QueryPool> CreateQueryPool(const QueryPoolDescription& description) override
             {
