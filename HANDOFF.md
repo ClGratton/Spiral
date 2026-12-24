@@ -27,6 +27,7 @@ Goal: a demo scene in the Editor that looks like a real lit 3D scene, then real 
 - Merged locally, not pushed: automatic exposure (352 of 353 tests pass, 1 skipped, on its branch). Main with it and the relief tests together has not been built; the two smoke scripts needed a hand merge of their marker lists.
 - Unexplained: `Frame task graph completion notification retains wait state` failed once ("every completion-race worker remains reusable and reaches terminal accounting", `G:/Spiral-worktrees/antialiasing/output/exposure/tests-final.log`), then passed 40 reruns. Being diagnosed.
 - Merged locally, not pushed: GPU test of normal maps against modeled geometry; the suspected defect was perspective and real shadows.
+- In progress: (M) ambient occlusion, `G:/Spiral-worktrees/antialiasing`, branch `ambient-occlusion-20261224`; its first step is building merged main `70f81b8`. (N) the intermittent task graph test, `G:/Spiral-worktrees/jobs`, branch `jobs-completion-20261224`.
 - In progress: (L) transparency for glass and `BLEND` materials, `G:/Spiral-worktrees/surface-detail`, branch `transparency-20261224`.
 - macOS on run `51599897478` built and ran the suite for the first time: 314 of 337 pass, 21 skipped, 2 fail, both platform-only and not started: publishing a staged directory without replacement, and `Generated scene populations` seed 143, where a saved Transform does not parse back. Log: `output/ci/51599897478/macos.log`.
 - Merged locally, not pushed: the unsaved work question (`0930d0a`). Physical Alt+F4 is untested.
