@@ -6888,7 +6888,7 @@ bool EditorLayer::CreateNewProject(std::string name, const std::filesystem::path
     m_ScenePath = (projectRoot / "Scenes" / "Main.spiral").string();
     m_AssetRegistryPath = (projectRoot / "Assets" / "assets.spiralassets").string();
     m_ProjectFramePacingPolicy = {};
-    m_ProjectColorPipelineSettings = {};
+    m_ProjectColorPipelineSettings = Engine::NewProjectColorPipelineSettings();
     m_AssetRegistry = {};
     m_MaterialLibrary = {};
     m_ActiveScene = Engine::Scene(std::move(name));
@@ -7297,6 +7297,33 @@ void EditorLayer::EnsureDefaultSceneEntities()
         m_ActiveScene.AddMeshRendererComponent(m_PrototypeMeshEntity, defaultMeshRenderer);
     }
 
+    // A brand-new scene (no prototype, no sun yet) also gets a floor to receive the shadow.
+    if (createdPrototypeMesh && !m_ActiveScene.IsEntityValid(m_DirectionalLightEntity))
+    {
+        const Engine::Entity floor = m_ActiveScene.CreateEntity("Floor");
+        if (Engine::TransformComponent* transform = m_ActiveScene.TryGetTransform(floor))
+            transform->Scale = { 8.0f, 0.1f, 8.0f };
+        m_ActiveScene.SetEntityWorldPosition(floor, { 0.0, -1.18, 0.0 });
+        Engine::MeshRendererComponent floorRenderer;
+        floorRenderer.MeshAsset = prototypeMeshAsset;
+        // A plain, untextured matte grey, so the shadow reads clearly.
+        const std::filesystem::path floorMaterialPath = prototypeMaterialPath.parent_path() / "DefaultFloor.spiralmat";
+        floorRenderer.MaterialAsset = m_AssetRegistry.RegisterAsset(
+            Engine::AssetType::Material, floorMaterialPath.string(), "Default Floor");
+        if (!m_MaterialLibrary.Get(floorRenderer.MaterialAsset)
+            && !m_MaterialLibrary.Load(floorRenderer.MaterialAsset, ResolveProjectPath(floorMaterialPath.string(), true)))
+        {
+            Engine::MaterialAsset floorMaterial;
+            floorMaterial.Name = "Default Floor";
+            floorMaterial.BaseColor = { 0.5f, 0.5f, 0.48f };
+            floorMaterial.Roughness = 0.8f;
+            m_MaterialLibrary.Set(floorRenderer.MaterialAsset, floorMaterial);
+            SaveMaterialAsset(floorRenderer.MaterialAsset);
+        }
+        floorRenderer.MeshName = "Floor";
+        m_ActiveScene.AddMeshRendererComponent(floor, floorRenderer);
+    }
+
     if (!m_ActiveScene.IsEntityValid(m_DirectionalLightEntity))
         m_DirectionalLightEntity = m_ActiveScene.CreateEntity("Directional Light");
     if (!m_ActiveScene.TryGetLightComponent(m_DirectionalLightEntity))
@@ -7307,7 +7334,7 @@ void EditorLayer::EnsureDefaultSceneEntities()
         light.PhotometricValue = 30000.0;
         m_ActiveScene.AddLightComponent(m_DirectionalLightEntity, light);
         if (Engine::TransformComponent* transform = m_ActiveScene.TryGetTransform(m_DirectionalLightEntity))
-            transform->RotationDegrees = { 45.0f, -35.0f, 0.0f };
+            transform->RotationDegrees = { 45.0f, -65.0f, 0.0f };
     }
 
     if (!m_ActiveScene.IsEntityValid(m_PlayerStartEntity))

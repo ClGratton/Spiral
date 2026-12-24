@@ -68,6 +68,16 @@ namespace Engine
         bool operator==(const RendererColorPipelineSettings&) const = default;
     };
 
+    // Exposure for projects the Editor creates: the default 30000 lux sun is
+    // white at EV100 0. The struct default stays 0 so saved projects without
+    // the field keep their look.
+    inline RendererColorPipelineSettings NewProjectColorPipelineSettings()
+    {
+        RendererColorPipelineSettings settings;
+        settings.ManualExposureEV100 = 13.0;
+        return settings;
+    }
+
     inline double CameraCalibrationExposureEV100(double apertureFNumber, double shutterSeconds, double iso)
     {
         return std::log2((apertureFNumber * apertureFNumber) / shutterSeconds * (100.0 / iso));

@@ -435,7 +435,7 @@ private:
     Engine::MaterialLibrary m_MaterialLibrary;
     Engine::FramePacingPolicy m_ProjectFramePacingPolicy;
     Engine::PresentationPolicy m_ProjectPresentationPolicy = Engine::PresentationPolicy::Synchronized;
-    Engine::RendererColorPipelineSettings m_ProjectColorPipelineSettings;
+    Engine::RendererColorPipelineSettings m_ProjectColorPipelineSettings = Engine::NewProjectColorPipelineSettings();
     // Command-line policy is session-only; project serialization always keeps
     // the project-owned request intact.
     std::optional<Engine::PresentationPolicy> m_RuntimePresentationPolicyOverride;
