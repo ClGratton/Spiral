@@ -102,7 +102,9 @@ namespace Fab
 
         std::string DisplayLeaf(const fs::path& path)
         {
-            std::string name = path.filename().string();
+            // UTF-8 on every platform; path::string() throws on Windows for names outside the ANSI code page.
+            const std::u8string leaf = path.filename().u8string();
+            std::string name(leaf.begin(), leaf.end());
             for (char& character : name)
                 if (static_cast<unsigned char>(character) < 0x20 || character == 0x7f)
                     character = '?';
@@ -379,6 +381,13 @@ namespace Fab
 
     fs::path DefaultFabPackageStagingRoot()
     {
+#if defined(_WIN32)
+        // The wide variable: a user name outside the ANSI code page is lost in the narrow one.
+        const wchar_t* local = _wgetenv(L"LOCALAPPDATA");
+        if (local && *local && fs::path(local).is_absolute())
+            return fs::path(local) / "Spiral" / "FabStaging";
+        return {};
+#else
         const char* cache = std::getenv("XDG_CACHE_HOME");
         if (cache && *cache && fs::path(cache).is_absolute())
             return fs::path(cache) / "Spiral" / "FabStaging";
@@ -386,6 +395,7 @@ namespace Fab
         if (home && *home && fs::path(home).is_absolute())
             return fs::path(home) / ".cache" / "Spiral" / "FabStaging";
         return {};
+#endif
     }
 
     // Shared between the controller (main thread) and at most one worker. The
@@ -638,6 +648,16 @@ namespace Fab
             if (!Engine::PrepareFabStagingRoot(job.CookStagingRoot, error)
                 || !Engine::FabStagingDirectory::Create(job.CookStagingRoot, "cook", job.CookDirectory, error))
                 return Failed(FabImportError::StagingFailed, "cook staging: " + error);
+
+#if defined(_WIN32)
+            // Most Windows file APIs stop at 259 characters, and the published paths are shorter than the
+            // staged ones, so refuse here instead of failing halfway through the cook.
+            constexpr size_t longestArtifact = std::string_view("/fab/").size() + 64
+                + std::string_view("/textures/18446744073709551615.rgba-fallback.spiraltexture").size();
+            if (job.CookDirectory.GetPath().native().size() + longestArtifact > 259)
+                return Failed(FabImportError::StagingFailed,
+                    "the project folder path is too long for Windows; move the project to a shorter path");
+#endif
 
             Engine::FabGltfStageOptions stageOptions;
             stageOptions.IsCancelled = isCancelled;

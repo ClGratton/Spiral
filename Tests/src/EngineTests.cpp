@@ -13581,6 +13581,13 @@ bool SpiralTests::MakeTestDirectoryPrivate(const std::filesystem::path& path)
 #endif
 }
 
+#if defined(GE_PLATFORM_WINDOWS)
+bool SpiralTests::CreateTestJunction(const std::filesystem::path& junction, const std::filesystem::path& target)
+{
+    return CreatePackageTestJunction(junction, target);
+}
+#endif
+
 int main(int argc, char** argv)
 {
 #if defined(_WIN32)

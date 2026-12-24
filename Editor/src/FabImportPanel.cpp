@@ -227,7 +227,8 @@ bool FabImportPanel::SelectTyped(const fs::path& path, std::string_view expected
         error = "import_not_idle";
         return false;
     }
-    const std::string utf8 = path.string();
+    const std::u8string text = path.u8string();
+    const std::string utf8(text.begin(), text.end());
     const Fab::FabIntakePlan plan = Fab::PlanFabIntake(
         Fab::FabIntakeOrigin::Typed, std::span<const std::string>(&utf8, 1), m_Config.IntakeLimits);
     if (plan.Accepted.size() != 1 || !plan.Rejected.empty())

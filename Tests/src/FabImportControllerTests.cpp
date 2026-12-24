@@ -42,6 +42,16 @@
     #include <fcntl.h>
     #include <sys/stat.h>
     #include <unistd.h>
+#elif defined(_WIN32)
+    #ifndef NOMINMAX
+        #define NOMINMAX
+    #endif
+    #ifndef WIN32_LEAN_AND_MEAN
+        #define WIN32_LEAN_AND_MEAN
+    #endif
+    #include <Windows.h>
+    #include <Aclapi.h>
+    #include <sddl.h>
 #endif
 
 namespace
@@ -493,7 +503,8 @@ namespace
 
     bool SubmitPlanned(FabImportController& controller, const fs::path& path)
     {
-        const std::vector<std::string> paths { path.string() };
+        const std::u8string text = path.u8string();
+        const std::vector<std::string> paths { std::string(text.begin(), text.end()) };
         const FabIntakePlan plan = PlanFabIntake(FabIntakeOrigin::Typed, paths);
         return plan.Accepted.size() == 1 && controller.Submit(plan.Accepted.front());
     }
@@ -554,7 +565,7 @@ namespace
         return IsFabStagingSupported() && IsProjectCommitSupported();
     }
 
-    // Non-Linux hosts fail closed: the import is refused as Unsupported and nothing is created.
+    // Hosts without an implementation fail closed: the import is refused as Unsupported and nothing is created.
     bool CheckUnsupportedPlatformFailsClosed(Checker& check)
     {
         Workspace workspace;
@@ -572,7 +583,7 @@ namespace
             "unsupported platform: the import fails closed as Unsupported");
         check(TakeTree(workspace.Project()) == before && CountEntries(workspace.PackageStaging()) == 0,
             "unsupported platform: nothing is created");
-        SpiralTests::ReportSkipped("Fab import needs ZIP staging and project commit, which are Linux-only; only the fail-closed refusal ran");
+        SpiralTests::ReportSkipped("Fab import needs ZIP staging and project commit, which this platform lacks; only the fail-closed refusal ran");
         return check.Passed;
     }
 
@@ -619,6 +630,132 @@ namespace
 
 namespace SpiralTests
 {
+#if defined(_WIN32)
+    namespace
+    {
+        // Owner and access list as text, read independently of the engine's own check.
+        std::wstring AccessOf(const fs::path& path)
+        {
+            PSECURITY_DESCRIPTOR descriptor = nullptr;
+            constexpr SECURITY_INFORMATION parts = OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION;
+            if (::GetNamedSecurityInfoW(path.c_str(), SE_FILE_OBJECT, parts, nullptr, nullptr, nullptr, nullptr, &descriptor) != ERROR_SUCCESS)
+                return {};
+            LPWSTR text = nullptr;
+            std::wstring result;
+            if (::ConvertSecurityDescriptorToStringSecurityDescriptorW(descriptor, SDDL_REVISION_1, parts, &text, nullptr))
+                result = text;
+            ::LocalFree(text);
+            ::LocalFree(descriptor);
+            return result;
+        }
+
+        // Protected, one entry, full access, granted to the owner.
+        bool IsOwnerOnlyAccess(const std::wstring& access)
+        {
+            const size_t dacl = access.find(L"D:P");
+            if (!access.starts_with(L"O:") || dacl == std::wstring::npos)
+                return false;
+            const std::wstring owner = access.substr(2, dacl - 2);
+            const std::wstring entries = access.substr(access.find(L'(', dacl));
+            return entries == L"(A;;FA;;;" + owner + L")" || entries == L"(A;OICI;FA;;;" + owner + L")";
+        }
+
+        bool GrantEveryoneRead(const fs::path& path)
+        {
+            PSECURITY_DESCRIPTOR descriptor = nullptr;
+            PACL current = nullptr;
+            PACL widened = nullptr;
+            wchar_t everyone[] = L"S-1-1-0";
+            PSID sid = nullptr;
+            bool granted = ::GetNamedSecurityInfoW(path.c_str(), SE_FILE_OBJECT, DACL_SECURITY_INFORMATION, nullptr, nullptr,
+                               &current, nullptr, &descriptor) == ERROR_SUCCESS && ::ConvertStringSidToSidW(everyone, &sid);
+            EXPLICIT_ACCESSW entry {};
+            entry.grfAccessPermissions = GENERIC_READ;
+            entry.grfAccessMode = GRANT_ACCESS;
+            if (granted)
+                ::BuildTrusteeWithSidW(&entry.Trustee, sid);
+            granted = granted && ::SetEntriesInAclW(1, &entry, current, &widened) == ERROR_SUCCESS
+                && ::SetNamedSecurityInfoW(const_cast<wchar_t*>(path.c_str()), SE_FILE_OBJECT, DACL_SECURITY_INFORMATION,
+                    nullptr, nullptr, widened, nullptr) == ERROR_SUCCESS;
+            ::LocalFree(widened);
+            ::LocalFree(sid);
+            ::LocalFree(descriptor);
+            return granted;
+        }
+    }
+
+    static void CheckWindowsStagingAttacks(Checker& check, const Workspace& workspace, const fs::path& root)
+    {
+        std::string error;
+        std::error_code filesystemError;
+        const fs::path outside = workspace.Base() / "windows-outside";
+        fs::create_directories(outside);
+        check(WriteText(outside / "keep.txt", "keep"), "outside file is written");
+
+        FabStagingDirectory directory;
+        check(FabStagingDirectory::Create(root, "windows", directory, error), "Windows staging directory is created: " + error);
+        const fs::path path = directory.GetPath();
+        {
+            FabZipStagingSink sink(directory);
+            check(sink.BeginFile("Dir/one.bin", 3) && sink.Write(ToBytes("one")), "a member is open");
+            const HANDLE intruder = ::CreateFileW((path / "Dir" / "one.bin").c_str(), GENERIC_WRITE,
+                FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING, 0, nullptr);
+            check(intruder == INVALID_HANDLE_VALUE && ::GetLastError() == ERROR_SHARING_VIOLATION,
+                "nobody else can write a member while it is extracted");
+            if (intruder != INVALID_HANDLE_VALUE)
+                ::CloseHandle(intruder);
+            check(sink.EndFile(), "the member is committed");
+
+            for (const char* hostile : { "NUL", "con.txt", "COM1.bin", "lpt9", "aux/x", "conin$", "Dir/one.bin:hidden", "x:y/z",
+                     "trailing.", "trailing ", "Dir./x", "star*", "ask?", "pipe|", "less<", "quote\"", "bad\xff" })
+                check(!sink.BeginFile(hostile, 1), std::string("a name Windows reinterprets is refused: ") + hostile);
+            check(!sink.BeginFile("DIR/two.bin", 1) && !sink.BeginFile("dir/ONE.BIN", 1) && !sink.BeginFile("Dir/ONE.bin", 1),
+                "names that differ only in case neither merge directories nor replace a member");
+            check(ReadAll(path / "Dir" / "one.bin") == "one" && CountEntries(path) == 1 && CountEntries(path / "Dir") == 1,
+                "refused names left nothing behind");
+
+            fs::create_hard_link(outside / "keep.txt", path / "alias.txt", filesystemError);
+            check(!filesystemError && !sink.BeginFile("alias.txt", 4) && ReadAll(outside / "keep.txt") == "keep",
+                "a planted hard link is never written through");
+            check(SpiralTests::CreateTestJunction(path / "junction", outside) && !sink.BeginFile("junction/escape.bin", 1)
+                    && CountEntries(outside) == 1, "a planted junction is never followed");
+        }
+
+        // Cleanup meets a junction, a read-only hard link, and a file another program is still reading.
+        ::SetFileAttributesW((outside / "keep.txt").c_str(), FILE_ATTRIBUTE_READONLY);
+        const std::wstring accessBefore = AccessOf(outside / "keep.txt");
+        const HANDLE reader = ::CreateFileW((path / "Dir" / "one.bin").c_str(), GENERIC_READ,
+            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING, 0, nullptr);
+        check(reader != INVALID_HANDLE_VALUE, "a scanner holds a staged file");
+        check(directory.Remove(error) && !fs::exists(path, filesystemError), "cleanup removes the whole tree: " + error);
+        ::CloseHandle(reader);
+        check(ReadAll(outside / "keep.txt") == "keep" && CountEntries(outside) == 1 && AccessOf(outside / "keep.txt") == accessBefore
+                && ::GetFileAttributesW((outside / "keep.txt").c_str()) == FILE_ATTRIBUTE_READONLY,
+            "cleanup leaves the linked file's bytes, access list and attributes alone");
+        ::SetFileAttributesW((outside / "keep.txt").c_str(), FILE_ATTRIBUTE_NORMAL);
+
+        // Copying a download: a writer blocks it, its zone stream is dropped, and devices are refused.
+        FabStagingDirectory copies;
+        check(FabStagingDirectory::Create(root, "copies", copies, error), "copy staging directory is created: " + error);
+        const fs::path source = workspace.Input("downloaded.bin");
+        check(WriteText(source, "payload") && WriteText(fs::path(source.native() + L":Zone.Identifier"), "[ZoneTransfer]\r\nZoneId=3\r\n"),
+            "a downloaded file with a zone stream is written");
+        FabStagedCopy copy;
+        const HANDLE writer = ::CreateFileW(source.c_str(), GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING, 0, nullptr);
+        check(writer != INVALID_HANDLE_VALUE && !CopyRegularFileIntoStaging(source, copies, "busy.bin", 100, {}, copy, error)
+                && CountEntries(copies.GetPath()) == 0, "a file that is still being written is refused");
+        ::CloseHandle(writer);
+        check(CopyRegularFileIntoStaging(source, copies, "copy.bin", 100, {}, copy, error) && copy.Bytes == 7
+                && ReadAll(copies.GetPath() / "copy.bin") == "payload"
+                && ::GetFileAttributesW(((copies.GetPath() / "copy.bin").native() + L":Zone.Identifier").c_str()) == INVALID_FILE_ATTRIBUTES,
+            "only the file's own bytes are copied: " + error);
+        check(IsOwnerOnlyAccess(AccessOf(copies.GetPath() / "copy.bin")), "the staged copy is owner-only");
+        check(!CopyRegularFileIntoStaging("NUL", copies, "device.bin", 100, {}, copy, error)
+                && !CopyRegularFileIntoStaging(outside, copies, "directory.bin", 100, {}, copy, error)
+                && CountEntries(copies.GetPath()) == 1, "a device or a directory is refused as a source");
+    }
+#endif
+
     // ================================================================== ZIP staging sink
     bool TestFabZipStagingSinkWritesOwnerOnlyExactTrees()
     {
@@ -634,7 +771,7 @@ namespace SpiralTests
             check(!PrepareFabStagingRoot(workspace.Base() / "root", error) && !error.empty()
                     && !FabStagingDirectory::Create(workspace.Base(), "x", directory, error),
                 "an unsupported platform fails closed");
-            SpiralTests::ReportSkipped("Fab ZIP staging is Linux-only; only the fail-closed refusal ran");
+            SpiralTests::ReportSkipped("Fab ZIP staging is not implemented on this platform; only the fail-closed refusal ran");
             return check.Passed;
         }
 
@@ -652,6 +789,22 @@ namespace SpiralTests
         const fs::path linkRoot = workspace.Base() / "link-root";
         fs::create_directory_symlink(root, linkRoot);
         check(!PrepareFabStagingRoot(linkRoot, error), "a symlinked final root component is refused");
+#elif defined(_WIN32)
+        check(IsOwnerOnlyAccess(AccessOf(root)) && IsOwnerOnlyAccess(AccessOf(root.parent_path())), "the staging root is owner-only");
+        const fs::path loose = workspace.Base() / "loose";
+        fs::create_directories(loose);
+        check(GrantEveryoneRead(loose), "a directory everyone can read is prepared");
+        const std::wstring looseAccess = AccessOf(loose);
+        FabStagingDirectory refused;
+        check(!PrepareFabStagingRoot(loose, error) && !FabStagingDirectory::Create(loose, "x", refused, error),
+            "a root other users can access is refused");
+        check(!looseAccess.empty() && AccessOf(loose) == looseAccess && CountEntries(loose) == 0, "a refused root keeps its access list");
+        const fs::path linkRoot = workspace.Base() / "link-root";
+        fs::create_directory_symlink(root, linkRoot);
+        const fs::path junctionRoot = workspace.Base() / "junction-root";
+        check(!PrepareFabStagingRoot(linkRoot, error) && SpiralTests::CreateTestJunction(junctionRoot, root)
+                && !PrepareFabStagingRoot(junctionRoot, error), "a symlinked or junction final root component is refused");
+        CheckWindowsStagingAttacks(check, workspace, root);
 #endif
 
         Bytes pattern(300000);
@@ -685,6 +838,9 @@ namespace SpiralTests
                     && ::stat((extractedPath / "dir/sub").c_str(), &status) == 0 && (status.st_mode & 0777) == 0700
                     && ::stat(extractedPath.c_str(), &status) == 0 && (status.st_mode & 0777) == 0700,
                 "files are 0600 and directories 0700");
+#elif defined(_WIN32)
+            check(IsOwnerOnlyAccess(AccessOf(extractedPath / "dir/b.bin")) && IsOwnerOnlyAccess(AccessOf(extractedPath / "dir/sub"))
+                    && IsOwnerOnlyAccess(AccessOf(extractedPath)), "files and directories are owner-only");
 #endif
         }
         std::error_code filesystemError;
@@ -724,7 +880,7 @@ namespace SpiralTests
             for (const char* hostile : { "../x", "a/../b", "/abs", "a//b", "a\\b", "", ".", "a/./b" })
                 check(!sink.BeginFile(hostile, 1), std::string("hostile member name is refused: ") + hostile);
             check(sink.CommittedFileCount() == 1 && sink.CommittedBytes() == 4, "only the one good member is counted");
-#if defined(__linux__)
+#if defined(__linux__) || defined(_WIN32)
             const fs::path outside = workspace.Base() / "outside";
             fs::create_directories(outside);
             fs::create_directory_symlink(outside, directory.GetPath() / "planted");
@@ -781,10 +937,12 @@ namespace SpiralTests
                       [&cancelled]() { return cancelled.load(); }, again, error)
                     && error == "cancelled" && !fs::exists(directory.GetPath() / "cancel.bin", filesystemError),
                 "cancellation removes the partial copy");
-#if defined(__linux__)
+#if defined(__linux__) || defined(_WIN32)
             fs::create_symlink(workspace.Input("copy-source.bin"), workspace.Input("copy-link.bin"));
             check(!CopyRegularFileIntoStaging(workspace.Input("copy-link.bin"), directory, "link.bin", 1 << 20, {}, again, error),
                 "a symlinked source is refused");
+#endif
+#if defined(__linux__)
             ::mkfifo(workspace.Input("copy.fifo").c_str(), 0600);
             check(!CopyRegularFileIntoStaging(workspace.Input("copy.fifo"), directory, "fifo.bin", 1 << 20, {}, again, error),
                 "a FIFO source is refused without blocking");
@@ -832,7 +990,7 @@ namespace SpiralTests
             }
             else
             {
-                source = workspace.Input("My Model (final).glb");  // the leaf name is irrelevant to the importer
+                source = workspace.Inputs() / fs::path(u8"My Model (final) \u00e9 \u6a21\u578b.glb");  // the leaf name is irrelevant to the importer
                 check(WriteBytes(source, glb), "glb fixture is written");
             }
 
@@ -1183,10 +1341,36 @@ namespace SpiralTests
             {
                 PackageOptions remote;
                 remote.ImageUri = "https://example.com/base.png";
-                return WriteFolder(p, MakeSplitFiles(remote));
+                auto files = MakeSplitFiles(remote);
+#if defined(_WIN32)
+                files.pop_back();  // the image member is named after the URI, which Windows cannot store
+#endif
+                return WriteFolder(p, files);
             },
             { FabImportError::SnapshotRejected });
-#if defined(__linux__)
+#if defined(_WIN32)
+        folderCase("folder with a junction", [&](const fs::path& p)
+            {
+                return WriteFolder(p, MakeSplitFiles(plain)) && fs::create_directories(p.parent_path() / "junction-target")
+                    && SpiralTests::CreateTestJunction(p / "linked", p.parent_path() / "junction-target");
+            },
+            { FabImportError::SnapshotRejected });
+        folderCase("folder with a hard-linked texture", [&](const fs::path& p)
+            {
+                std::error_code error;
+                if (!WriteFolder(p, MakeSplitFiles(plain)))
+                    return false;
+                fs::create_hard_link(p / "base.png", p.parent_path() / "alias.png", error);
+                return !error;
+            },
+            { FabImportError::SnapshotRejected });
+        folderCase("folder with an alternate data stream", [&](const fs::path& p)
+            {
+                return WriteFolder(p, MakeSplitFiles(plain)) && WriteText(fs::path((p / "base.png").native() + L":hidden"), "x");
+            },
+            { FabImportError::SnapshotRejected });
+#endif
+#if defined(__linux__) || defined(_WIN32)
         folderCase("folder with a symlinked texture", [&](const fs::path& p)
             {
                 auto files = MakeSplitFiles(plain);

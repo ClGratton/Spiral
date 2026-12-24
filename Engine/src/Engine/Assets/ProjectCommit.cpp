@@ -1,25 +1,17 @@
 #include "Engine/Assets/ProjectCommit.h"
 
+#include "Engine/Assets/NativeFile.h"
 #include "Engine/Assets/ProjectManifest.h"
 #include "Engine/Core/AtomicFile.h"
 #include "Engine/Core/Sha256.h"
 
 #include <algorithm>
-#include <cerrno>
-#include <cstring>
 #include <fstream>
 #include <map>
 #include <set>
+#include <span>
 #include <system_error>
 #include <utility>
-
-#if defined(GE_PLATFORM_LINUX)
-    #include <fcntl.h>
-    #include <sys/file.h>
-    #include <sys/stat.h>
-    #include <sys/types.h>
-    #include <unistd.h>
-#endif
 
 namespace Engine
 {
@@ -152,7 +144,6 @@ namespace Engine
             == VerifyStatus::Verified;
     }
 
-#if defined(GE_PLATFORM_LINUX)
     namespace
     {
         std::vector<std::string> SplitSegments(std::string_view path)
@@ -177,139 +168,59 @@ namespace Engine
                 && path[directory.size()] == '/';
         }
 
-        class Descriptor
-        {
-        public:
-            Descriptor() = default;
-            explicit Descriptor(int fd) : m_Fd(fd) {}
-            ~Descriptor() { Reset(); }
-            Descriptor(const Descriptor&) = delete;
-            Descriptor& operator=(const Descriptor&) = delete;
-            Descriptor(Descriptor&& other) noexcept : m_Fd(std::exchange(other.m_Fd, -1)) {}
-            Descriptor& operator=(Descriptor&& other) noexcept
-            {
-                if (this != &other)
-                {
-                    Reset();
-                    m_Fd = std::exchange(other.m_Fd, -1);
-                }
-                return *this;
-            }
-            int Get() const { return m_Fd; }
-            bool IsOpen() const { return m_Fd >= 0; }
-            void Reset(int fd = -1)
-            {
-                if (m_Fd >= 0)
-                    close(m_Fd);
-                m_Fd = fd;
-            }
-
-        private:
-            int m_Fd = -1;
-        };
-
         struct CreatedEntry
         {
             std::vector<std::string> Parents;  // directory chain from the project root
             std::string Name;
-            dev_t Device = 0;
-            ino_t Inode = 0;
+            NativeFileIdentity Identity;
         };
 
         // Opens a directory chain beneath `root` one component at a time without
         // following links. With `created` (and create=true) missing directories
         // are made and recorded so a failed transaction can remove them again.
-        Descriptor OpenChain(int root, const std::vector<std::string>& segments, size_t count,
+        // The result is pinned: on Windows no directory of the chain can be
+        // renamed or replaced while it is open.
+        NativeFile OpenChain(const NativeFile& root, const std::vector<std::string>& segments, size_t count,
             bool create, std::vector<CreatedEntry>* created)
         {
-            Descriptor current(dup(root));
+            NativeFile current = root.Duplicate();
             for (size_t index = 0; index < count && current.IsOpen(); ++index)
             {
-                const char* name = segments[index].c_str();
-                constexpr int flags = O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC;
-                int next = openat(current.Get(), name, flags);
-                if (next < 0 && errno == ENOENT && create)
+                const std::string& name = segments[index];
+                NativeFile next = OpenDirectoryAt(current, name, NativeShare::Pinned);
+                if (next.Error() == NativeFileError::NotFound && create)
                 {
-                    if (mkdirat(current.Get(), name, 0755) == 0)
+                    next = CreateDirectoryAt(current, name, NativeAccess::Inherited, NativeShare::Pinned);
+                    if (next.Error() == NativeFileError::Exists)
+                        next = OpenDirectoryAt(current, name, NativeShare::Pinned);
+                    else if (next.IsOpen())
                     {
-                        next = openat(current.Get(), name, flags);
                         // The new directory's own entry lives in its parent: syncing both orders the
                         // whole created chain before the manifest rename that makes it reachable.
                         // A filesystem that journals directories independently (btrfs, f2fs) could
-                        // otherwise lose "fab/" while keeping a manifest that names it.
-                        if (next >= 0)
-                            (void)fsync(next);
-                        (void)fsync(current.Get());
-                        struct stat made {};
-                        if (next >= 0 && created && fstat(next, &made) == 0)
-                        {
-                            CreatedEntry entry;
-                            entry.Parents.assign(segments.begin(), segments.begin() + static_cast<std::ptrdiff_t>(index));
-                            entry.Name = segments[index];
-                            entry.Device = made.st_dev;
-                            entry.Inode = made.st_ino;
-                            created->push_back(std::move(entry));
-                        }
+                        // otherwise lose "fab/" while keeping a manifest that names it. NTFS keeps
+                        // one ordered metadata log, so there the later flushes cover the chain.
+                        (void)next.Flush();
+                        (void)current.Flush();
+                        NativeFileStatus made;
+                        if (created && next.GetStatus(made))
+                            created->push_back({ { segments.begin(), segments.begin() + static_cast<std::ptrdiff_t>(index) },
+                                name, made.Identity });
                     }
-                    else if (errno == EEXIST)
-                        next = openat(current.Get(), name, flags);
                 }
-                const int savedErrno = errno;
-                current.Reset(next);
-                errno = savedErrno;
+                current = std::move(next);
             }
             return current;
         }
 
-        bool WriteAll(int fd, std::string_view bytes)
+        std::span<const u8> AsBytes(std::string_view text)
         {
-            size_t offset = 0;
-            while (offset < bytes.size())
-            {
-                const ssize_t written = write(fd, bytes.data() + offset, bytes.size() - offset);
-                if (written > 0)
-                {
-                    offset += static_cast<size_t>(written);
-                    continue;
-                }
-                if (written < 0 && errno == EINTR)
-                    continue;
-                return false;
-            }
-            return true;
+            return { reinterpret_cast<const u8*>(text.data()), text.size() };
         }
 
-        void SyncTree(const std::filesystem::path& directory)
+        ProjectCommitError ChainError(NativeFileError error)
         {
-            std::error_code filesystemError;
-            std::vector<std::filesystem::path> directories { directory };
-            for (std::filesystem::recursive_directory_iterator iterator(directory, filesystemError), end;
-                !filesystemError && iterator != end; iterator.increment(filesystemError))
-            {
-                const std::filesystem::file_status status = iterator->symlink_status(filesystemError);
-                if (filesystemError)
-                    break;
-                if (std::filesystem::is_directory(status))
-                    directories.push_back(iterator->path());
-                else if (std::filesystem::is_regular_file(status))
-                {
-                    const int fd = open(iterator->path().c_str(), O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
-                    if (fd >= 0)
-                    {
-                        (void)fsync(fd);
-                        close(fd);
-                    }
-                }
-            }
-            for (auto it = directories.rbegin(); it != directories.rend(); ++it)
-            {
-                const int fd = open(it->c_str(), O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
-                if (fd >= 0)
-                {
-                    (void)fsync(fd);
-                    close(fd);
-                }
-            }
+            return error == NativeFileError::NotReal ? ProjectCommitError::PathEscape : ProjectCommitError::IoFailure;
         }
 
         class CommitTransaction
@@ -323,12 +234,12 @@ namespace Engine
                 if (!ValidateRequest())
                     return m_Result;
 
-                m_Root.Reset(open(m_Request.ProjectRoot.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC));
+                m_Root = OpenDirectoryPath(m_Request.ProjectRoot, true, NativeShare::Pinned);
                 if (!m_Root.IsOpen())
                     return Abort(ProjectCommitError::IoFailure, "could not open the project root");
                 if (!Step(ProjectCommitHook::Begin, {}))
                     return Abort();
-                if (flock(m_Root.Get(), LOCK_EX | LOCK_NB) != 0)
+                if (!TryLockDirectory(m_Root, m_Lock))
                     return Abort(ProjectCommitError::LockUnavailable,
                         "another project commit holds the project lock");
                 if (!Step(ProjectCommitHook::Locked, {}) || !VerifyBase()
@@ -476,43 +387,37 @@ namespace Engine
 
             bool VerifyBase()
             {
-                const Descriptor parent = OpenChain(
-                    m_Root.Get(), m_ManifestSegments, m_ManifestSegments.size() - 1, false, nullptr);
+                // Kept open so the directory cannot be swapped before the manifest is replaced (Windows).
+                m_ManifestParent = OpenChain(m_Root, m_ManifestSegments, m_ManifestSegments.size() - 1, false, nullptr);
                 std::string current;
                 bool exists = false;
-                if (parent.IsOpen())
+                if (m_ManifestParent.IsOpen())
                 {
-                    const int fd = openat(parent.Get(), m_ManifestSegments.back().c_str(),
-                        O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
-                    if (fd >= 0)
+                    const NativeFile file = OpenFileAt(m_ManifestParent, m_ManifestSegments.back());
+                    if (file.IsOpen())
                     {
-                        const Descriptor file(fd);
-                        struct stat status {};
-                        if (fstat(file.Get(), &status) != 0 || !S_ISREG(status.st_mode)
-                            || static_cast<u64>(status.st_size) > kMaximumProjectManifestBytes)
+                        NativeFileStatus status;
+                        if (!file.GetStatus(status) || !status.IsRegularFile || status.Size > kMaximumProjectManifestBytes)
                             return Record(ProjectCommitError::InvalidManifest, "the current manifest is not a bounded regular file");
-                        current.resize(static_cast<size_t>(status.st_size));
+                        current.resize(static_cast<size_t>(status.Size));
                         size_t offset = 0;
                         while (offset < current.size())
                         {
-                            const ssize_t count = read(file.Get(), current.data() + offset, current.size() - offset);
-                            if (count > 0)
-                                offset += static_cast<size_t>(count);
-                            else if (count < 0 && errno == EINTR)
-                                continue;
-                            else
+                            const i64 count = file.Read({ reinterpret_cast<u8*>(current.data()) + offset, current.size() - offset });
+                            if (count <= 0)
                                 return Record(ProjectCommitError::IoFailure, "could not read the current manifest");
+                            offset += static_cast<size_t>(count);
                         }
                         exists = true;
                     }
-                    else if (errno == ELOOP)
+                    else if (file.Error() == NativeFileError::NotReal)
                         return Record(ProjectCommitError::PathEscape, "the manifest is a symbolic link");
-                    else if (errno != ENOENT)
+                    else if (file.Error() != NativeFileError::NotFound)
                         return Record(ProjectCommitError::IoFailure, "could not open the current manifest");
                 }
-                else if (errno == ELOOP || errno == ENOTDIR)
+                else if (m_ManifestParent.Error() == NativeFileError::NotReal)
                     return Record(ProjectCommitError::PathEscape, "the manifest path crosses a link or a non-directory");
-                else if (errno != ENOENT)
+                else if (m_ManifestParent.Error() != NativeFileError::NotFound)
                     return Record(ProjectCommitError::IoFailure, "could not open the manifest directory");
 
                 const std::string currentHash = exists ? Sha256Builder::HashString(current) : std::string();
@@ -540,21 +445,19 @@ namespace Engine
             {
                 const ProjectCommitGeneration& generation = *m_Request.Generation;
                 const std::vector<std::string> segments = SplitSegments(generation.RelativeRoot);
-                const Descriptor parent = OpenChain(m_Root.Get(), segments, segments.size() - 1, false, nullptr);
-                const int parentError = errno;
-                if (!parent.IsOpen() && parentError != ENOENT)
-                    return Record(parentError == ELOOP || parentError == ENOTDIR ? ProjectCommitError::PathEscape
-                                                                                   : ProjectCommitError::IoFailure,
-                        "the generation parent is not a real directory chain");
+                const NativeFile parent = OpenChain(m_Root, segments, segments.size() - 1, false, nullptr);
+                if (!parent.IsOpen() && parent.Error() != NativeFileError::NotFound)
+                    return Record(ChainError(parent.Error()), "the generation parent is not a real directory chain");
                 const std::filesystem::path finalPath
                     = m_Request.ProjectRoot / std::filesystem::path(generation.RelativeRoot);
 
-                struct stat existing {};
-                bool exists = parent.IsOpen()
-                    && fstatat(parent.Get(), segments.back().c_str(), &existing, AT_SYMLINK_NOFOLLOW) == 0;
-                if (parent.IsOpen() && !exists && errno != ENOENT)
-                    return Record(ProjectCommitError::IoFailure, "could not inspect the generation location");
-                if (exists && !S_ISDIR(existing.st_mode))
+                NativeFileStatus existing;
+                const NativeFileError inspected = parent.IsOpen()
+                    ? GetStatusAt(parent, segments.back(), existing) : NativeFileError::NotFound;
+                if (inspected != NativeFileError::None && inspected != NativeFileError::NotFound)
+                    return Record(ChainError(inspected), "could not inspect the generation location");
+                bool exists = inspected == NativeFileError::None;
+                if (exists && !existing.IsDirectory)
                     return Record(ProjectCommitError::GenerationMismatch, "the generation location is not a real directory");
 
                 std::string verifyError;
@@ -573,18 +476,15 @@ namespace Engine
                             "the staged generation failed verification: " + verifyError);
                     if (!Step(ProjectCommitHook::GenerationVerified, "staged") || !CheckNotCancelled())
                         return false;
-                    SyncTree(generation.StagedDirectory);
+                    if (!FlushTree(generation.StagedDirectory, verifyError))
+                        return Record(ProjectCommitError::GenerationMismatch,
+                            "the staged generation failed verification: " + verifyError);
 
                     // Missing parents are made without following links, so a link
                     // cannot redirect the no-replace rename outside the project.
-                    const Descriptor ensured = OpenChain(m_Root.Get(), segments, segments.size() - 1, true, &m_Created);
+                    const NativeFile ensured = OpenChain(m_Root, segments, segments.size() - 1, true, &m_Created);
                     if (!ensured.IsOpen())
-                    {
-                        const int ensureError = errno;
-                        return Record(ensureError == ELOOP || ensureError == ENOTDIR ? ProjectCommitError::PathEscape
-                                                                                     : ProjectCommitError::IoFailure,
-                            "the generation parent is not a real directory chain");
-                    }
+                        return Record(ChainError(ensured.Error()), "the generation parent is not a real directory chain");
 
                     std::string publishError;
                     switch (PublishDirectoryNoReplace(generation.StagedDirectory, finalPath, publishError))
@@ -620,37 +520,22 @@ namespace Engine
                 if (!Step(ProjectCommitHook::BeforeRevisionFile, file.RelativePath) || !CheckNotCancelled())
                     return false;
                 const std::vector<std::string> segments = SplitSegments(file.RelativePath);
-                const Descriptor parent = OpenChain(m_Root.Get(), segments, segments.size() - 1, true, &m_Created);
+                const NativeFile parent = OpenChain(m_Root, segments, segments.size() - 1, true, &m_Created);
                 if (!parent.IsOpen())
-                {
-                    const int openError = errno;
-                    return Record(openError == ELOOP || openError == ENOTDIR ? ProjectCommitError::PathEscape
-                                                                             : ProjectCommitError::IoFailure,
-                        "a revision file parent is not a real directory chain");
-                }
+                    return Record(ChainError(parent.Error()), "a revision file parent is not a real directory chain");
 
-                const int fd = openat(parent.Get(), segments.back().c_str(),
-                    O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0600);
-                const int createError = errno;
-                if (fd < 0)
-                    return Record(createError == EEXIST ? ProjectCommitError::RevisionFileExists
-                                                  : ProjectCommitError::IoFailure,
+                NativeFile output = CreateFileAt(parent, segments.back());
+                if (!output.IsOpen())
+                    return Record(output.Error() == NativeFileError::Exists ? ProjectCommitError::RevisionFileExists
+                                                                            : ChainError(output.Error()),
                         "could not exclusively create a revision file: " + file.RelativePath);
-                Descriptor output(fd);
-                struct stat created {};
-                if (fstat(output.Get(), &created) == 0)
-                {
-                    CreatedEntry entry;
-                    entry.Parents.assign(segments.begin(), segments.end() - 1);
-                    entry.Name = segments.back();
-                    entry.Device = created.st_dev;
-                    entry.Inode = created.st_ino;
-                    m_Created.push_back(std::move(entry));
-                }
-                if (!WriteAll(output.Get(), file.Bytes) || fsync(output.Get()) != 0)
+                NativeFileStatus created;
+                if (output.GetStatus(created))
+                    m_Created.push_back({ { segments.begin(), segments.end() - 1 }, segments.back(), created.Identity });
+                if (!output.WriteAll(AsBytes(file.Bytes)) || !output.Flush())
                     return Record(ProjectCommitError::IoFailure, "could not write a revision file: " + file.RelativePath);
-                output.Reset();
-                (void)fsync(parent.Get());
+                output.Close();
+                (void)parent.Flush();
                 return Step(ProjectCommitHook::RevisionFileWritten, file.RelativePath);
             }
 
@@ -674,13 +559,9 @@ namespace Engine
                 // entries whose identity still matches what this transaction made.
                 for (auto entry = m_Created.rbegin(); entry != m_Created.rend(); ++entry)
                 {
-                    const Descriptor parent = OpenChain(m_Root.Get(), entry->Parents, entry->Parents.size(), false, nullptr);
-                    struct stat status {};
-                    if (!parent.IsOpen()
-                        || fstatat(parent.Get(), entry->Name.c_str(), &status, AT_SYMLINK_NOFOLLOW) != 0
-                        || status.st_dev != entry->Device || status.st_ino != entry->Inode)
-                        continue;
-                    (void)unlinkat(parent.Get(), entry->Name.c_str(), S_ISDIR(status.st_mode) ? AT_REMOVEDIR : 0);
+                    const NativeFile parent = OpenChain(m_Root, entry->Parents, entry->Parents.size(), false, nullptr);
+                    if (parent.IsOpen())
+                        (void)RemoveAt(parent, entry->Name, entry->Identity);
                 }
                 m_Created.clear();
             }
@@ -688,7 +569,9 @@ namespace Engine
             const ProjectCommitRequest& m_Request;
             ProjectManifest m_NewManifest;
             std::vector<std::string> m_ManifestSegments;
-            Descriptor m_Root;
+            NativeFile m_Root;
+            NativeFile m_Lock;
+            NativeFile m_ManifestParent;
             std::vector<CreatedEntry> m_Created;
             u64 m_PreviousRevision = 0;
             bool m_Crashed = false;
@@ -698,28 +581,18 @@ namespace Engine
 
     bool IsProjectCommitSupported()
     {
-        return true;
+        return HasNativeFileSupport();
     }
 
     ProjectCommitResult CommitProjectRevision(const ProjectCommitRequest& request)
     {
-        return CommitTransaction(request).Run();
-    }
-#else
-    bool IsProjectCommitSupported()
-    {
-        return false;
-    }
-
-    ProjectCommitResult CommitProjectRevision(const ProjectCommitRequest&)
-    {
+        if (IsProjectCommitSupported())
+            return CommitTransaction(request).Run();
         ProjectCommitResult result;
         result.Outcome = ProjectCommitOutcome::NotCommitted;
         result.Error = ProjectCommitError::Unsupported;
-        result.Message = "project commit needs no-replace directory publication and descriptor-relative "
-                         "exclusive creation, which are implemented for Linux only; Windows parity is a "
-                         "separately gated slice. Nothing was changed.";
+        result.Message = "project commit needs no-replace directory publication and handle-relative "
+                         "exclusive creation, which are not implemented on this platform. Nothing was changed.";
         return result;
     }
-#endif
 }

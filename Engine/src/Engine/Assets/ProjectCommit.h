@@ -165,7 +165,7 @@ namespace Engine
     }
 
     // False where the platform cannot provide no-replace directory publication
-    // and descriptor-relative exclusive creation (currently everything but Linux).
+    // and handle-relative exclusive creation (currently everything but Linux and Windows).
     // Commit then fails closed with ProjectCommitError::Unsupported and changes
     // nothing.
     bool IsProjectCommitSupported();

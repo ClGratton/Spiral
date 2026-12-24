@@ -338,8 +338,13 @@ namespace Engine
         if (std::filesystem::is_directory(generationParent, error))
         {
             for (const std::filesystem::directory_entry& entry : std::filesystem::directory_iterator(generationParent, error))
+            {
+                // On a case-insensitive filesystem the receipts' "Fab" directory is this same directory.
+                if (entry.path().extension() == ".spiralfab" && entry.is_regular_file(error))
+                    continue;
                 if (!referenced.contains(entry.path().filename().string()))
                     report.UnreferencedGenerations.push_back(entry.path().filename().string());
+            }
         }
         if (error)
         {

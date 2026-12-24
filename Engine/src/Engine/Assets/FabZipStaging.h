@@ -1,6 +1,7 @@
 #pragma once
 
 #include "Engine/Assets/FabArchive.h"
+#include "Engine/Assets/NativeFile.h"
 
 #include <filesystem>
 #include <functional>
@@ -9,19 +10,21 @@
 
 namespace Engine
 {
-    // Owner-only staging for hostile package bytes (Linux; every other platform
-    // fails closed with an explicit unsupported error and creates nothing).
+    // Owner-only staging for hostile package bytes (Linux and Windows; every other
+    // platform fails closed with an explicit unsupported error and creates nothing).
     //
-    // A FabStagingDirectory is a mode-0700 directory this object created through
-    // descriptor-relative mkdirat/openat with O_NOFOLLOW. It retains the parent
-    // and directory descriptors plus the device/inode identity, and Remove (and
-    // the destructor) delete only the exact tree it created: when the name no
-    // longer resolves to the same inode, the replacement is left alone.
+    // A FabStagingDirectory is an owner-only directory (mode 0700, or a protected
+    // current-user access list on Windows) this object created relative to its
+    // parent handle without following links. It retains the parent and directory
+    // handles plus the volume/file identity, and Remove (and the destructor)
+    // delete only the exact tree it created: when the name no longer resolves to
+    // the same object, the replacement is left alone.
     bool IsFabStagingSupported();
 
-    // Creates every missing component of `root` with mode 0700 and requires the
-    // final directory to be a real directory owned by the effective user with no
-    // group/other access. An existing looser directory is refused, never chmod-ed.
+    // Creates every missing component of `root` owner-only and requires the final
+    // directory to be a real directory owned by the current user with no access for
+    // other users (Windows tolerates SYSTEM and Administrators, as Linux does root).
+    // An existing looser directory is refused, never tightened.
     bool PrepareFabStagingRoot(const std::filesystem::path& root, std::string& error);
 
     struct FabStagedCopy
@@ -47,16 +50,16 @@ namespace Engine
             FabStagingDirectory& out, std::string& error);
 
         bool IsValid() const { return !m_Path.empty(); }
-        // Diagnostic/convenience path only; the retained descriptors are the authority.
+        // Diagnostic/convenience path only; the retained handles are the authority.
         const std::filesystem::path& GetPath() const { return m_Path; }
 
-        // Creates a mode-0700 child with exactly this single-segment name; an
+        // Creates an owner-only child with exactly this single-segment name; an
         // existing entry is an error.
         bool CreateChild(std::string_view name, FabStagingDirectory& out, std::string& error) const;
 
         // Removes one direct child (file or directory tree) this directory owns.
-        // A missing child is success. Entries are removed by descriptor-relative
-        // unlink without following links.
+        // A missing child is success. Entries are removed relative to the retained
+        // handle without following links.
         bool RemoveChild(std::string_view name, std::string& error) const;
 
         // Removes exactly the tree created by this object and invalidates it. A
@@ -67,18 +70,19 @@ namespace Engine
         friend class FabZipStagingSink;
         friend bool CopyRegularFileIntoStaging(const std::filesystem::path&, const FabStagingDirectory&,
             std::string_view, u64, const std::function<bool()>&, FabStagedCopy&, std::string&);
+        static bool CreateIn(const NativeFile& parent, const std::filesystem::path& parentPath,
+            const std::string& name, FabStagingDirectory& out, bool& nameTaken, std::string& error);
         void Reset() noexcept;
 
         std::filesystem::path m_Path;
         std::string m_Name;
-        int m_ParentDescriptor = -1;
-        int m_Descriptor = -1;
-        u64 m_Device = 0;
-        u64 m_Inode = 0;
+        NativeFile m_Parent;
+        NativeFile m_Directory;
+        NativeFileIdentity m_Identity;
     };
 
     // Copies one regular file into `destination` as the single-segment `name`
-    // (created with O_EXCL, mode 0600): the source is opened O_NOFOLLOW, must be
+    // (created exclusively, owner-only): the source is opened without following a link, must be
     // a regular file no larger than `maximumBytes`, is read once through that
     // descriptor, and must not change size while it is copied. The SHA-256 is of
     // the exact copied bytes, so every later read of the staged copy is of
@@ -90,11 +94,11 @@ namespace Engine
         FabStagedCopy& out, std::string& error);
 
     // Receives the validated canonical members of ExtractFabZip and writes them
-    // beneath `destination` with O_CREAT|O_EXCL|O_NOFOLLOW, mode 0600, creating
-    // mode-0700 parent directories descriptor-relatively. Regular files only,
-    // no overwrite, exact declared size (more or fewer bytes fail), fsync before
+    // beneath `destination` exclusively and owner-only, creating owner-only
+    // parent directories relative to retained handles. Regular files only,
+    // no overwrite, exact declared size (more or fewer bytes fail), flushed before
     // a member is committed, and the partial member is removed by exact
-    // device/inode on AbortFile. Members committed earlier are discarded by
+    // identity on AbortFile. Members committed earlier are discarded by
     // removing the destination. `isCancelled` is polled at every member and
     // every write.
     class FabZipStagingSink final : public FabArchiveSink
@@ -117,13 +121,12 @@ namespace Engine
     private:
         void DiscardCurrent() noexcept;
 
-        int m_RootDescriptor = -1;
+        NativeFile m_Root;
         std::function<bool()> m_IsCancelled;
-        int m_FileDescriptor = -1;
-        int m_ParentDescriptor = -1;
+        NativeFile m_File;
+        NativeFile m_Parent;
         std::string m_Leaf;
-        u64 m_Device = 0;
-        u64 m_Inode = 0;
+        NativeFileIdentity m_Identity;
         u64 m_Declared = 0;
         u64 m_Written = 0;
         u64 m_CommittedFiles = 0;

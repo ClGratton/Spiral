@@ -28,6 +28,14 @@
     #include <fcntl.h>
     #include <sys/file.h>
     #include <unistd.h>
+#elif defined(_WIN32)
+    #ifndef NOMINMAX
+        #define NOMINMAX
+    #endif
+    #ifndef WIN32_LEAN_AND_MEAN
+        #define WIN32_LEAN_AND_MEAN
+    #endif
+    #include <Windows.h>
 #endif
 
 namespace
@@ -107,6 +115,26 @@ namespace
     // Path -> "D" | "L:<target>" | "F:<size>:<sha256>", so "unchanged" is a byte-level statement.
     using Snapshot = std::map<std::string, std::string>;
 
+    // "Assets/Fab" (receipts) and "Assets/fab" (generations) are one directory on Windows, stored under
+    // whichever spelling came first. Gives each entry the spelling its owner uses.
+    std::string LogicalPath(std::string relative)
+    {
+#if defined(_WIN32)
+        constexpr std::string_view shared = "assets/fab";
+        const bool inShared = relative.size() >= shared.size()
+            && std::equal(shared.begin(), shared.end(), relative.begin(), [](char lower, char actual)
+                { return lower == (actual >= 'A' && actual <= 'Z' ? static_cast<char>(actual - 'A' + 'a') : actual); })
+            && (relative.size() == shared.size() || relative[shared.size()] == '/');
+        if (inShared)
+        {
+            const std::string rest = relative.substr(shared.size());
+            const bool receipts = rest.find(".spiralfab") != std::string::npos;
+            return (receipts ? "Assets/Fab" : "Assets/fab") + rest;
+        }
+#endif
+        return relative;
+    }
+
     Snapshot TakeSnapshot(const fs::path& root, std::string_view skipPrefix = {})
     {
         Snapshot snapshot;
@@ -115,7 +143,7 @@ namespace
             return snapshot;
         for (fs::recursive_directory_iterator iterator(root, error), end; !error && iterator != end; iterator.increment(error))
         {
-            const std::string relative = fs::relative(iterator->path(), root, error).generic_string();
+            const std::string relative = LogicalPath(fs::relative(iterator->path(), root, error).generic_string());
             if (!skipPrefix.empty() && (relative == skipPrefix || relative.starts_with(std::string(skipPrefix) + "/")))
                 continue;
             const fs::file_status status = iterator->symlink_status(error);
@@ -476,7 +504,7 @@ namespace SpiralTests
             check(result.Outcome == ProjectCommitOutcome::NotCommitted && result.Error == ProjectCommitError::Unsupported
                     && !result.Message.empty() && TakeSnapshot(workspace.Project()) == before,
                 "an unsupported platform fails closed with an explicit status and changes nothing");
-            SpiralTests::ReportSkipped("project commit is Linux-only; only the fail-closed refusal ran");
+            SpiralTests::ReportSkipped("project commit is not implemented on this platform; only the fail-closed refusal ran");
             return check.Passed;
         }
 
@@ -620,7 +648,7 @@ namespace SpiralTests
         Checker check { true, "Project commit failure-injection test failed" };
         if (!IsProjectCommitSupported())
         {
-            SpiralTests::ReportSkipped("project commit is Linux-only");
+            SpiralTests::ReportSkipped("project commit is not implemented on this platform");
             return true;
         }
 
@@ -805,7 +833,7 @@ namespace SpiralTests
         Checker check { true, "Project commit generation test failed" };
         if (!IsProjectCommitSupported())
         {
-            SpiralTests::ReportSkipped("project commit is Linux-only");
+            SpiralTests::ReportSkipped("project commit is not implemented on this platform");
             return true;
         }
 
@@ -896,6 +924,28 @@ namespace SpiralTests
                     fs::rename(artifact, w.Base() / "moved.bin", e);
                     fs::create_symlink(w.Base() / "moved.bin", artifact, e);
                 } },
+#if defined(_WIN32)
+            { "a staged artifact with an alternate data stream is never published", true, ProjectCommitError::GenerationMismatch, ProjectCommitGenerationDisposition::None,
+                [](const Workspace&, const BuiltGeneration& g)
+                {
+                    WriteAll(fs::path((g.StagedDirectory / fs::path(g.Receipt.Assets[0].GenerationRelativeCookedPath)).native() + L":hidden"), "smuggled");
+                } },
+            { "a hard-linked staged artifact is never published", true, ProjectCommitError::GenerationMismatch, ProjectCommitGenerationDisposition::None,
+                [](const Workspace& w, const BuiltGeneration& g)
+                {
+                    std::error_code e;
+                    fs::create_directories(w.Base() / "elsewhere", e);
+                    fs::create_hard_link(g.StagedDirectory / fs::path(g.Receipt.Assets[0].GenerationRelativeCookedPath), w.Base() / "elsewhere" / "alias.bin", e);
+                } },
+            { "a junction to a valid generation is not adopted", true, ProjectCommitError::GenerationMismatch, ProjectCommitGenerationDisposition::None,
+                [](const Workspace& w, const BuiltGeneration& g)
+                {
+                    std::error_code e;
+                    fs::create_directories((w.Project() / fs::path(g.RelativeRoot)).parent_path(), e);
+                    fs::copy(g.StagedDirectory, w.Base() / "elsewhere", fs::copy_options::recursive, e);
+                    SpiralTests::CreateTestJunction(w.Project() / fs::path(g.RelativeRoot), w.Base() / "elsewhere");
+                } },
+#endif
             { "neither an existing nor a staged generation", false, ProjectCommitError::GenerationMissing, ProjectCommitGenerationDisposition::None,
                 [](const Workspace&, const BuiltGeneration&) {} },
         };
@@ -1090,6 +1140,15 @@ namespace SpiralTests
             fixture.Next.Request.RevisionFiles[1].RelativePath = escape;
             rejects(std::string("revision file path '") + escape + "'", fixture, ProjectCommitError::PathEscape);
         }
+#if defined(_WIN32)
+        for (const char* escape : { "Scenes/Main.spiral:hidden", "Scenes:x/new.spiral", "Scenes/COM1.spiral", "Scenes/a?b", "Scenes/<x>" })
+        {
+            Fixture fixture;
+            check(fixture.Prepare() && fixture.Finish(), std::string("fixture for Windows name ") + escape);
+            fixture.Next.Request.RevisionFiles[1].RelativePath = escape;
+            rejects(std::string("Windows name '") + escape + "'", fixture, ProjectCommitError::PathEscape, Expect::UnchangedExceptGeneration);
+        }
+#endif
         for (const char* escape : { "../outside/gen", "/abs/gen", "Assets/../../outside/gen", "", "Assets//fab/x" })
         {
             Fixture fixture;
@@ -1144,6 +1203,22 @@ namespace SpiralTests
                     && !fs::exists(fixture.Space.Base() / "outside" / "x"),
                 std::string("link ") + linkCase.Name + ": no revision file was written through the link");
         }
+#if defined(_WIN32)
+        for (const char* linked : { "Scenes", "Assets/Fab" })
+        {
+            Fixture fixture;
+            check(fixture.Prepare(), std::string("fixture for junction ") + linked);
+            std::error_code e;
+            const fs::path target = fixture.Space.Base() / "outside" / fs::path(linked).filename();
+            if (fs::exists(fixture.Space.Project() / linked))
+                fs::rename(fixture.Space.Project() / linked, target, e);
+            else
+                fs::create_directories(target, e);
+            check(!e && SpiralTests::CreateTestJunction(fixture.Space.Project() / linked, target)
+                    && fixture.Finish(), std::string("junction created for ") + linked);
+            rejects(std::string("junction ") + linked, fixture, ProjectCommitError::PathEscape, Expect::UnchangedExceptGeneration);
+        }
+#endif
         {
             // The manifest itself is a link.
             Fixture fixture;
@@ -1275,6 +1350,48 @@ namespace SpiralTests
                 close(holder);
             check(IsCommitted(CommitProjectRevision(fixture.Next.Request).Outcome), "the commit succeeds once the lock is released");
         }
+#elif defined(_WIN32)
+        {
+            // A second writer reaches the same directory through a junction, so the lock must follow the
+            // directory's identity and not its path.
+            Fixture fixture;
+            check(fixture.Prepare() && fixture.Finish(), "fixture for lock contention");
+            const fs::path alias = fixture.Space.Base() / "alias";
+            check(SpiralTests::CreateTestJunction(alias, fixture.Space.Project()), "the project alias is created");
+            ProjectCommitRequest second = fixture.Next.Request;
+            second.ProjectRoot = alias;
+            size_t refused = 0;
+            bool pinned = false;
+            fixture.Next.Request.TestHook = [&](ProjectCommitHook point, std::string_view)
+            {
+                if (point == ProjectCommitHook::Locked || point == ProjectCommitHook::BeforePointer)
+                    refused += CommitProjectRevision(second).Error == ProjectCommitError::LockUnavailable ? 1 : 0;
+                if (point == ProjectCommitHook::BeforePointer)
+                {
+                    std::error_code e;
+                    fs::rename(fixture.Space.Project(), fixture.Space.Base() / "swapped", e);
+                    pinned = static_cast<bool>(e);
+                }
+                return ProjectCommitHookAction::Continue;
+            };
+            check(IsCommitted(CommitProjectRevision(fixture.Next.Request).Outcome) && refused == 2,
+                "a second writer is refused for as long as the first one commits");
+            check(pinned, "the project directory cannot be swapped while a commit runs");
+            check(CommitProjectRevision(second).Error == ProjectCommitError::BaseChanged,
+                "the lock is released afterwards and the late writer sees the changed base");
+        }
+        {
+            // A program that holds the manifest without delete sharing blocks the pointer replacement.
+            Fixture fixture;
+            check(fixture.Prepare() && fixture.Finish(), "fixture for a held manifest");
+            const HANDLE holder = ::CreateFileW(fixture.Space.Manifest().c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr,
+                OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+            check(holder != INVALID_HANDLE_VALUE, "the test holds the manifest");
+            rejects("manifest held by another program", fixture, ProjectCommitError::IoFailure, Expect::UnchangedExceptGeneration);
+            ::CloseHandle(holder);
+            check(BuildCandidate(fixture.Space, fixture.Generation, "t2", fixture.Next)
+                    && IsCommitted(CommitProjectRevision(fixture.Next.Request).Outcome), "the commit succeeds once the manifest is free");
+        }
 #endif
         return check.Passed;
     }
@@ -1284,7 +1401,7 @@ namespace SpiralTests
         Checker check { true, "Project commit concurrency test failed" };
         if (!IsProjectCommitSupported())
         {
-            SpiralTests::ReportSkipped("project commit is Linux-only");
+            SpiralTests::ReportSkipped("project commit is not implemented on this platform");
             return true;
         }
 
@@ -1365,7 +1482,7 @@ namespace SpiralTests
         Checker check { true, "Fab project state test failed" };
         if (!IsProjectCommitSupported())
         {
-            SpiralTests::ReportSkipped("project commit is Linux-only");
+            SpiralTests::ReportSkipped("project commit is not implemented on this platform");
             return true;
         }
 
@@ -1576,7 +1693,7 @@ namespace SpiralTests
         Checker check { true, "Immutable material load test failed" };
         if (!IsProjectCommitSupported())
         {
-            SpiralTests::ReportSkipped("project commit is Linux-only");
+            SpiralTests::ReportSkipped("project commit is not implemented on this platform");
             return true;
         }
 
