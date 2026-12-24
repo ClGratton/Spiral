@@ -2,6 +2,7 @@
 
 #include "Engine/Core/Base.h"
 
+#include <algorithm>
 #include <limits>
 #include <vector>
 
@@ -131,8 +132,13 @@ namespace Engine
 
     void ReadGltfAlpha(const cgltf_material& source, MaterialAsset& material)
     {
+        if (source.has_transmission && !source.unlit)
+            material.Transmission = std::clamp(source.transmission.transmission_factor, 0.0f, 1.0f);
         if (source.alpha_mode == cgltf_alpha_mode_blend)
+        {
             material.AlphaMode = MaterialAlphaMode::Blend;
+            material.Opacity = std::clamp(source.pbr_metallic_roughness.base_color_factor[3], 0.0f, 1.0f);
+        }
         if (source.alpha_mode != cgltf_alpha_mode_mask)
             return;
         material.AlphaMode = MaterialAlphaMode::Mask;

@@ -28,7 +28,10 @@ namespace Engine
     // costs quadratic time. Call this instead of cgltf_validate. `data` is left unchanged.
     cgltf_result ValidateGltfStructure(cgltf_data& data);
 
-    // Alpha mode and cutoff of a glTF material. The engine material has no alpha factor, so a
-    // MASK material's factor is folded into its cutoff: a * factor >= cutoff <=> a >= cutoff / factor.
+    // What the glass of an imported material still lacks, for the user.
+    inline constexpr const char* kGltfGlassNotice = "glass is see-through, but does not bend, blur or tint what is behind it";
+
+    // Alpha mode, cutoff, opacity and transmission of a glTF material. A MASK material's alpha
+    // factor is folded into its cutoff: a * factor >= cutoff <=> a >= cutoff / factor.
     void ReadGltfAlpha(const cgltf_material& source, MaterialAsset& material);
 }

@@ -1604,7 +1604,7 @@ namespace
         }
         const std::tuple<const char*, const char*, const char*, const char*> ignored[] = {
             { "KHR_materials_clearcoat", "{\"clearcoatFactor\":1.0}", "{\"clearcoatFactor\":0}", "clear coat" },
-            { "KHR_materials_transmission", "{\"transmissionFactor\":0.5}", "{}", "glass is drawn solid" },
+            { "KHR_materials_transmission", "{\"transmissionFactor\":0.5}", "{}", "glass is see-through, but does not bend, blur or tint" },
             { "KHR_materials_specular", "{\"specularFactor\":0.5}", "{}", "reflection strength" },
             { "KHR_materials_ior", "{\"ior\":1.4}", "{\"ior\":1.5}", "reflection strength" },
             { "KHR_materials_sheen", "{\"sheenColorFactor\":[1,0,0]}", "{}", "sheen" },
@@ -1633,6 +1633,8 @@ namespace
                 const MaterialAsset& material = prepared.Package.Materials[0];
                 passed &= Check(Near(material.BaseColor.X, 0.5) && Near(material.Metallic, 0.5) && Near(material.Roughness, 0.75),
                     std::string(extension) + " leaves the standard values alone");
+                passed &= Check(material.Transmission == (value == body && notice == std::string_view("glass is see-through, but does not bend, blur or tint") ? 0.5f : 0.0f),
+                    std::string(extension) + " sets the transmission only when it is the transmission");
                 passed &= Check(value == body ? prepared.Package.Notices.size() == 1 && HasNotice(prepared.Package, notice)
                         && HasNotice(prepared.Package, ": \"Paint\"") : prepared.Package.Notices.empty(),
                     std::string(extension) + (value == body ? " is announced with its material" : " without effect is not announced"));
@@ -2259,6 +2261,7 @@ namespace
     {
         const auto same = [](const Math::Vec3& a, const Math::Vec3& b) { return a.X == b.X && a.Y == b.Y && a.Z == b.Z; };
         return left.Name == right.Name && left.ShadingModel == right.ShadingModel && left.AlphaMode == right.AlphaMode
+            && left.Opacity == right.Opacity && left.Transmission == right.Transmission
             && left.TwoSided == right.TwoSided && same(left.BaseColor, right.BaseColor) && left.Metallic == right.Metallic
             && left.Roughness == right.Roughness && left.NormalScale == right.NormalScale
             && left.OcclusionStrength == right.OcclusionStrength && same(left.EmissiveColor, right.EmissiveColor)
@@ -2819,7 +2822,7 @@ namespace SpiralTests
             "{\"name\":\"Leaves\",\"alphaMode\":\"MASK\",\"alphaCutoff\":0.3,\"doubleSided\":true,"
                 "\"pbrMetallicRoughness\":{\"baseColorTexture\":{\"index\":0},\"baseColorFactor\":[1,1,1,0.6]}}",
             "{\"name\":\"Glass\",\"alphaMode\":\"BLEND\",\"normalTexture\":{\"index\":1},"
-                "\"pbrMetallicRoughness\":{\"baseColorTexture\":{\"index\":0}}}" };
+                "\"pbrMetallicRoughness\":{\"baseColorTexture\":{\"index\":0},\"baseColorFactor\":[1,1,1,0.25]}}" };
         const auto quad = [&doc](int material, bool uv = true)
         {
             return AddPrimitive(doc, kQuadPositions, &kQuadNormals, uv ? &kQuadUv : nullptr, kQuadIndices, material);
@@ -2846,8 +2849,8 @@ namespace SpiralTests
             "opaque and blend modes are stored");
         passed &= Check(none.AlphaMode == MaterialAlphaMode::Opaque && Near(none.Metallic, 1) && Near(none.Roughness, 1)
             && Near(none.BaseColor.X, 1) && none.Textures.BaseColor == kInvalidAssetHandle, "no material means the glTF default one");
-        passed &= Check(DescribeBlendDrawnOpaque(result.Materials).find("\"Glass\"") != std::string::npos
-            && DescribeBlendDrawnOpaque({ leaves, bark }).empty(), "only the blend material is announced as drawn opaque");
+        passed &= Check(glass.Opacity == 0.25f && leaves.Opacity == 1.0f && bark.Opacity == 1.0f && glass.Transmission == 0.0f,
+            "only a blend material keeps the alpha factor, as its opacity");
         std::vector<std::string> roles;
         for (const FabGltfPreparedAsset& asset : result.Assets)
             roles.push_back(asset.SemanticRole);
@@ -3001,7 +3004,8 @@ namespace SpiralTests
 
         // Every material of a file arrives, in the order the mesh first uses them.
         doc.Materials.push_back("{\"name\":\"Other\",\"normalTexture\":{\"index\":0}}");
-        doc.Materials.push_back("{\"name\":\"Glass\",\"alphaMode\":\"BLEND\"}");
+        doc.Materials.push_back("{\"name\":\"Glass\",\"alphaMode\":\"BLEND\",\"pbrMetallicRoughness\":{\"baseColorFactor\":[1,1,1,0.25]},"
+            "\"extensions\":{\"KHR_materials_transmission\":{\"transmissionFactor\":0.75}}}");
         for (const int material : { 1, 0, 2, -1 })
             doc.Meshes.push_back("{\"primitives\":[" + AddPrimitive(doc, kQuadPositions, &kQuadNormals, &kQuadUv, kQuadIndices, material) + "]}");
         AssetRegistry severalRegistry;
@@ -3017,7 +3021,11 @@ namespace SpiralTests
         passed &= CheckWith(ResolveMeshArtifact(severalRegistry, severalImport.MeshAsset, severalMesh, severalError)
             && MaterialSlots(severalMesh) == std::vector<u32> { 0, 1, 0, 2, 3 }, "its mesh remembers which part wears which", severalError);
         passed &= Check(severalImport.MaterialNote.find("\"Glass\"") != std::string::npos
-            && severalImport.MaterialNote.find("Leaf") == std::string::npos, "the transparent material is announced as drawn opaque");
+            && severalImport.MaterialNote.find("does not bend, blur or tint") != std::string::npos
+            && severalImport.MaterialNote.find("Leaf") == std::string::npos, "the note says what the glass still lacks");
+        passed &= Check(severalImport.Materials.size() == 4 && severalImport.Materials[2].Opacity == 0.25f
+            && severalImport.Materials[2].Transmission == 0.75f && severalImport.Materials[0].Transmission == 0.0f,
+            "the direct import keeps the alpha factor and the transmission");
         if (severalImport.Materials.size() == 4)
         {
             const auto& textures = severalImport.Materials[0].Textures;
