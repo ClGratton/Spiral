@@ -382,7 +382,7 @@ namespace Engine
             m_Settling = false;
             // Once per cut: TestExposure.ps1 counts these to prove that no other frame waits.
             Log::Info("SceneExposureCutV1 cut=", m_Exposure.GetCut(), " EV100=", wanted, " renders=", m_Renders,
-                    " milliseconds=", std::chrono::duration<double, std::milli>(
+                " milliseconds=", std::chrono::duration<double, std::milli>(
                     std::chrono::steady_clock::now() - m_SettleStart).count());
         }
         // A diagnostic view was replaced by the lit one for the meter.
