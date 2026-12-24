@@ -6,6 +6,7 @@
 #include "Engine/Scene/SceneRenderSnapshot.h"
 
 #include <filesystem>
+#include <iosfwd>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -118,6 +119,9 @@ namespace Engine
 
         bool SaveToFile(const std::filesystem::path& path) const;
         static bool LoadFromFile(const std::filesystem::path& path, Scene& outScene);
+        // The file format without the file; path only names the text in messages.
+        bool WriteText(std::string& outText, const std::filesystem::path& path) const;
+        static bool ReadText(std::istream& input, const std::filesystem::path& path, Scene& outScene);
 
     private:
         SceneEntity* FindEntityStorage(Entity entity);

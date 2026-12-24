@@ -250,6 +250,7 @@ bool EditorLayer::RunPanelUiSmokeFrame()
     if (m_PanelUiSmokeFrames == kFrames)
     {
         RunUnsavedChangesSmoke();
+        RunRecoverySmoke();
         ImGui::DestroyContext(m_PanelUiSmokeContext);
         m_PanelUiSmokeContext = nullptr;
         m_PanelVisible.fill(true);

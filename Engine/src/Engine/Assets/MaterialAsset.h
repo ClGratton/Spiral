@@ -4,6 +4,7 @@
 #include "Engine/Math/Math.h"
 
 #include <filesystem>
+#include <iosfwd>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -127,6 +128,9 @@ namespace Engine
 
         bool SaveToFile(const std::filesystem::path& path) const;
         static bool LoadFromFile(const std::filesystem::path& path, MaterialAsset& outMaterial);
+        // The file format without the file.
+        bool WriteText(std::string& outText) const;
+        static bool ReadText(std::istream& input, MaterialAsset& outMaterial);
     };
 
     // Shared authoring/publication gate. This rejects invalid enum values and

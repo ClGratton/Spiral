@@ -1,0 +1,413 @@
+// The recovery copy, the unreadable project and Save Project As, driven through the real
+// dialogs in the panel UI smoke's private ImGui context; and the frame driver that
+// Scripts/TestEditorRecovery.ps1 kills and starts again.
+#include "EditorLayer.h"
+
+#include "Engine/Core/PathText.h"
+
+#include <imgui.h>
+#include <imgui_internal.h>
+
+#include <algorithm>
+#include <chrono>
+#include <filesystem>
+#include <fstream>
+#include <iterator>
+#include <map>
+#include <stdexcept>
+#include <string>
+
+namespace
+{
+    namespace fs = std::filesystem;
+
+    std::string ReadAll(const fs::path& path)
+    {
+        std::ifstream input(path, std::ios::binary);
+        return { std::istreambuf_iterator<char>(input), std::istreambuf_iterator<char>() };
+    }
+
+    // Every file below a folder with its bytes: the independent view of "nothing changed".
+    std::map<std::string, std::string> ReadTree(const fs::path& root)
+    {
+        std::map<std::string, std::string> files;
+        for (const fs::directory_entry& entry : fs::recursive_directory_iterator(root))
+            if (entry.is_regular_file())
+                files[Engine::PathToUtf8(entry.path().lexically_relative(root))] = ReadAll(entry.path());
+        return files;
+    }
+
+    size_t CountCopies(const fs::path& root)
+    {
+        size_t count = 0;
+        for (const auto& [name, bytes] : ReadTree(root))
+            count += name.ends_with(".spiralrecovery") ? 1 : 0;
+        return count;
+    }
+}
+
+void EditorLayer::RunRecoverySmoke()
+{
+    const auto expect = [](bool condition, const std::string& what)
+    {
+        if (!condition)
+            throw std::runtime_error("Recovery smoke failed: " + what);
+    };
+    ImGuiIO& io = ImGui::GetIO();
+    const auto frame = [this]
+    {
+        ImGui::NewFrame();
+        DrawUnsavedChangesDialog();
+        DrawRecoveryDialog();
+        DrawUnreadableProjectDialog();
+        DrawSaveAsDialog();
+        ImGui::Render();
+    };
+    const auto press = [&](ImGuiKey key)
+    {
+        io.AddKeyEvent(key, true);
+        frame();
+        io.AddKeyEvent(key, false);
+        frame();
+    };
+    // A new dialog takes three frames to appear, focus its first control and activate it.
+    const auto settle = [&]
+    {
+        for (int count = 0; count < 3; ++count)
+            frame();
+    };
+    const auto open = [](const char* title)
+    {
+        const ImGuiWindow* window = ImGui::FindWindowByName(title);
+        return window && window->Active && ImGui::GetTopMostPopupModal() == window;
+    };
+    const auto create = [this](const char* name)
+    {
+        DiscreteEdit(EditorHistory::MakeCreateLabel(name),
+            [this, name] { return static_cast<bool>(m_ActiveScene.CreateEntity(name)); });
+    };
+    // One due copy, complete on disk.
+    const auto copyNow = [this]
+    {
+        m_RecoveryNow = true;
+        UpdateRecovery();
+        m_Recovery.Finish();
+        UpdateRecovery();
+    };
+
+    const fs::path fixture = fs::weakly_canonical(fs::temp_directory_path())
+        / ("spiral-recovery-" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
+    const fs::path copies = fixture / "Recovery";
+    // Opened once, so that every comparison below is between opened projects.
+    expect(CreateNewProject("Recovery Smoke", fixture) && LoadProject(), "could not create the fixture project");
+    const fs::path root = fixture / "Recovery-Smoke";
+    const auto savedFiles = ReadTree(root);
+    const std::shared_ptr<HistoryState> savedState = CaptureHistorySnapshot();
+    m_Recovery.SetRoot(copies);
+    m_RecoveryIntervalSeconds = 5;
+
+    copyNow();
+    expect(CountCopies(fixture) == 0, "an unchanged project got a copy");
+
+    // Everything that counts as unsaved: entries, a project setting outside the history, and
+    // a slider that is still held.
+    create("Before The Crash");
+    Engine::MaterialAsset* material = nullptr;
+    Engine::AssetHandle materialHandle = Engine::kInvalidAssetHandle;
+    for (const Engine::AssetMetadata& asset : m_AssetRegistry.GetAssets())
+        if (!material && (material = m_MaterialLibrary.Get(asset.Handle)))
+            materialHandle = asset.Handle;
+    expect(material && DiscreteEdit(EditorHistory::MakeEditLabel(EditorHistory::EditProperty::MaterialRoughness, material->Name),
+        [&] { material->Roughness = 0.123456789f; return true; }), "the material could not be edited");
+    m_ProjectFramePacingPolicy.SmoothTargetFramesPerSecond += 7.0;
+    for (const Engine::SceneEntity& entity : m_ActiveScene.GetEntities())
+        if (entity.Environment)
+        {
+            m_HeldEnvironment = *entity.Environment;
+            m_HeldEnvironment->Turbidity += 1.0f;
+            m_HeldEnvironmentEntity = entity.EntityHandle;
+            m_HeldEnvironmentProperty = EditorHistory::EditProperty::EnvironmentTurbidity;
+        }
+    expect(m_HeldEnvironment.has_value(), "the default scene has no environment");
+    copyNow();
+    expect(m_RecoveryError.empty() && CountCopies(copies) == 1, "no copy was written: " + m_RecoveryError);
+    expect(ReadTree(root) == savedFiles, "writing the copy changed the project's files");
+    const double fps = m_ProjectFramePacingPolicy.SmoothTargetFramesPerSecond;
+    CommitPendingEdits();
+    const std::shared_ptr<HistoryState> lost = CaptureHistorySnapshot();
+
+    // What a crash leaves: the copy of a session whose lock nobody holds.
+    fs::path live;
+    for (const fs::directory_entry& entry : fs::recursive_directory_iterator(copies))
+        if (entry.path().extension() == ".spiralrecovery")
+            live = entry.path();
+    const fs::path orphan = live.parent_path() / "ended.spiralrecovery";
+    const std::string orphanBytes = ReadAll(live);
+    const auto crash = [&]
+    {
+        std::ofstream(orphan, std::ios::binary) << orphanBytes;
+        expect(LoadProject(), "the fixture project did not reopen");
+        UpdateRecovery();
+        m_Recovery.Finish();
+        expect(CountCopies(copies) == 1 && !HasUnsavedChanges(), "reopening kept this session's own copy");
+        OfferRecovery();
+        settle();
+    };
+    crash();
+    expect(open("Recover Unsaved Work") && m_RecoveryCopies.size() == 1, "the copy was not offered");
+    press(ImGuiKey_Escape);
+    expect(!open("Recover Unsaved Work") && fs::exists(orphan) && !HasUnsavedChanges(), "Ask Next Time did not keep the copy");
+    crash();
+    press(ImGuiKey_Enter);
+    const auto difference = [&]
+    {
+        const std::shared_ptr<HistoryState> now = CaptureHistorySnapshot();
+        std::string text = m_RecoveryQuestionError;
+        HistoryState mixed = *lost;
+        mixed.Scene = now->Scene;
+        text += EditorHistoryStatesEqual(mixed, *lost) ? "" : " scene";
+        mixed = *lost;
+        mixed.AssetRegistry = now->AssetRegistry;
+        text += EditorHistoryStatesEqual(mixed, *lost) ? "" : " assets";
+        mixed = *lost;
+        mixed.MaterialLibrary = now->MaterialLibrary;
+        text += EditorHistoryStatesEqual(mixed, *lost) ? "" : " materials";
+        mixed = *lost;
+        mixed.ProjectSceneRendering = now->ProjectSceneRendering;
+        mixed.ProjectColorPipelineSettings = now->ProjectColorPipelineSettings;
+        text += EditorHistoryStatesEqual(mixed, *lost) ? "" : " settings";
+        return text + (open("Recover Unsaved Work") ? " still-open" : "") + (HasUnsavedChanges() ? "" : " not-unsaved")
+            + " fps=" + std::to_string(m_ProjectFramePacingPolicy.SmoothTargetFramesPerSecond) + "/" + std::to_string(fps);
+    };
+    expect(!open("Recover Unsaved Work") && EditorHistoryStatesEqual(*CaptureHistorySnapshot(), *lost)
+            && m_MaterialLibrary.Get(materialHandle)->Roughness == 0.123456789f
+            && m_ProjectFramePacingPolicy.SmoothTargetFramesPerSecond == fps,
+        "Recover did not bring back everything that was unsaved:" + difference());
+    expect(HasUnsavedChanges() && ProjectLabel().back() == '*', "the recovered work is not marked unsaved");
+    expect(fs::exists(orphan) && ReadTree(root) == savedFiles, "Recover removed the only copy or wrote to the project");
+    copyNow();
+    expect(!fs::exists(orphan) && CountCopies(copies) == 1, "the recovered copy was not replaced by a new one");
+    expect(Undo() && EditorHistoryStatesEqual(*CaptureHistorySnapshot(), *savedState), "undo did not return to the saved project");
+    expect(Redo() && SaveProject(), "the recovered work could not be saved");
+    UpdateRecovery();
+    m_Recovery.Finish();
+    expect(CountCopies(copies) == 0, "Save did not remove the copy");
+
+    crash();
+    press(ImGuiKey_Tab);
+    press(ImGuiKey_Enter);
+    expect(!fs::exists(orphan) && !HasUnsavedChanges(), "Don't Recover did not remove the copy or changed the project");
+    OfferRecovery();
+    expect(m_RecoveryCopies.empty(), "a declined copy was offered again");
+
+    m_RecoveryIntervalSeconds = 0;
+    create("Off");
+    copyNow();
+    expect(CountCopies(copies) == 0, "Off still wrote a copy");
+    m_RecoveryIntervalSeconds = 5;
+    copyNow();
+    expect(CountCopies(copies) == 1, "turning the copy on again did nothing");
+
+    // Save As: the old project stays as it was saved, the new one is complete, undo still
+    // works, and an undone asset never points back into the old project.
+    const auto beforeSaveAs = ReadTree(root);
+    const size_t entities = m_ActiveScene.GetEntities().size();
+    OpenSaveAsDialog(ProjectAction::None);
+    settle();
+    expect(open("Save Project As"), "Save Project As did not open");
+    press(ImGuiKey_Enter);
+    const fs::path copied = fixture / "Recovery-Smoke-Copy";
+    expect(!open("Save Project As") && fs::path(m_ProjectPath) == copied / "Recovery-Smoke-Copy.spiralproject"
+            && !HasUnsavedChanges() && ReadTree(root) == beforeSaveAs,
+        "Save As did not switch to the new project, or touched the old one: open=" + m_ProjectPath
+            + (open("Save Project As") ? " still asking " : " ") + (HasUnsavedChanges() ? "unsaved " : "")
+            + (ReadTree(root) == beforeSaveAs ? "" : "old files changed ") + m_SaveAsError);
+    const auto insideNew = [&]
+    {
+        for (const Engine::AssetMetadata& asset : m_AssetRegistry.GetAssets())
+            if (asset.Type == Engine::AssetType::Material)
+            {
+                const fs::path file = ResolveProjectPath(asset.SourcePath, true);
+                if (!fs::exists(file) || file.lexically_relative(copied).empty()
+                    || *file.lexically_relative(copied).begin() == "..")
+                    return false;
+            }
+        return true;
+    };
+    expect(insideNew() && LoadProject() == true && m_ActiveScene.GetEntities().size() == entities && insideNew(),
+        "the saved copy does not reopen with its own files");
+
+    // The same again, with an undo step from before the move and the name already taken.
+    create("Undone After Save As");
+    const auto replacedFiles = ReadTree(copied);
+    const std::string openProject = m_ProjectPath;
+    std::string error;
+    expect(SaveProjectAs("Second", fixture, error), "a second Save As failed: " + error);
+    const auto firstCopy = ReadTree(copied);
+    expect(firstCopy == replacedFiles, "Save As changed the project it left");
+    expect(Undo() && HasUnsavedChanges() && m_ActiveScene.GetEntities().size() == entities && SaveProject(),
+        "undo across Save As failed");
+    expect(ReadTree(copied) == firstCopy, "saving after an undo across Save As wrote into the old project");
+    OpenSaveAsDialog(ProjectAction::None);
+    std::fill(m_SaveAsName.begin(), m_SaveAsName.end(), '\0');
+    std::copy_n("Recovery-Smoke-Copy", 19, m_SaveAsName.begin());
+    settle();
+    press(ImGuiKey_Enter);
+    expect(open("Save Project As") && ReadTree(copied) == firstCopy, "Enter replaced an existing project without asking");
+    press(ImGuiKey_Escape);
+    expect(SaveProjectAs("Recovery Smoke Copy", fixture, error) && m_ProjectPath == openProject, "Replace failed: " + error);
+    size_t aside = 0;
+    for (const fs::directory_entry& entry : fs::directory_iterator(fixture))
+        if (Engine::PathToUtf8(entry.path().filename()).starts_with("Recovery-Smoke-Copy (replaced "))
+            aside += ReadTree(entry.path()) == firstCopy ? 1 : 0;
+    expect(aside == 1, "the replaced project was not kept whole");
+    const std::string blocked = Engine::PathToUtf8(fixture / "blocked");
+    std::ofstream(blocked) << "a file where the folder should be";
+    expect(!SaveProjectAs("New", blocked, error) && !error.empty() && m_ProjectPath == openProject && !HasUnsavedChanges(),
+        "a failed Save As changed the open project");
+
+    // A project whose scene is damaged: nothing is written into it, not even the default
+    // material that is missing, and the dialogs lead to a new name.
+    const fs::path scene = ResolveProjectPath(m_ScenePath, false);
+    std::ofstream(scene, std::ios::trunc) << "damaged";
+    fs::remove(ResolveProjectPath((fs::path(m_AssetRegistryPath).parent_path() / "PrototypeDefault.spiralmat").string(), true));
+    const auto damaged = ReadTree(copied);
+    m_ActiveScene = Engine::Scene("Untitled");
+    m_AssetRegistry = {};
+    m_MaterialLibrary = {};
+    OpenStartupProject();
+    MarkProjectSaved();
+    create("Kept Under A New Name");
+    settle();
+    expect(open("Project Could Not Be Opened") && ReadTree(copied) == damaged, "the unreadable project was not reported untouched");
+    press(ImGuiKey_Enter);
+    settle();
+    expect(open("Save Project As"), "the unreadable project did not offer Save As");
+    // Its imports are gone too: that must not hold back the rest of the work.
+    Engine::AssetMetadata lostImport;
+    lostImport.Handle = 0x5EED;
+    lostImport.Type = Engine::AssetType::Mesh;
+    lostImport.SourcePath = "Lost";
+    lostImport.Name = "Lost";
+    lostImport.SourcePolicy = Engine::AssetSourcePolicy::ImmutablePackage;
+    lostImport.CookedRoot = "Fab/Lost";
+    expect(m_AssetRegistry.RegisterAsset(lostImport), "the damaged import could not be set up");
+    press(ImGuiKey_Enter);
+    expect(m_UnreadableProjectPath.empty() && !HasUnsavedChanges() && ReadTree(copied) == damaged
+            && fs::path(m_ProjectPath).stem() == "Recovery-Smoke-Copy-Recovered" && LoadProject()
+            && m_ActiveScene.FindEntityByName("Kept Under A New Name") && !m_AssetRegistry.GetAsset(lostImport.Handle),
+        "the unreadable project did not continue under a new name: " + m_SaveAsError);
+
+    UpdateRecovery();
+    m_Recovery.Finish();
+    expect(CountCopies(copies) == 0, "a copy was left behind");
+    m_Recovery.SetRoot({});
+    std::error_code ignored;
+    fs::remove_all(fixture, ignored);
+    Engine::Log::Info("RecoverySmokeV1 offered=yes recover=all-unsaved-and-marked decline=gone later=kept off=none"
+        " saveAs=complete-undo-kept replace=asked-old-kept unreadable=untouched-renamed result=pass");
+}
+
+// Runs inside a real background window. "edit:<entities>" fills the scene, then changes one
+// entity every ten frames until the process is killed; "accept", "decline" and "expect-none"
+// answer the question the next start asks.
+void EditorLayer::RunRecoveryTestFrame()
+{
+    if (m_RecoveryTest.empty() || m_FrameCounter < 5)
+        return;
+    const auto now = std::chrono::steady_clock::now();
+    const double frameMs = m_RecoveryTestFrame.time_since_epoch().count() == 0 ? 0.0
+        : std::chrono::duration<double, std::milli>(now - m_RecoveryTestFrame).count();
+    m_RecoveryTestFrame = now;
+    const auto finish = [this](const char* result)
+    {
+        size_t counter = 0;
+        for (const Engine::SceneEntity& entity : m_ActiveScene.GetEntities())
+            if (entity.Name.starts_with("Counter "))
+                counter = std::strtoull(entity.Name.c_str() + 8, nullptr, 10);
+        Engine::Log::Info("RecoveryTestV1 answer=", result, " counter=", counter,
+            " entities=", m_ActiveScene.GetEntities().size(), " unsaved=", HasUnsavedChanges() ? "yes" : "no");
+        m_RecoveryTest.clear();
+        m_DiscardOnExit = true;
+        Engine::Application::Get().Close();
+    };
+
+    if (m_RecoveryTest.starts_with("edit:"))
+    {
+        static Engine::Entity counter;
+        static bool edited = false;
+        if (!edited && frameMs > 0.0 && m_RecoveryTestEdits > 1)
+        {
+            double& longest = m_Recovery.Busy() ? m_RecoveryTestBusyFrame : m_RecoveryTestIdleFrame;
+            longest = std::max(longest, frameMs);
+        }
+        edited = false;
+        if (m_RecoveryLastTime != 0 && m_RecoveryLast.Bytes != 0 && !m_Recovery.Busy())
+        {
+            Engine::Log::Info("RecoveryTestV1 write bytes=", m_RecoveryLast.Bytes, " unchanged=", m_RecoveryLast.Unchanged,
+                " mainThreadMs=", m_RecoveryMainThreadMilliseconds, " serializeMs=", m_RecoveryLast.SerializeMilliseconds,
+                " diskMs=", m_RecoveryLast.DiskMilliseconds, " longestFrameWhileWritingMs=", m_RecoveryTestBusyFrame,
+                " longestFrameOtherwiseMs=", m_RecoveryTestIdleFrame);
+            m_RecoveryLast = {};
+            m_RecoveryTestBusyFrame = m_RecoveryTestIdleFrame = 0.0;
+        }
+        if (m_RecoveryTestStep++ % 10 != 0)
+            return;
+        edited = true;
+        if (m_RecoveryTestEdits++ == 0)
+        {
+            const int entities = std::atoi(m_RecoveryTest.c_str() + 5);
+            DiscreteEdit(EditorHistory::MakeCreateLabel("Test Entities"), [&]
+            {
+                // Hidden meshes: a full-size record for each, without measuring how they draw.
+                Engine::MeshRendererComponent mesh;
+                for (const Engine::SceneEntity& entity : m_ActiveScene.GetEntities())
+                    if (entity.MeshRenderer)
+                        mesh = *entity.MeshRenderer;
+                mesh.Visible = false;
+                for (int index = 0; index < entities; ++index)
+                {
+                    const Engine::Entity entity = m_ActiveScene.CreateEntity("Generated " + std::to_string(index));
+                    m_ActiveScene.SetEntityWorldPosition(entity, { index * 1.25, 0.0, index / 3.0 });
+                    m_ActiveScene.AddMeshRendererComponent(entity, mesh);
+                }
+                counter = m_ActiveScene.CreateEntity("Counter 0");
+                return static_cast<bool>(counter);
+            });
+            return;
+        }
+        // Renamed and moved together, so a copy that mixes two moments is noticed.
+        const Engine::u64 value = m_RecoveryTestEdits - 1;
+        DiscreteEdit(EditorHistory::MakeHistoryLabel("Rename", "Counter", EditorHistory::HistorySource::User), [&]
+        {
+            m_ActiveScene.TryGetEntity(counter)->Name = "Counter " + std::to_string(value);
+            return m_ActiveScene.SetEntityWorldPosition(counter, { static_cast<double>(value), 0.0, 0.0 });
+        });
+        Engine::Log::Info("RecoveryTestV1 edit=", value, " unixMs=", std::chrono::duration_cast<std::chrono::milliseconds>(
+            std::chrono::system_clock::now().time_since_epoch()).count());
+        return;
+    }
+
+    const bool asked = !m_RecoveryCopies.empty();
+    if (m_RecoveryTest == "expect-none")
+        return finish(asked ? "asked" : "not-asked");
+    if (m_RecoveryTest == "hold")
+        return;
+    ImGuiIO& io = ImGui::GetIO();
+    // Real keys into the real dialog: Tab moves from Recover to Don't Recover.
+    const int step = m_RecoveryTestStep++;
+    if (step == 0 && !asked)
+        return finish("not-asked");
+    if (m_RecoveryTest == "decline" && (step == 4 || step == 5))
+        io.AddKeyEvent(ImGuiKey_Tab, step == 4);
+    if (step == 8 || step == 9)
+        io.AddKeyEvent(ImGuiKey_Enter, step == 8);
+    if (step == 14)
+    {
+        const bool unsaved = HasUnsavedChanges();
+        Engine::Log::Info("RecoveryTestV1 beforeSave=", unsaved ? "unsaved" : "saved", " closed=", asked ? "no" : "yes");
+        if (m_RecoveryTest == "accept" && !SaveProject())
+            throw std::runtime_error("Recovery test could not save the recovered project");
+        finish(m_RecoveryTest == "accept" ? "accepted" : "declined");
+    }
+}

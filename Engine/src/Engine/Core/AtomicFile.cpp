@@ -114,7 +114,8 @@ namespace Engine
             temporary = target.parent_path() / (L"." + target.filename().wstring().substr(0, 120) + L".tmp."
                 + std::to_wstring(GetCurrentProcessId()) + L"."
                 + std::to_wstring(sequence.fetch_add(1, std::memory_order_relaxed)));
-            output = ::CreateFileW(temporary.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_NEW,
+            // Delete sharing lets the rename below happen while this handle stays open.
+            output = ::CreateFileW(temporary.c_str(), GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_DELETE, nullptr, CREATE_NEW,
                 FILE_ATTRIBUTE_NORMAL, nullptr);
             if (output != INVALID_HANDLE_VALUE || ::GetLastError() != ERROR_FILE_EXISTS)
                 break;
@@ -140,10 +141,10 @@ namespace Engine
             }
             offset += written;
         }
-        const bool flushed = ::FlushFileBuffers(output) != FALSE;
-        const bool closed = ::CloseHandle(output) != FALSE;
-        if (!flushed || !closed)
+        // Before the rename: the new name must never point at contents that are not on the disk yet.
+        if (!::FlushFileBuffers(output))
         {
+            ::CloseHandle(output);
             ::DeleteFileW(temporary.c_str());
             outError = "could not flush the temporary file";
             return false;
@@ -168,21 +169,16 @@ namespace Engine
         }
         if (!published)
         {
+            ::CloseHandle(output);
             ::DeleteFileW(temporary.c_str());
             outError = "could not atomically publish the file";
             return false;
         }
-        if (outDirectoryDurable)
-        {
-            // MOVEFILE_WRITE_THROUGH is only documented for copying moves. Flushing the renamed file
-            // writes its metadata, the rename included, to disk.
-            const HANDLE renamed = ::CreateFileW(target.c_str(), GENERIC_WRITE,
-                FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING,
-                FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
-            directoryDurable = renamed != INVALID_HANDLE_VALUE && ::FlushFileBuffers(renamed);
-            if (renamed != INVALID_HANDLE_VALUE)
-                ::CloseHandle(renamed);
-        }
+        // Windows always caches metadata, and MOVEFILE_WRITE_THROUGH promises a flush only for a move
+        // done by copying. Flushing the renamed file writes the rename too; without it a power cut
+        // could bring back the previous file after a save was reported done.
+        directoryDurable = ::FlushFileBuffers(output) != FALSE;
+        ::CloseHandle(output);
 #elif defined(GE_PLATFORM_LINUX) || defined(GE_PLATFORM_MACOS)
         const std::filesystem::path parentPath = path.parent_path().empty()
             ? std::filesystem::path(".") : path.parent_path();

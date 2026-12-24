@@ -748,6 +748,25 @@ grep -Fq -- "result=pass" "$ui_log" || fail "the Fab panel UI smoke did not pass
 grep -Fq -- "ProjectRevision 1" "$smoke_root/$ui/ui.spiralproject" || fail "the UI smoke commit did not persist"
 done
 grep -Eq -- "^MeshMaterials [0-9]+ 3 " "$smoke_root"/severalproject/*/*.spiral || fail "the imported parts did not keep their materials"
+
+# Save Project As: the copy holds every imported file byte for byte, and opens and saves with the
+# original project out of reach.
+log_path="$smoke_root/save-as-editor.log"
+timeout 120s "$editor" --headless "--project=$smoke_root/severalproject/ui.spiralproject" \
+    --smoke-test "--editor-save-as-smoke=several copy" >"$log_path" 2>&1 || fail "Save Project As failed"
+save_as="$smoke_root/several-copy"
+mv "$smoke_root/severalproject" "$smoke_root/severalproject-away"
+timeout 120s "$editor" --headless "--project=$save_as/several-copy.spiralproject" --smoke-test --project-save-smoke \
+    >"$log_path" 2>&1 || fail "the saved copy does not open without the original"
+mv "$smoke_root/severalproject-away" "$smoke_root/severalproject"
+grep -Fq -- "ProjectRevision 1" "$save_as/several-copy.spiralproject" || fail "the saved copy lost its imports"
+grep -Eq -- "^MeshMaterials [0-9]+ 3 " "$save_as"/*/*.spiral || fail "the saved copy lost its materials"
+copied=0
+while IFS= read -r file; do
+    cmp -s "$smoke_root/severalproject/$file" "$save_as/$file" || fail "the saved copy differs in $file"
+    copied=$((copied + 1))
+done < <(cd "$smoke_root/severalproject" && find . -type f -path '*/fab/*')
+[[ $copied -gt 0 ]] || fail "the project has no imported files to compare"
 staging_clean
 
 # The Fab browser kill switch. A headless Editor has no panel to show, so the refusal order is the

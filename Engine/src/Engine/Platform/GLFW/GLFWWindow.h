@@ -18,6 +18,7 @@ namespace Engine
         u32 GetHeight() const override { return m_Data.Height; }
         const std::string& GetTitle() const override { return m_Data.Title; }
         bool ShouldClose() const override;
+        bool IsBackground() const override { return m_Specification.Background; }
         void CancelClose() override;
         void SetTitle(const std::string& title) override;
         void RequestClose() override;
