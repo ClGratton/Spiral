@@ -1043,3 +1043,12 @@ Debug build passes (vs2022). Automated runs (smoke/capture/benchmark args, scrip
 - `TestVulkan.ps1` and `TestRender.ps1` each exit 0 twice in a row (run alternately). Logs: `output/windows-bringup/final-{Vulkan,Render}-{1,2}.log`; foreground watcher logs beside them report no focus change and no engine window on a monitor.
 - Both scripts run from an empty Editor state (`Scripts/IsolatedEditorState.ps1`); the previous `output/{assets,projects,scenes}` are moved back afterwards. After a killed run the next one refuses to start until `output/editor-state-aside` is moved back by hand.
 - Expectations follow the selected entity: a selected, drawn mesh adds the `debug-overlay` pass (8), otherwise 7. The D3D12 inline run loads the project its main run saved from the scene-origin scene (one instance, nothing drawable selected), so it is 7; Vulkan's loads floor + prototype, so it is 8.
+
+## Windows Fab package import (2026-12-24, Claude, local commits f0c0544 and 73fcc5e, not pushed)
+
+- ZIP staging and project commit run on Windows through `Engine/Assets/NativeFile` (one Linux and one Windows branch); the import logic is shared. Linux was NOT compiled or run: only `NativeFile.cpp`'s Linux branch passed a syntax check against stub POSIX headers.
+- EngineTests: 323/324, 1 skipped (POSIX NAME_MAX), exit 0, `output/windows-fab/suite-final2.log`. The run before it on the same binaries failed only the asset-watcher poll budget (106.6 ms, `suite-final.log`) with a game and VR software open.
+- Real Editor: panel import of a fixture GLB, assignment, commit, reopen and save on D3D12, capture `output/windows-fab/reopen-d3d12.png`. The import run (`--fab-panel-ui-smoke`) needed a temporary, uncommitted bypass (`output/windows-fab/temporary-smoke-bypass.patch`) of its POSIX-mode check on the browser notice file; unmodified, that smoke still FAILS on Windows.
+- Open: `Scripts/TestEditorFabImport.sh` cannot run on Windows, because the Editor control mailbox checks POSIX mode bits and refuses to start (`private_directory_revalidation_failed`).
+- Open: folder imports refuse every alternate data stream, so a folder extracted by Explorer from a download (`Zone.Identifier` on its files) should be refused; not tried with a real download. ZIP and GLB files are not affected.
+- Limits: the commit lock excludes writers on one machine, not two machines sharing a network folder; a project path too long for the cook (roughly over 90 characters) is refused with a message.
