@@ -565,7 +565,10 @@ Engine::u32 EditorLayer::GetMeshMaterialSlots(Engine::AssetHandle mesh) const
 std::filesystem::path EditorLayer::GetImportedMaterialPath(Engine::AssetHandle mesh, const fs::path& source, size_t slot) const
 {
     // The mesh handle keeps two models with the same file name apart.
-    return fs::path(m_AssetRegistryPath).parent_path() / (source.stem().string() + "-" + std::to_string(mesh)
+    // "<file>.gltf/2" is a second import of a file; its materials keep the file's name.
+    const std::string extension = source.parent_path().extension().string();
+    const fs::path file = extension == ".gltf" || extension == ".glb" ? source.parent_path() : source;
+    return fs::path(m_AssetRegistryPath).parent_path() / (file.stem().string() + "-" + std::to_string(mesh)
         + (slot == 0 ? "" : "-" + std::to_string(slot)) + ".spiralmat");
 }
 

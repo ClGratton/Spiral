@@ -1,3 +1,4 @@
+#include "Engine/Platform/FileDialog.h"
 #include "EditorLayer.h"
 
 #include "Engine/Renderer/SceneSkyAtmosphere.h"
@@ -5616,18 +5617,39 @@ void EditorLayer::DrawProjectPanel()
     ImGui::TextUnformatted("Assets");
     ImGui::Separator();
     ImGui::TextUnformatted("Import glTF");
+#ifdef _WIN32
+    // Only this click opens the system dialog; automated runs call ImportGltfAsset themselves.
+    if (ImGui::Button("Choose File..."))
+        if (const std::filesystem::path chosen = Engine::ChooseGltfFile(); !chosen.empty())
+        {
+            const std::u8string utf8 = chosen.u8string();
+            std::snprintf(m_GltfImportPath.data(), m_GltfImportPath.size(), "%s", reinterpret_cast<const char*>(utf8.c_str()));
+            ImportGltfAsset(chosen);
+        }
+#endif
     ImGui::SetNextItemWidth(-1.0f);
-    ImGui::InputTextWithHint(
+    const bool entered = ImGui::InputTextWithHint(
         "##GltfSource",
-        "Source path (.gltf or .glb)",
+        "Or paste a path (.gltf or .glb)",
         m_GltfImportPath.data(),
-        m_GltfImportPath.size());
-    if (ImGui::Button("Import glTF"))
-        ImportGltfAsset(m_GltfImportPath.data());
+        m_GltfImportPath.size(),
+        ImGuiInputTextFlags_EnterReturnsTrue);
+    if (ImGui::Button("Import glTF") || entered)
+    {
+        // Explorer's "Copy as path" puts quotes around the path.
+        std::string typed = m_GltfImportPath.data();
+        typed.erase(0, typed.find_first_not_of(" \t\""));
+        typed.erase(typed.find_last_not_of(" \t\"") + 1);
+        ImportGltfAsset(std::filesystem::path(std::u8string(typed.begin(), typed.end())));
+    }
     if (!m_LastGltfImport.Error.empty())
-        ImGui::TextDisabled("%s", m_LastGltfImport.Error.c_str());
+        ImGui::TextWrapped("Import failed: %s", m_LastGltfImport.Error.c_str());
     else if (m_LastGltfImport.Succeeded)
-        ImGui::TextDisabled("Cooked %zu mesh(es) to %s", m_LastGltfImport.Meshes.size(), m_LastGltfImport.CookedPath.string().c_str());
+    {
+        ImGui::TextDisabled("Imported %u part(s), %u triangle(s)", m_LastGltfImport.PartCount, m_LastGltfImport.TriangleCount);
+        if (!m_LastGltfImport.Note.empty())
+            ImGui::TextWrapped("%s", m_LastGltfImport.Note.c_str());
+    }
     ImGui::Separator();
 
     ImGui::SetNextItemWidth(-1.0f);
@@ -6104,6 +6126,7 @@ void EditorLayer::RunGltfImportSmoke()
   ],
   "bufferViews": [ { "buffer": 0, "byteOffset": 0, "byteLength": 36 } ],
   "accessors": [ { "bufferView": 0, "componentType": 5126, "count": 3, "type": "VEC3" } ],
+  "scene": 0, "scenes": [ { "nodes": [0] } ], "nodes": [ { "mesh": 0 } ],
   "meshes": [ { "name": "Smoke Triangle", "primitives": [ { "attributes": { "POSITION": 0 }, "material": 0, "mode": 4 } ] } ],
   "materials": [ { "name": "Smoke Leaf", "doubleSided": true } ]
 })";
@@ -6119,9 +6142,9 @@ void EditorLayer::RunGltfImportSmoke()
         || !ImportGltfAsset(m_GltfImportSmokePath))
         throw std::runtime_error("glTF import smoke failed: " + m_LastGltfImport.Error);
 
-    m_GltfImportSmokeCompleted = m_LastGltfImport.Meshes.size() == 1
-        && m_LastGltfImport.Meshes.front().VertexCount == 3
-        && m_LastGltfImport.Meshes.front().TriangleCount == 1
+    m_GltfImportSmokeCompleted = m_LastGltfImport.PartCount == 1
+        && m_LastGltfImport.VertexCount == 3
+        && m_LastGltfImport.TriangleCount == 1
         && std::filesystem::exists(m_LastGltfImport.CookedPath);
     Engine::MeshArtifact artifact;
     std::string artifactError;
@@ -6373,7 +6396,7 @@ bool EditorLayer::ImportGltfAsset(const std::filesystem::path& sourcePath)
             source = inside;
     }
     m_LastGltfImport = Engine::GltfImporter::Import(source, m_AssetRegistry,
-        [this](std::string_view path) { return ResolveAssetSource(path); });
+        [this](const std::filesystem::path& path) { return ResolveAssetSource(path.generic_string()); });
     if (!m_LastGltfImport.Succeeded)
     {
         m_ConsoleLines.emplace_back("glTF import failed: " + m_LastGltfImport.Error);
@@ -6385,19 +6408,20 @@ bool EditorLayer::ImportGltfAsset(const std::filesystem::path& sourcePath)
     {
         // A material that is already there may hold the user's edits, so a re-import leaves it alone.
         const Engine::MaterialAsset& imported = m_LastGltfImport.Materials[slot];
-        const std::filesystem::path materialPath = GetImportedMaterialPath(m_LastGltfImport.MeshAsset, source, slot);
+        const std::filesystem::path materialPath = GetImportedMaterialPath(
+            m_LastGltfImport.MeshAsset, m_LastGltfImport.SourcePath, slot);
         const Engine::AssetHandle materialAsset = m_AssetRegistry.RegisterAsset(
             Engine::AssetType::Material, materialPath.generic_string(), imported.Name);
         if (m_MaterialLibrary.Get(materialAsset)
             || m_MaterialLibrary.Load(materialAsset, ResolveProjectPath(materialPath.string(), true)))
             m_ConsoleLines.emplace_back("Kept the existing material: " + materialPath.generic_string());
         else if (!m_MaterialLibrary.Set(materialAsset, imported) || !SaveMaterialAsset(materialAsset))
-            m_LastGltfImport.MaterialNote = "the material could not be saved to " + materialPath.generic_string();
+            m_LastGltfImport.Note += " The material could not be saved to " + materialPath.generic_string();
     }
-    if (!m_LastGltfImport.MaterialNote.empty())
+    if (!m_LastGltfImport.Note.empty())
     {
-        m_ConsoleLines.emplace_back("glTF material: " + m_LastGltfImport.MaterialNote);
-        Engine::Log::Warn("glTF material: ", m_LastGltfImport.MaterialNote);
+        m_ConsoleLines.emplace_back("glTF import: " + m_LastGltfImport.Note);
+        Engine::Log::Warn("glTF import: ", m_LastGltfImport.Note);
     }
 
     m_AssetWatcher.SyncRegistry(m_AssetRegistry);
@@ -6407,7 +6431,7 @@ bool EditorLayer::ImportGltfAsset(const std::filesystem::path& sourcePath)
     InstallHistoryBarrier("Import glTF", "glTF import changed the project");
     m_ConsoleLines.emplace_back(
         "glTF imported: " + m_LastGltfImport.SourcePath + " ("
-        + std::to_string(m_LastGltfImport.Meshes.size()) + " mesh(es))");
+        + std::to_string(m_LastGltfImport.PartCount) + " part(s))");
     Engine::Log::Info(
         "glTF imported: ",
         m_LastGltfImport.SourcePath,

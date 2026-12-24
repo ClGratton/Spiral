@@ -84,6 +84,8 @@ namespace Engine
         std::vector<TextureArtifact> Textures;
         // Materials[i] is mesh material slot i, in the order the scene first uses them.
         std::vector<MaterialAsset> Materials;
+        // False when no primitive names a material: the one above is then the glTF default.
+        bool NamesMaterials = false;
         // What was ignored or approximated, one plain-language line each, with the materials it
         // concerns.
         std::vector<std::string> Notices;
@@ -99,6 +101,11 @@ namespace Engine
     // or equal in the declaration.
     bool PrepareFabGltfPackage(const LocalPackageSnapshot& snapshot, const FabImportReceipt& declaration,
         const FabGltfPrepareOptions& options, FabGltfPreparedPackage& out, std::string& error);
+
+    // The same conversion for a .gltf or .glb on the user's disk, with the files it names beside
+    // it. No receipt is drafted and the handles are placeholders for the caller to replace.
+    bool ConvertLocalGltf(const std::filesystem::path& file, const FabGltfPrepareOptions& options,
+        FabGltfPreparedPackage& out, std::string& error);
 
     // "fab/<generationId>", valid for AssetRegistry::IsValidCookedRoot; empty
     // for a malformed generation id.

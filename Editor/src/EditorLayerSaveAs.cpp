@@ -334,7 +334,9 @@ void EditorLayer::RecookMissingModels(Engine::AssetRegistry& registry)
     for (const Engine::AssetMetadata& asset : registry.GetAssets())
     {
         std::error_code error;
-        const std::string extension = fs::path(asset.SourcePath).extension().string();
+        // "<file>/2" is the corrected model beside one from an earlier importer.
+        const fs::path source = asset.SourcePath;
+        const std::string extension = (source.filename() == "2" ? source.parent_path() : source).extension().string();
         if (asset.Type == Engine::AssetType::Mesh && asset.SourcePolicy == Engine::AssetSourcePolicy::PhysicalFile
             && asset.CookedRoot.empty() && (extension == ".gltf" || extension == ".glb")
             && !fs::exists(Engine::GetCookedMeshArtifactPath(asset.Handle), error))
@@ -343,7 +345,7 @@ void EditorLayer::RecookMissingModels(Engine::AssetRegistry& registry)
     for (const std::string& source : missing)
     {
         const Engine::GltfImportResult result = Engine::GltfImporter::Import(source, registry,
-            [this](std::string_view path) { return ResolveAssetSource(path); });
+            [this](const fs::path& path) { return ResolveAssetSource(path.generic_string()); });
         if (!result.Succeeded)
         {
             m_ConsoleLines.emplace_back("Model is missing and could not be imported again: " + source + " (" + result.Error + ")");

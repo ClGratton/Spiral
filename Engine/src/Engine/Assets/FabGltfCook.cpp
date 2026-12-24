@@ -323,6 +323,9 @@ namespace Engine
             {
             }
 
+            // A file on the user's disk: no receipt, and its folder stands in for the package.
+            void UseLocalFile(const std::filesystem::path& file) { m_LocalFile = file; }
+
             bool Run(FabGltfPreparedPackage& out, std::string& error)
             {
                 try
@@ -403,7 +406,7 @@ namespace Engine
             {
                 if (!Checkpoint(FabGltfStage::Started, {}))
                     return false;
-                if (!CheckDeclaration() || !ReadRoot() || !Checkpoint(FabGltfStage::RootRead, {})
+                if (!(m_LocalFile.empty() ? CheckDeclaration() : OpenLocalFile()) || !ReadRoot() || !Checkpoint(FabGltfStage::RootRead, {})
                     || !Parse() || !Checkpoint(FabGltfStage::Parsed, {})
                     || !AttachBuffers() || !Checkpoint(FabGltfStage::BuffersLoaded, {})
                     || !CheckDocumentPolicy() || !CollectInstances() || !ResolveMaterials() || !ValidateInstances())
@@ -428,6 +431,7 @@ namespace Engine
             {
                 if (!m_Snapshot.IsValid() || m_Snapshot.GetRootRelativePath().empty())
                     return Fail("local package snapshot is not valid");
+                m_RootPath = m_Snapshot.GetRootRelativePath();
                 const std::string& rootPath = m_Snapshot.GetRootRelativePath();
                 const size_t dot = rootPath.rfind('.');
                 std::string extension = dot == std::string::npos ? std::string() : rootPath.substr(dot);
@@ -486,6 +490,53 @@ namespace Engine
                 return true;
             }
 
+            bool OpenLocalFile()
+            {
+                std::string extension = m_LocalFile.extension().string();
+                for (char& character : extension)
+                    if (character >= 'A' && character <= 'Z')
+                        character = static_cast<char>(character + ('a' - 'A'));
+                m_IsGlb = extension == ".glb";
+                m_RootPath = m_LocalFile.filename().generic_string();
+                // Handles from this stream are placeholders; the caller assigns the project's own.
+                m_StreamId = std::string(64, '0');
+                if (!AddLocalMember(m_RootPath))
+                    return Fail("the file could not be read: " + m_RootPath);
+                return true;
+            }
+
+            bool AddLocalMember(const std::string& relativePath)
+            {
+                std::error_code error;
+                const std::uintmax_t size = std::filesystem::file_size(LocalPath(relativePath), error);
+                if (error)
+                    return false;
+                m_Files.emplace(relativePath, size);
+                return true;
+            }
+
+            std::filesystem::path LocalPath(std::string_view relativePath) const
+            {
+                return m_LocalFile.parent_path() / std::filesystem::path(std::u8string(relativePath.begin(), relativePath.end()));
+            }
+
+            bool StreamLocalFile(std::string_view relativePath,
+                const std::function<bool(std::span<const u8>)>& consume, std::string& error) const
+            {
+                std::ifstream file(LocalPath(relativePath), std::ios::binary);
+                std::vector<u8> chunk(1u << 20);
+                while (file)
+                {
+                    file.read(reinterpret_cast<char*>(chunk.data()), static_cast<std::streamsize>(chunk.size()));
+                    if (file.gcount() > 0 && !consume({ chunk.data(), static_cast<size_t>(file.gcount()) }))
+                        break;
+                }
+                if (file.eof())
+                    return true;
+                error = "the file could not be read";
+                return false;
+            }
+
             bool ReadMember(std::string_view path, std::vector<u8>& bytes)
             {
                 const auto found = m_Files.find(std::string(path));
@@ -496,7 +547,7 @@ namespace Engine
                 bytes.reserve(static_cast<size_t>(expected));
                 bool cancelled = false;
                 std::string readError;
-                const bool read = m_Snapshot.StreamFile(path, [&](std::span<const u8> chunk)
+                const std::function<bool(std::span<const u8>)> consume = [&](std::span<const u8> chunk)
                 {
                     if (Poll())
                     {
@@ -507,20 +558,23 @@ namespace Engine
                         return false;
                     bytes.insert(bytes.end(), chunk.begin(), chunk.end());
                     return true;
-                }, readError);
+                };
+                const bool read = m_LocalFile.empty() ? m_Snapshot.StreamFile(path, consume, readError)
+                    : StreamLocalFile(path, consume, readError);
                 if (cancelled)
                     return false;
                 if (!read || bytes.size() != expected)
-                    return Fail("snapshot member could not be read: " + readError);
+                    return Fail((m_LocalFile.empty() ? "snapshot member could not be read: " : "a file of the model could not be read: ")
+                        + readError);
                 return true;
             }
 
             bool ReadRoot()
             {
-                const auto found = m_Files.find(m_Snapshot.GetRootRelativePath());
+                const auto found = m_Files.find(m_RootPath);
                 if (found == m_Files.end() || found->second == 0 || found->second > m_Options.Limits.MaximumRootBytes)
                     return Fail("glTF root is missing, empty or exceeds the configured size limit");
-                return ReadMember(m_Snapshot.GetRootRelativePath(), m_Root);
+                return ReadMember(m_RootPath, m_Root);
             }
 
             bool Parse()
@@ -551,9 +605,45 @@ namespace Engine
                 if (uri.find('\0') != std::string::npos)
                     return Fail("glTF dependency URI decodes to an embedded NUL byte");
                 std::string resolveError;
-                if (!ResolveGltfDependencyUri(m_Snapshot.GetRootRelativePath(), uri, LocalPackageSnapshotLimits {},
+                if (!ResolveGltfDependencyUri(m_RootPath, uri, LocalPackageSnapshotLimits {},
                     relativePath, resolveError))
-                    return Fail(resolveError);
+                    return Fail((m_LocalFile.empty() ? "" : "a file the model names is not allowed: ") + resolveError);
+                if (!m_LocalFile.empty() && !AddLocalMember(relativePath))
+                    return Fail("the model needs a file that is missing: put \"" + relativePath
+                        + "\" next to it, or download the model again");
+                return true;
+            }
+
+            // A .gltf "with embedded files" carries them as base64 inside the JSON.
+            // A local file keeps its author's names in any language; a package name stays ASCII.
+            std::string ReadableName(const char* raw, const std::string& fallback) const
+            {
+                if (m_LocalFile.empty())
+                    return SanitizeName(raw, fallback);
+                std::string name = DecodeUri(raw);
+                std::replace_if(name.begin(), name.end(),
+                    [](char character) { return static_cast<unsigned char>(character) < 0x20; }, ' ');
+                return name.empty() ? fallback : name;
+            }
+
+            bool DecodeDataUri(const char* uri, std::vector<u8>& bytes)
+            {
+                const std::string_view text(uri);
+                const size_t comma = text.find(";base64,");
+                if (comma == std::string_view::npos)
+                    return Fail("a file embedded in the glTF is not base64; export the model again");
+                std::string_view encoded = text.substr(comma + 8);
+                while (!encoded.empty() && encoded.back() == '=')
+                    encoded.remove_suffix(1);
+                const size_t size = encoded.size() * 3 / 4;
+                if (size == 0 || size > m_Options.Limits.MaximumTotalBufferBytes)
+                    return Fail("a file embedded in the glTF is empty or exceeds the size limit");
+                cgltf_options options {};
+                void* decoded = nullptr;
+                if (cgltf_load_buffer_base64(&options, size, encoded.data(), &decoded) != cgltf_result_success)
+                    return Fail("a file embedded in the glTF is damaged; export the model again");
+                bytes.assign(static_cast<u8*>(decoded), static_cast<u8*>(decoded) + size);
+                std::free(decoded);
                 return true;
             }
 
@@ -572,6 +662,16 @@ namespace Engine
                         if (!m_IsGlb || index != 0 || !data.bin || data.bin_size < buffer.size)
                             return Fail("glTF buffer has no valid GLB binary chunk or external dependency URI");
                         buffer.data = const_cast<void*>(data.bin);
+                        continue;
+                    }
+                    if (!m_LocalFile.empty() && std::string_view(buffer.uri).starts_with("data:"))
+                    {
+                        m_BufferStorage.emplace_back();
+                        if (!DecodeDataUri(DecodeUri(buffer.uri).c_str(), m_BufferStorage.back()))
+                            return false;
+                        if (m_BufferStorage.back().size() < buffer.size)
+                            return Fail("glTF buffer dependency is missing or shorter than its declared byteLength");
+                        buffer.data = m_BufferStorage.back().data();
                         continue;
                     }
                     std::string relativePath;
@@ -615,8 +715,11 @@ namespace Engine
                         return Fail("required glTF extension is not supported: " + SanitizeName(name, "?") + " ("
                             + ExplainRequiredExtension(name) + ")");
                 }
-                m_Quantized = HasExtension(data.extensions_used, data.extensions_used_count, "KHR_mesh_quantization")
-                    || HasExtension(data.extensions_required, data.extensions_required_count, "KHR_mesh_quantization");
+                const bool used = HasExtension(data.extensions_used, data.extensions_used_count, "KHR_mesh_quantization");
+                const bool required = HasExtension(data.extensions_required, data.extensions_required_count,
+                    "KHR_mesh_quantization");
+                // A package may leave one of the two declarations out; a local file follows the specification.
+                m_Quantized = m_LocalFile.empty() ? used || required : used && required;
                 if (data.nodes_count > m_Options.Limits.MaximumNodeCount)
                     return Fail("glTF node count exceeds the configured limit");
                 // The file must carry a plain copy of geometry whose compression it only lists as used.
@@ -648,7 +751,7 @@ namespace Engine
                 if (!scene)
                 {
                     if (data.scenes_count == 0)
-                        return Fail("glTF has no default scene and contains no scene");
+                        return Fail("glTF has no default scene and contains no scene; export the model again with a scene");
                     scene = &data.scenes[0];
                 }
                 if (data.scenes_count > 1)
@@ -1137,7 +1240,7 @@ namespace Engine
                     if (primitive.indices)
                     {
                         if (cgltf_accessor_unpack_indices(primitive.indices, indices.data(), sizeof(u32), sourceIndexCount) != sourceIndexCount)
-                            return Fail("index accessor could not be read");
+                            return Fail("index accessor could not be read: it is sparse or has no bufferView");
                     }
                     else
                         for (size_t index = 0; index < sourceIndexCount; ++index)
@@ -1279,7 +1382,13 @@ namespace Engine
                 }
                 std::vector<u8> fileBytes;
                 std::span<const u8> bytes;
-                if (image->uri)
+                if (image->uri && !m_LocalFile.empty() && std::string_view(image->uri).starts_with("data:"))
+                {
+                    if (!DecodeDataUri(DecodeUri(image->uri).c_str(), fileBytes))
+                        return false;
+                    bytes = fileBytes;
+                }
+                else if (image->uri)
                 {
                     std::string relativePath;
                     if (!ResolveUri(image->uri, relativePath))
@@ -1381,6 +1490,8 @@ namespace Engine
             bool BuildMaterials(FabGltfPreparedPackage& package)
             {
                 package.Materials.resize(m_Materials.size());
+                package.NamesMaterials = std::any_of(m_Materials.begin(), m_Materials.end(),
+                    [](const MaterialSlotSource& slot) { return slot.Source != nullptr; });
                 for (u32 slot = 0; slot < m_Materials.size(); ++slot)
                 {
                     if (!BuildTextures(package, slot) || !BuildMaterial(package.Materials[slot], slot))
@@ -1514,11 +1625,11 @@ namespace Engine
             {
                 const MaterialSlotSource& resolved = m_Materials[slot];
                 const cgltf_material* gltfMaterial = resolved.Source;
-                std::string fallbackName = SanitizeName(m_Declaration.ProductName, "Fab Material");
+                std::string fallbackName = ReadableName(m_Declaration.ProductName.c_str(), "Fab Material");
                 if (m_Materials.size() > 1)
                     fallbackName = gltfMaterial ? fallbackName + " " + std::to_string(slot + 1) : "Default";
                 material.Name = gltfMaterial && gltfMaterial->name
-                    ? SanitizeName(gltfMaterial->name, fallbackName) : fallbackName;
+                    ? ReadableName(gltfMaterial->name, fallbackName) : fallbackName;
                 material.ShadingModel = MaterialShadingModel::Standard;
                 material.AlphaMode = MaterialAlphaMode::Opaque;
                 material.EmissiveStrength = 1.0f;
@@ -1592,7 +1703,14 @@ namespace Engine
                     return asset;
                 };
                 const std::string productName = SanitizeName(m_Declaration.ProductName, "Fab Asset");
-                package.Assets.push_back(describe(AssetType::Mesh, kMeshRole, productName));
+                // A file holding one mesh keeps that mesh's name; its escapes are still literal here.
+                std::string meshName = productName;
+                if (!m_LocalFile.empty())
+                    meshName = ReadableName(m_Declaration.ProductName.c_str(), productName);
+                if (!m_LocalFile.empty() && m_Data->meshes_count == 1 && m_Data->meshes[0].name)
+                    if (const std::string decoded = DecodeUri(m_Data->meshes[0].name); !decoded.empty())
+                        meshName = decoded; // the registry replaces control characters
+                package.Assets.push_back(describe(AssetType::Mesh, kMeshRole, meshName));
                 for (u32 slot = 0; slot < package.Materials.size(); ++slot)
                     package.Assets.push_back(describe(AssetType::Material, RoleForSlot(kMaterialRole, slot),
                         package.Materials[slot].Name));
@@ -1613,6 +1731,8 @@ namespace Engine
                 if (!ValidateMeshArtifact(package.Mesh, meshError))
                     return Fail(meshError);
 
+                if (!m_LocalFile.empty())
+                    return true;
                 FabImportReceipt draft = m_Declaration;
                 draft.StreamId = m_StreamId;
                 draft.GenerationId = m_GenerationId;
@@ -1636,6 +1756,8 @@ namespace Engine
             const LocalPackageSnapshot& m_Snapshot;
             const FabImportReceipt& m_Declaration;
             const FabGltfPrepareOptions& m_Options;
+            std::filesystem::path m_LocalFile; // empty for a Fab package
+            std::string m_RootPath;
             std::string m_Error;
             bool m_IsGlb = false;
             std::string m_StreamId;
@@ -1667,6 +1789,18 @@ namespace Engine
         const FabGltfPrepareOptions& options, FabGltfPreparedPackage& out, std::string& error)
     {
         PrepareSession session(snapshot, declaration, options);
+        return session.Run(out, error);
+    }
+
+    bool ConvertLocalGltf(const std::filesystem::path& file, const FabGltfPrepareOptions& options,
+        FabGltfPreparedPackage& out, std::string& error)
+    {
+        const LocalPackageSnapshot noSnapshot;
+        FabImportReceipt naming;
+        const std::u8string stem = file.stem().u8string();
+        naming.ProductName.assign(stem.begin(), stem.end());
+        PrepareSession session(noSnapshot, naming, options);
+        session.UseLocalFile(file);
         return session.Run(out, error);
     }
 

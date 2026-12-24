@@ -324,7 +324,7 @@ namespace
             const GltfImportResult missing = GltfImporter::Import("models/tri.gltf", withoutResolver);
             AssetRegistry withResolver;
             const GltfImportResult found = GltfImporter::Import("models/tri.gltf", withResolver, resolver);
-            passed &= Check(!missing.Succeeded && Contains(missing.Error, "Could not find"),
+            passed &= Check(!missing.Succeeded && Contains(missing.Error, "no file"),
                 "the default search does not find a project-relative file outside the working directory");
             passed &= Check(found.Succeeded, "the project resolver finds and imports it: " + found.Error);
         }
@@ -690,6 +690,77 @@ namespace SpiralTests
     {
         ScopedFixture fixture;
         return Check(fixture.IsReady(), "fixture root is available") && GltfImporterRejectsHostileInputs(fixture);
+    }
+
+    // Two placements of one mesh, one shrunk and moved, one only moved.
+    bool TestGltfImportPlacesEveryNodeAndKeepsEarlierImports()
+    {
+        ScopedFixture fixture;
+        if (!Check(fixture.IsReady() && fixture.EnterAsWorkingDirectory(), "fixture root is available"))
+            return false;
+        std::string json = TriangleGltf("tri", "tri.bin");
+        const auto replace = [&json](const std::string& from, const std::string& to)
+        {
+            json.replace(json.find(from), from.size(), to);
+        };
+        replace("\"scenes\":[{\"nodes\":[0]}],\"nodes\":[{\"mesh\":0}]",
+            "\"scenes\":[{\"nodes\":[0,1]}],\"nodes\":[{\"mesh\":0,\"translation\":[2,0,0],"
+            "\"scale\":[0.008,0.008,0.008]},{\"mesh\":0,\"translation\":[0,0,5]}]");
+        WriteText(fixture.Path("tri.bin"), TriangleBuffer());
+        WriteText(fixture.Path("two.gltf"), json);
+
+        AssetRegistry registry;
+        const GltfImportResult first = GltfImporter::Import(fixture.Path("two.gltf"), registry);
+        MeshArtifact mesh;
+        std::string error;
+        if (!Check(first.Succeeded && ResolveMeshArtifact(registry, first.MeshAsset, mesh, error),
+                "two placements import: " + first.Error + error))
+            return false;
+        bool passed = Check(first.PartCount == 2 && first.TriangleCount == 2 && mesh.Vertices.size() == 6,
+            "each node that shows the mesh is a part of the model");
+        const float expected[6][3] { { -2.0f, 0, 0 }, { -2.008f, 0, 0 }, { -2.0f, 0.008f, 0 },
+            { 0, 0, 5 }, { -1, 0, 5 }, { 0, 1, 5 } };
+        for (size_t vertex = 0; vertex < 6 && mesh.Vertices.size() == 6; ++vertex)
+            for (size_t axis = 0; axis < 3; ++axis)
+                passed &= Check(std::abs(mesh.Vertices[vertex].Position[axis] - expected[vertex][axis]) < 1e-5f,
+                    "node scale and translation are applied and X is mirrored, vertex " + std::to_string(vertex));
+        // The source triangle faces +Z; mirroring X must not turn it away.
+        for (size_t index = 0; index + 2 < mesh.Indices.size(); index += 3)
+        {
+            const float* a = mesh.Vertices[mesh.Indices[index]].Position;
+            const float* b = mesh.Vertices[mesh.Indices[index + 1]].Position;
+            const float* c = mesh.Vertices[mesh.Indices[index + 2]].Position;
+            const float z = (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0]);
+            passed &= Check(z > 0.0f && mesh.Vertices[mesh.Indices[index]].Normal[2] > 0.99f,
+                "the mirrored triangle keeps facing its front");
+        }
+
+        // The same file with its buffer inside the JSON.
+        std::string embedded = json;
+        embedded.replace(embedded.find("tri.bin"), 7,
+            "data:application/octet-stream;base64,AAAAAAAAAAAAAAAAAACAPwAAAAAAAAAAAAAAAAAAgD8AAAAAAAABAAIAAAA=");
+        WriteText(fixture.Path("embedded.gltf"), embedded);
+        const GltfImportResult inside = GltfImporter::Import(fixture.Path("embedded.gltf"), registry);
+        passed &= Check(inside.Succeeded && inside.TriangleCount == 2, "embedded buffers import: " + inside.Error);
+
+        // A cooked mesh without the converter's mark is what the earlier importer left behind.
+        std::filesystem::remove(std::filesystem::path(first.CookedPath).concat(".converted"));
+        const std::string before = ReadText(first.CookedPath);
+        const GltfImportResult again = GltfImporter::Import(fixture.Path("two.gltf"), registry);
+        passed &= Check(again.Succeeded && again.MeshAsset != first.MeshAsset && registry.Contains(first.MeshAsset)
+            && ReadText(first.CookedPath) == before && Contains(again.Note, "earlier version"),
+            "an earlier import keeps its handle and cooked bytes, and the user is told: " + again.Error);
+        const GltfImportResult third = GltfImporter::Import(fixture.Path("two.gltf"), registry);
+        passed &= Check(third.Succeeded && third.MeshAsset == again.MeshAsset,
+            "a further import updates the corrected model in place: " + third.Error);
+
+        // A failure after conversion leaves the registry as it was.
+        const size_t assets = registry.GetAssets().size();
+        WriteText(fixture.Path("tri.bin"), "short");
+        const GltfImportResult failed = GltfImporter::Import(fixture.Path("two.gltf"), registry);
+        passed &= Check(!failed.Succeeded && registry.GetAssets().size() == assets && ReadText(first.CookedPath) == before,
+            "a failed reimport changes nothing");
+        return passed;
     }
 
     bool TestMeshAndTextureArtifactsRejectDeclaredCountsTheFileCannotSupply()
