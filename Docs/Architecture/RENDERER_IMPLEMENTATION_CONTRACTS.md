@@ -270,7 +270,9 @@ Current implementation state:
 
 ## 8. Spatial Antialiasing Contract
 
-Interim baseline (2026-12-24): the Scene sky and raster passes use 4x MSAA, falling back to 2x and then 1x where unsupported; tone mapping runs per sample before the average, so bright edges stay smooth; shading and alpha test stay per pixel, so masked cutouts are not antialiased yet. FXAA/CMAA2 alone (no coverage information), HDR resolve before tone mapping (jagged bright edges), and TAA (excluded as a baseline requirement) were rejected.
+Interim baseline (2026-12-24): the Scene sky and raster passes use 4x MSAA, falling back to 2x and then 1x where unsupported; tone mapping runs per sample before the average, so bright edges stay smooth; shading and alpha test stay per pixel, so masked cutouts are not antialiased yet. This is only half of the stack below: the CMAA2 cleanup was left out by mistake and is being added. Resolving HDR before tone mapping was rejected because bright edges stay jagged.
+
+User decision (2026-12-24): the default is MSAA plus CMAA2 together. The other methods are user options, not the default: off, MSAA sample count, CMAA2 only, FXAA, then TAA and DLAA. TAA and DLAA need motion vectors and camera jitter; DLAA also needs NVIDIA's SDK, its license review, an entry in `Docs/DEPENDENCIES.md`, and an RTX GPU, with a reported fallback elsewhere. Nothing in the baseline may depend on them.
 
 The antialiasing stack is layered:
 

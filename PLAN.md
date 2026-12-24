@@ -460,7 +460,9 @@ Required:
 - [ ] Phase 4 image-quality capability group for sample counts, multisampled attachment/storage behavior, alpha-to-coverage, sample-rate interpolation, anisotropy, sampler LOD behavior, and resolve formats, with every selected fallback exercised before its consumer claim.
 - [ ] Pass-level MSAA or analytic/fractional coverage strategy with declared pixel/sample-frequency behavior and resolves that preserve material IDs, normals, roughness, lighting, AO, and edge coverage.
 - [ ] Alpha-to-coverage path for masked materials.
-- [ ] SMAA/CMAA-style spatial cleanup.
+- [ ] CMAA2 cleanup after MSAA, both on by default, on D3D12 and Vulkan.
+- [ ] Antialiasing settings in the Editor: off, MSAA sample count, CMAA2, FXAA, with the active method and any fallback shown.
+- [ ] Optional TAA (motion vectors, camera jitter, history rejection), then optional DLAA on supported NVIDIA GPUs. Neither may become a baseline requirement.
 - [ ] Specular antialiasing and roughness remapping.
 - [ ] Correct mip selection and anisotropic filtering.
 - [ ] Normal-map filtering.
@@ -814,7 +816,7 @@ Required:
 - [ ] Project templates.
 - [ ] Installer/export pipeline.
 - [ ] Production crash reporting and logs: packaged Player coverage, symbols/build identity, actionable reports, privacy/retention policy, and platform-appropriate collection; Phase 0 local crash files are the foundation only.
-- [ ] Settings/scalability system.
+- [ ] Settings/scalability system: presets and per-game overrides over the settings that each feature already ships with (see the settings rule in `DESIGN.md`).
 - [ ] Optional DLSS/XeSS/FSR integrations as scalability features.
 - [ ] Optional Work Graphs/device-generated commands, SER, Cooperative Vector, and neural/vendor fast-path evaluations with ordinary portable execution and content fallbacks.
 - [ ] Backend-2 evaluation after render-graph conformance exists: NRI versus a custom Vulkan/D3D12 path, with no migration based on feature lists alone.

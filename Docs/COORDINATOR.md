@@ -11,6 +11,9 @@ The research in this repository is knowledge, not a list of orders. It records w
 3. Put the findings that matter into the agent's brief: the known pitfall, the measured number with its source, the rejected option and its reason. Agents do not have to read the research themselves. Mark what still needs checking.
 4. Agents cannot edit project documents. When one reports something worth keeping (a measurement, a dead end, a driver quirk), check it and add it to the topic's document yourself. Before accepting a commit, confirm that it changed none of those documents.
 
+5. Quote the governing requirements word for word in every brief, under `REQUIREMENTS`, one per line as `- <document>.md: "<line>"`. The `check-brief` hook refuses a brief without them or with a quote that is not in the document. Search `Docs/` as well as `PLAN.md`; the plan alone is not the requirement.
+6. Accept a result against those documents, not against the brief: for each requirement, present, different, or missing. Anything missing is reported to the user as missing.
+
 Never delete research to simplify. If it is superseded, keep it, mark it superseded with the date and reason, and link what replaced it. Dropping a roadmap step does not drop the research behind it.
 
 ## Where To Look
