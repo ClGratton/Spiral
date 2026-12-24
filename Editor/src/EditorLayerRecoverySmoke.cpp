@@ -350,8 +350,18 @@ void EditorLayer::RunRecoveryTestFrame()
             const int entities = std::atoi(m_RecoveryTest.c_str() + 5);
             DiscreteEdit(EditorHistory::MakeCreateLabel("Test Entities"), [&]
             {
+                // Hidden meshes: a full-size record for each, without measuring how they draw.
+                Engine::MeshRendererComponent mesh;
+                for (const Engine::SceneEntity& entity : m_ActiveScene.GetEntities())
+                    if (entity.MeshRenderer)
+                        mesh = *entity.MeshRenderer;
+                mesh.Visible = false;
                 for (int index = 0; index < entities; ++index)
-                    m_ActiveScene.CreateEntity("Generated " + std::to_string(index));
+                {
+                    const Engine::Entity entity = m_ActiveScene.CreateEntity("Generated " + std::to_string(index));
+                    m_ActiveScene.SetEntityWorldPosition(entity, { index * 1.25, 0.0, index / 3.0 });
+                    m_ActiveScene.AddMeshRendererComponent(entity, mesh);
+                }
                 counter = m_ActiveScene.CreateEntity("Counter 0");
                 return static_cast<bool>(counter);
             });

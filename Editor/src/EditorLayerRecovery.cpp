@@ -105,7 +105,13 @@ void EditorLayer::OfferRecovery()
 EditorRecovery::Content EditorLayer::MakeRecoveryContent()
 {
     EditorRecovery::Content content;
-    content.ProjectPath = RecoveryProjectPath();
+    // Resolving a path asks the disk, so it is done once per project.
+    if (m_RecoveryPathSource != m_ProjectPath)
+    {
+        m_RecoveryPath = RecoveryProjectPath();
+        m_RecoveryPathSource = m_ProjectPath;
+    }
+    content.ProjectPath = m_RecoveryPath;
     content.Manifest = { m_ScenePath, m_AssetRegistryPath, m_ProjectFramePacingPolicy, m_ProjectPresentationPolicy,
         m_ProjectColorPipelineSettings };
     content.Manifest.FabReceiptsPath = m_FabProject.ReceiptsPath;

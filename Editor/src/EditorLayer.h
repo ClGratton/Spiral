@@ -290,6 +290,8 @@ private:
     // Copies that were recovered: they go once a newer copy or a save holds the work.
     std::vector<std::filesystem::path> m_RecoveredFiles;
     EditorUnsaved::ProjectMark m_RecoveryMark;
+    std::filesystem::path m_RecoveryPath;
+    std::string m_RecoveryPathSource;
     size_t m_RecoveryGestureUpdates = 0;
     std::chrono::steady_clock::time_point m_RecoveryStarted {};
     bool m_RecoveryPending = false;
