@@ -1084,3 +1084,13 @@ Debug build passes (vs2022). Automated runs (smoke/capture/benchmark args, scrip
 - Only the next hosted run can prove: macOS compiles past `FabGltfCook.cpp` (nothing after it has compiled there since 2026-10-09), lavapipe passes, and the job steps after each old failure pass.
 - Open: the Windows integration tier took 270 s of its 300 s budget on the hosted runner. Validation also reports `VUID-vkCmdDraw-None-09600` (texture layout at first use) and ImGui's swapchain transitions before acquire; both predate this work and are not fixed.
 - Logs: `output/ci-fix/`.
+
+## Default scene and lighting look (2026-12-24, Claude, local commits, not pushed)
+
+- Ground bounce now includes the sun: lower irradiance = albedo x (sky + sun lux x cosine x tint). The sky is no longer blended with the ground above the horizon. Saved projects change here: the navy area below the horizon becomes neutral grey, and faces turned from the sun get more bounce.
+- The shadow map's width and height fit shadow casters only; depth covers casters and receivers. The 3x3 filter weights its comparisons and spreads to the pixel footprint. Default bias is no longer floored at 0.00025 of the depth range.
+- Interim sky/ground reflection in `EditorViewport.hlsl` (`EvaluateInterimSkyReflection`), to be replaced by Phase 8. It uses the mean sky colour, so a mirror shows a flat sky.
+- New projects: `Editor/src/DefaultScene.cpp` (4 km ground at y=0 that casts nothing, cube beside the origin, far clip 1000 m). Old generated assets keep their paths and bytes, so saved projects keep their content.
+- Evidence in `output/scene-look/`: `before/`, `after/` (default, low, far, import; both backends, at most 1/255 apart on every third pixel), `saved-project/` (old project, before the last shadow filter change), `suite-final.log` (326/327, 1 skipped), `TestRender.log`, `TestVulkan.log`, `TestEditorFabImport.log`, `CheckCodeStyle.log`.
+- GPU time was taken while another program held the GPU at 87-98%. Vulkan minimum per run: 0.255-0.264 ms before, 0.255-0.264 ms after. D3D12 was dominated by that load and proves nothing; repeat `output/scene-look/bench.ps1` on an idle GPU.
+- Open: normal maps are not applied, object edges are not antialiased, the Preetham horizon is mauve, and no distance haze. Linux was not built. On this PC `output/projects/default.spiralproject` is a saved smoke scene, so the Editor opens that and not the new default scene.
