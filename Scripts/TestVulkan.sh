@@ -541,7 +541,7 @@ for ((ATTEMPT = 1; ATTEMPT <= ITERATIONS; ++ATTEMPT)); do
     fi
     GPU_TIMING_COUNT=0
     while IFS= read -r GPU_TIMING_LINE; do
-        if [[ "$GPU_TIMING_LINE" =~ frame=([0-9]+)[[:space:]]passes=(7|8|9)[[:space:]]wholeMs=[0-9]+([.][0-9]+)?[[:space:]]status=Ready[[:space:]]capability=GpuTimestamps[[:space:]]result=pass ]]; then
+        if [[ "$GPU_TIMING_LINE" =~ frame=([0-9]+)[[:space:]]passes=(7|8|9|10)[[:space:]]wholeMs=[0-9]+([.][0-9]+)?[[:space:]]status=Ready[[:space:]]capability=GpuTimestamps[[:space:]]result=pass ]]; then
             GPU_TIMING_FRAME="${BASH_REMATCH[1]}"
             GPU_TIMING_PASSES="${BASH_REMATCH[2]}"
             if grep -Eq "RenderGraphTimestampScopesV1 backend=Vulkan frame=${GPU_TIMING_FRAME} scopes=${GPU_TIMING_PASSES} raw=ready cpuWaitBetween=no result=pass" "$LOG_FILE"; then
