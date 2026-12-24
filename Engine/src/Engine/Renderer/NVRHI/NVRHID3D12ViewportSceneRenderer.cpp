@@ -89,10 +89,11 @@ namespace Engine
         static_assert(SceneLightPayloadPublication::Capacity
             == SubmittedRenderGraphFrameOwner::Capacity);
         // The surface shader declares both textures. Without ambient occlusion it never reads the
-        // second one, so the shadow map stands in for it.
-        std::array<RHI::Texture*, 2> ReceiverTextures(RHI::Texture& shadowDepth) const
+        // second one, so the shadow map stands in for it. `mapDrawn` is false in a frame without
+        // solid surfaces, which has no map.
+        std::array<RHI::Texture*, 2> ReceiverTextures(RHI::Texture& shadowDepth, bool mapDrawn = true) const
         {
-            return { &shadowDepth, m_AmbientOcclusion.IsInitialized() ? &m_AmbientOcclusion.GetVisibility() : &shadowDepth };
+            return { &shadowDepth, mapDrawn && m_AmbientOcclusion.IsInitialized() ? &m_AmbientOcclusion.GetVisibility() : &shadowDepth };
         }
 
         bool RecordBootstrapReference(
@@ -195,7 +196,7 @@ namespace Engine
                 if (!m_TextureRuntime || !lightPayload
                     || !commands->TransitionTexture(depthTexture, RHI::ResourceState::ShaderResource)
                     || !RecordSceneTransparency(*commands, m_Transparency, { &hdrTexture, &depthTexture,
-                        m_TextureRuntime->GetBindingTable(), &shadowDepth, lightPayload->Gpu.get(),
+                        m_TextureRuntime->GetBindingTable(), ReceiverTextures(shadowDepth, !draws.empty()), lightPayload->Gpu.get(),
                         skyConstants.Buffer.get(), width, height }, transparentDraws))
                     return false;
             }
@@ -972,12 +973,14 @@ namespace Engine
                 graph->AddRead(transparencyPass, depth, RHI::ResourceState::ShaderResource, RHI::ShaderStage::Pixel);
                 graph->AddRead(transparencyPass, lightGpu, RHI::ResourceState::ShaderResource, RHI::ShaderStage::Pixel);
                 graph->AddRead(transparencyPass, shadowDepth, RHI::ResourceState::ShaderResource, RHI::ShaderStage::Pixel);
-                graph->SetPassCallback(transparencyPass, [pass = m_Transparency, textureTable, hdrColor, depth,
+                if (ambientOcclusion)
+                    graph->AddRead(transparencyPass, visibility, RHI::ResourceState::ShaderResource, RHI::ShaderStage::Pixel);
+                graph->SetPassCallback(transparencyPass, [this, ambientOcclusion, pass = m_Transparency, textureTable, hdrColor, depth,
                     shadowDepth, lightGpu, width, height, &rasterFrame, skyConstants, transparentDraws](RenderGraph::ExecutionContext& context)
                 {
                     rasterFrame.IssuedDrawCount += static_cast<u32>(transparentDraws.size());
                     return RecordSceneTransparency(context.GetCommandList(), pass, { context.GetTexture(hdrColor),
-                        context.GetTexture(depth), textureTable, context.GetTexture(shadowDepth), context.GetBuffer(lightGpu),
+                        context.GetTexture(depth), textureTable, ReceiverTextures(*context.GetTexture(shadowDepth), ambientOcclusion), context.GetBuffer(lightGpu),
                         skyConstants->Buffer.get(), width, height }, transparentDraws);
                 });
             }

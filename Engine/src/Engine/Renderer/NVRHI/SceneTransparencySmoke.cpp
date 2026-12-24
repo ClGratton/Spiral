@@ -327,6 +327,13 @@ namespace Engine
         const AssetHandle reflectionsOnly = addMaterial("reflections-only", blackGlass);
         const AssetHandle black = addMaterial("black", flat({ 0.0, 0.0, 0.0 }, MaterialAlphaMode::Opaque, 1.0f));
         const AssetHandle clearGlass = addMaterial("clear-glass", glass);
+        // Half of what enters white milky glass passes through; the grey paint reflects the other half.
+        MaterialAsset milky = glass;
+        milky.Transmission = 0.5f;
+        const AssetHandle milkyGlass = addMaterial("milky-glass", milky);
+        milky.Transmission = 0.0f;
+        milky.BaseColor = { 0.5f, 0.5f, 0.5f };
+        const AssetHandle milkyPaint = addMaterial("milky-paint", milky);
         glass.AlphaMode = MaterialAlphaMode::Blend;
         glass.Opacity = 0.5f;
         const AssetHandle thinGlass = addMaterial("half-there-glass", glass);
@@ -568,7 +575,8 @@ namespace Engine
         const auto combined = [&](const char* name, const Picture& behind, const Picture& solidFront, const Picture& actual,
             const std::function<Color(const Color&, const Color&)>& combine)
         {
-            int worst = 0;
+            int worst = -1;
+            std::string where;
             u32 checked = 0, changed = 0;
             for (u32 y = 2; y < kSize - 2; y += 3)
                 for (u32 x = 2; x < kSize - 2; x += 3)
@@ -583,11 +591,16 @@ namespace Engine
                         continue;
                     ++checked;
                     changed += Difference(behind.At(x, y), solidFront.At(x, y)) > 20 ? 1 : 0;
-                    worst = std::max(worst, Difference(actual.At(x, y),
-                        ToDisplay(combine(ToLinear(behind.At(x, y)), ToLinear(solidFront.At(x, y))))));
+                    const std::array<int, 3> wanted = ToDisplay(combine(ToLinear(behind.At(x, y)), ToLinear(solidFront.At(x, y))));
+                    if (const int difference = Difference(actual.At(x, y), wanted); difference > worst)
+                    {
+                        worst = difference;
+                        where = " at=" + std::to_string(x) + "," + std::to_string(y) + " behind=" + text(behind.At(x, y))
+                            + " solid=" + text(solidFront.At(x, y)) + " actual=" + text(actual.At(x, y)) + " expected=" + text(wanted);
+                    }
                 }
             report(name, checked > 100 && changed > 60 ? worst : 255, 3,
-                " pixels=" + std::to_string(checked) + " covered=" + std::to_string(changed));
+                " pixels=" + std::to_string(checked) + " covered=" + std::to_string(changed) + where);
         };
         // `front` drawn with coverage 0.5 must be the mean of both. The solid picture has the same
         // light, shadow and haze.
@@ -785,6 +798,20 @@ namespace Engine
                 scene.Parts.back().Materials = { material };
                 return draw(scene);
             };
+            // The map is read only where the depths agree. A pane this close to the wall would take
+            // the darkness around the box, so it must look like the same pane without occlusion. The
+            // box is black here: where it hides the pane, light from both is zero and still adds up.
+            SmokeScene darkBox = crevice;
+            darkBox.Parts[1].Materials = { black };
+            const auto atWall = [&](AssetHandle material)
+            {
+                SmokeScene scene = darkBox;
+                scene.Parts.push_back(pane);
+                scene.Parts.back().Materials = { material };
+                scene.Parts.back().Position.Z = 5.98;
+                return draw(scene);
+            };
+            const Picture paintAtWall = atWall(litOpaque), milkyPaintAtWall = atWall(milkyPaint);
             // Nothing but glass: there is no solid surface to take occlusion from.
             const SmokeScene glassOnly { { { quad, { litHalf }, { 0.0, 0.0, 3.0 } }, { quad, { clearGlass }, { 0.2, 0.0, 2.9 } } }, { sunBehind }, true };
             const Picture unoccluded = draw(crevice), glassWithout = draw(glassOnly);
@@ -804,6 +831,17 @@ namespace Engine
                     Color result = f;
                     for (size_t channel = 0; channel < 3; ++channel)
                         result[channel] += (1.0 - reflected) * b[channel];
+                    return result;
+                });
+            const Picture behindAtWall = draw(darkBox);
+            combined("half-pane-at-the-wall-takes-no-occlusion", behindAtWall, paintAtWall, atWall(litHalf),
+                [](const Color& b, const Color& f) { return Mix(b, f, 0.5); });
+            combined("milky-glass-at-the-wall-takes-no-occlusion", behindAtWall, milkyPaintAtWall, atWall(milkyGlass),
+                [&](const Color& b, const Color& f)
+                {
+                    Color result = f;
+                    for (size_t channel = 0; channel < 3; ++channel)
+                        result[channel] += 0.5 * (1.0 - reflected) * b[channel];
                     return result;
                 });
             report("glass-alone-has-no-occlusion", WorstDifference(glassWithout, draw(glassOnly)), 0, "");

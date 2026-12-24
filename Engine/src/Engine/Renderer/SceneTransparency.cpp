@@ -194,7 +194,7 @@ namespace Engine
     {
         const u32 possible = CountSceneTransparencyLayers(draws);
         const u32 layers = std::min(possible, kSceneTransparencyLayers);
-        if (!inputs.Color || !inputs.Depth || !inputs.Textures || !inputs.ShadowDepth || !inputs.LightPayload
+        if (!inputs.Color || !inputs.Depth || !inputs.Textures || !inputs.Receivers[0] || !inputs.Receivers[1] || !inputs.LightPayload
             || !inputs.SkyConstants || !pass.ShadeNearer[0] || !pass.LayerDepth[0] || (layers > 1 && !pass.LayerDepth[1]))
             return false;
         // The depth test picks the surfaces of a layer, so only what lies past the last layer needs
@@ -208,11 +208,8 @@ namespace Engine
         for (const SceneTransparentDraw& draw : draws)
             farthestFirst.push_back(&draw);
         const auto drawAll = [&](const SceneTransparencyPass::PipelinePair& pipelines,
-            const std::vector<const SceneTransparentDraw*>& ordered, RHI::Texture& sampledDepth, bool shade)
+            const std::vector<const SceneTransparentDraw*>& ordered, std::span<RHI::Texture* const> sampled, bool shade)
         {
-            // The surface shader also declares the ambient occlusion map, which it reads for solid
-            // surfaces only, so the shadow map stands in for it.
-            RHI::Texture* const sampled[] { &sampledDepth, &sampledDepth };
             const RHI::Pipeline* bound = nullptr;
             for (const SceneTransparentDraw* next : ordered)
             {
@@ -222,8 +219,7 @@ namespace Engine
                 {
                     commands.SetGraphicsPipeline(pipeline);
                     if (!commands.BindGraphicsSampledTextureTable(*inputs.Textures)
-                        || !commands.BindGraphicsSampledTextures(
-                            std::span(sampled).first(pipeline.GetDescription().FixedSampledTexture->TextureCount))
+                        || !commands.BindGraphicsSampledTextures(sampled)
                         || (shade && !commands.BindGraphicsReadOnlyStructuredBuffer(*inputs.LightPayload)))
                         return false;
                     commands.SetGraphicsConstantBuffer(1, *inputs.SkyConstants);
@@ -248,13 +244,13 @@ namespace Engine
             if ((index > 0 && !commands.TransitionTexture(*behind, RHI::ResourceState::ShaderResource))
                 || !commands.TransitionTexture(layer, RHI::ResourceState::DepthWrite)
                 || !commands.BindDepthOutput(layer) || !commands.ClearViewportOutputs(nothingFound)
-                || !drawAll(index == 0 ? pass.PeelFirst : pass.PeelNext, bySide, *behind, false)
+                || !drawAll(index == 0 ? pass.PeelFirst : pass.PeelNext, bySide, { &behind, 1 }, false)
                 || !commands.BindViewportOutputs(*inputs.Color, &layer)
-                || !drawAll(pass.ShadeLayer, bySide, *inputs.ShadowDepth, true))
+                || !drawAll(pass.ShadeLayer, bySide, inputs.Receivers, true))
                 return false;
             behind = &layer;
         }
         // The last layer is still bound, and samples without one hold zero, which nothing is nearer than.
-        return possible <= layers || drawAll(pass.ShadeNearer, farthestFirst, *inputs.ShadowDepth, true);
+        return possible <= layers || drawAll(pass.ShadeNearer, farthestFirst, inputs.Receivers, true);
     }
 }

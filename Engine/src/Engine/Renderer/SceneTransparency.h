@@ -69,7 +69,9 @@ namespace Engine
         // The opaque depth, readable by shaders. It is not written.
         RHI::Texture* Depth = nullptr;
         RHI::TextureBindingTable* Textures = nullptr;
-        RHI::Texture* ShadowDepth = nullptr;
+        // The shadow map and the ambient occlusion map, bound as for solid surfaces. The surface shader
+        // decides that a see-through one takes nothing from the second.
+        std::array<RHI::Texture*, 2> Receivers {};
         RHI::Buffer* LightPayload = nullptr;
         RHI::Buffer* SkyConstants = nullptr;
         u32 Width = 0;
