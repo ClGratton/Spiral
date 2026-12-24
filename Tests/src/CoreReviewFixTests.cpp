@@ -459,7 +459,14 @@ namespace SpiralTests
         followUp.Execute = [] {};
         busyGraph.AddTask(std::move(followUp));
 
-        const FrameTaskGraphResult busyResult = busyGraph.Execute(system);
+        bool reportedFallback = false;
+        FrameTaskExecutionOptions busyOptions;
+        busyOptions.ProfileHook = [&](const FrameTaskProfileEvent& event)
+        {
+            if (event.Phase == FrameTaskProfilePhase::End && event.Task == first)
+                reportedFallback = event.CallerFallback && event.WorkerIndex == kInvalidJobWorkerIndex;
+        };
+        const FrameTaskGraphResult busyResult = busyGraph.Execute(system, busyOptions);
         const u32 endedBlockers = blockers->Ended.load(std::memory_order_acquire);
 
         blockers->Release.store(true, std::memory_order_release);
@@ -467,7 +474,8 @@ namespace SpiralTests
 
         bool ok = Check(busyResult.Succeeded() && workerTaskRan.load(), "the graph completes while every worker is busy")
             && Check(endedBlockers == 0, "Execute did not queue behind the blockers")
-            && Check(workerTaskOnCaller.load(), "the starved worker task ran on the calling thread");
+            && Check(workerTaskOnCaller.load(), "the starved worker task ran on the calling thread")
+            && Check(reportedFallback, "the profile event reports the caller fallback");
 
         // With free workers the task still goes to a worker.
         size_t onWorker = 0;
@@ -483,7 +491,8 @@ namespace SpiralTests
             FrameTaskExecutionOptions options;
             options.ProfileHook = [&](const FrameTaskProfileEvent& event)
             {
-                if (event.Phase == FrameTaskProfilePhase::End && event.WorkerIndex != kInvalidJobWorkerIndex)
+                if (event.Phase == FrameTaskProfilePhase::End && event.WorkerIndex != kInvalidJobWorkerIndex
+                    && !event.CallerFallback)
                     ++onWorker;
             };
             ok &= Check(freeGraph.Execute(system, options).Succeeded(), "free-worker graph succeeds");
