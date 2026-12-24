@@ -3298,7 +3298,7 @@ namespace Engine::RHI
 
                 if (!selection.HasSelection() || selection.SelectedIndex >= nativeAdapters.size())
                 {
-                    Log::Error("No D3D12 adapter satisfies capability profile '", profile.Name, "'",
+                    Log::Error("No graphics card has what the engine needs from Direct3D 12 (capability profile '", profile.Name, "')",
                         m_Description.RequirePreferredAdapter ? " with the name " + m_Description.PreferredAdapterName : std::string());
                     return false;
                 }

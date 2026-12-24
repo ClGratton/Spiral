@@ -61,6 +61,10 @@ function Get-PersonCase([string]$First, [string]$Program) {
             Reason = "Stopped: Renderer start failed on purpose at: $Step" }
     }
     if ($Program -ne "Editor") { return }
+    if ($First -eq "Vulkan") {
+        # Not on purpose: the loader really finds no driver.
+        @{ Name = "fallback-no-driver"; Arguments = @($Smoke); Runs = $Other; Why = "No installed Vulkan driver can draw into a window"; NoVulkanDriver = $true }
+    }
     @{ Name = "nothing-starts-mixed"; Arguments = @($Smoke, "--renderer-fail-at=device@$First,presentation@$Other"); Tries = 2; Step = "device"
         Reason = "$($ApiNames[$Other]) could not start: Renderer start failed on purpose at: presentation" }
     @{ Name = "fallback-draws"; Arguments = @($Smoke, "--renderer-fail-at=device@$First", "--capture-viewport", "--capture-viewport-frame=20", "--project=$Project"); Runs = $Other; Step = "device"; Draws = $true }
@@ -71,7 +75,8 @@ function Get-PersonCase([string]$First, [string]$Program) {
 # What is wrong with the log of a person's launch, or nothing.
 function Get-PersonProblem($Case, [string]$First, [string]$Program, [string[]]$Lines) {
     $Other = if ($First -eq "D3D12") { "Vulkan" } else { "D3D12" }
-    $Trying = "$($ApiNames[$First]) could not start, trying $($ApiNames[$Other]) once. Reason: Renderer start failed on purpose at: $($Case.Step)"
+    $Why = if ($Case["Why"]) { $Case.Why } else { "Renderer start failed on purpose at: $($Case.Step)" }
+    $Trying = "$($ApiNames[$First]) could not start, trying $($ApiNames[$Other]) once. Reason: $Why"
     $Tries = if ($Case["Runs"]) { 2 } else { $Case.Tries }
     if (@($Lines -match "could not start, trying").Count -ne $Tries - 1) { return "the number of fallbacks is not $($Tries - 1)" }
     if ($Tries -eq 2 -and !($Lines -match [regex]::Escape($Trying))) { return "the fallback line does not say what failed and why" }
@@ -93,7 +98,7 @@ function Get-PersonProblem($Case, [string]$First, [string]$Program, [string[]]$L
         if (!($Lines -match "Window title: Spiral Sandbox - running on $($ApiNames[$Other]): $($ApiNames[$First]) could not start")) { return "the window title does not say it" }
         return
     }
-    $Shown = @($Lines -match "RendererStartFallbackNoticeV1 state=shown failed=$($ApiNames[$First]) running=$($ApiNames[$Other]) active=NVRHI $Other reason=Renderer start failed on purpose at: $($Case.Step)$")
+    $Shown = @($Lines -match "RendererStartFallbackNoticeV1 state=shown failed=$($ApiNames[$First]) running=$($ApiNames[$Other]) active=NVRHI $Other reason=$Why")
     $Closed = @($Lines -match "RendererStartFallbackNoticeV1 state=closed")
     if ($Shown.Count -ne 1) { return "the notice is not shown" }
     # Only a click closes it, and then it stays closed.
@@ -143,9 +148,11 @@ try {
                     $ProjectBefore = (Get-FileHash $Project).Hash
                 }
                 # The layer reports every Vulkan object that is alive when its device goes.
+                if ($Case["NoVulkanDriver"]) { $env:VK_DRIVER_FILES = Join-Path $Root "output/no-such-driver.json" }
                 $Validated = $Person -and !$Case["Crash"] -and (Enable-VulkanValidation)
                 $Result = Invoke-BoundedProcess -FilePath $env:ComSpec -Arguments @("/d", "/c", "%SPIRAL_START_COMMAND%") -Label $Label -TimeoutSeconds $ChildTimeoutSeconds
                 Restore-VulkanValidation
+                Remove-Item Env:VK_DRIVER_FILES -ErrorAction SilentlyContinue
                 $NewReports = @(Get-CrashReport | Where-Object { $_ -notin $ReportsBefore })
                 $Lines = @(Get-Content $Log)
                 $Last = [string]$Lines[-1]
