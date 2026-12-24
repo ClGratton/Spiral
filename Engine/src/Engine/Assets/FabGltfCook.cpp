@@ -1,6 +1,7 @@
 #include "Engine/Assets/FabGltfCook.h"
 
 #include "Engine/Assets/GltfBounds.h"
+#include "Engine/Core/FloatText.h"
 #include "Engine/Core/Sha256.h"
 
 #include "cgltf.h"
@@ -80,7 +81,7 @@ namespace Engine
                 std::chars_format::general, 6);
             float result = value;
             if (written.ec == std::errc {})
-                std::from_chars(text.data(), written.ptr, result);
+                ParseFloatingPoint({ text.data(), written.ptr }, result);
             return result;
         }
 

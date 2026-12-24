@@ -1,6 +1,7 @@
 #include "EditorMaterialControl.h"
 
 #include <Engine/Assets/NativeFile.h>
+#include <Engine/Core/FloatText.h>
 #include <Engine/Core/Log.h>
 #include <Engine/Core/PathText.h>
 
@@ -241,7 +242,7 @@ namespace
         return true;
     }
 
-    // Two finite coordinates in [0, 1]. Parsed with from_chars so a locale can never
+    // Two finite coordinates in [0, 1]. Parsed locale-free so a locale can never
     // change the decimal separator.
     bool ParseViewportPoint(std::istringstream& stream, double& x, double& y)
     {
@@ -251,10 +252,7 @@ namespace
             return false;
         const auto parse = [](const std::string& text, double& value)
         {
-            const char* begin = text.data();
-            const char* end = text.data() + text.size();
-            const auto result = std::from_chars(begin, end, value);
-            return result.ec == std::errc {} && result.ptr == end && std::isfinite(value)
+            return Engine::ParseFloatingPoint(text, value) && std::isfinite(value)
                 && value >= 0.0 && value <= 1.0;
         };
         return parse(first, x) && parse(second, y);
