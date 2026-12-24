@@ -1,8 +1,6 @@
 #include "Engine/Renderer/SkyAtmospherePass.h"
 
 #include "Engine/Core/Log.h"
-#include "Engine/Renderer/PortableShaderContract.h"
-#include "Engine/Renderer/ShaderLibrary.h"
 #include "Engine/Renderer/SlangShaderCompiler.h"
 
 #include <array>
@@ -49,12 +47,7 @@ namespace Engine
             request.CompilerVersion = "2026.13.1";
             request.CompilerPackageHash = GE_SLANG_PACKAGE_SHA256;
             request.Options = { "-O3" };
-            request.ExpectedLayout = {
-                { "SkyAtmosphereConstants", 'b', 0, 0, stage,
-                    "ConstantBuffer",
-                    "struct{ProjectionAndExposure:float32x4@0,SunDirectionAndCosRadius:float32x4@16,ViewUpAndEnabled:float32x4@32,ZenithxyYAndSunTheta:float32x4@48,LuminancePerezABCD:float32x4@64,ChromaticityXPerezABCD:float32x4@80,ChromaticityYPerezABCD:float32x4@96,PerezE:float32x4@112,SunRadiance:float32x4@128,GroundRadiance:float32x4@144}",
-                    1, 160, 0, 0 }
-            };
+            request.ExpectedLayout = { MakeSkyConstantsLayout(0, stage) };
             if (stage == RHI::ShaderStage::Vertex)
             {
                 request.ExpectedVertexInputs = {
@@ -86,11 +79,30 @@ namespace Engine
         }
     }
 
+    ShaderSourceFile LoadSkyShaderSource(std::string_view relativePath, std::string_view debugName)
+    {
+        ShaderSourceFile source = ShaderLibrary::LoadSource(relativePath, debugName);
+        const ShaderSourceFile common = ShaderLibrary::LoadSource(
+            "Engine/Shaders/SkyAtmosphereCommon.hlsl", "Shared sky functions");
+        if (common.Status != ShaderSourceStatus::Loaded)
+            source.Status = common.Status;
+        source.Source = common.Source + "\n#line 1\n" + source.Source;
+        return source;
+    }
+
+    PortableShaderBinding MakeSkyConstantsLayout(
+        u32 shaderRegister, RHI::ShaderStage stage)
+    {
+        return { "SkyAtmosphereConstants", 'b', shaderRegister, 0, stage, "ConstantBuffer",
+            "struct{ProjectionAndExposure:float32x4@0,SunDirectionAndCosRadius:float32x4@16,ViewUpAndEnabled:float32x4@32,SunRadiance:float32x4@48,GroundRadiance:float32x4@64,RayleighExtinction:float32x4@80,MieExtinction:float32x4@96,SkyTable:array[240]<float32x4>@112}",
+            1, sizeof(SceneSkyAtmosphereGpuConstants), 0, 0 };
+    }
+
     bool SkyAtmospherePass::Initialize(RHI::Device& device, u32 sceneSampleCount)
     {
         Shutdown();
         m_Device = &device;
-        const ShaderSourceFile source = ShaderLibrary::LoadSource(
+        const ShaderSourceFile source = LoadSkyShaderSource(
             "Engine/Shaders/SkyAtmosphere.hlsl", "Scene sky atmosphere");
         if (source.Status != ShaderSourceStatus::Loaded)
             return false;

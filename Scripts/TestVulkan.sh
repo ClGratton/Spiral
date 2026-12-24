@@ -108,7 +108,7 @@ REQUIRED_MARKERS=(
     "SceneShadowMapV1 backend=Vulkan"
     "stabilization=texel-snapped filter=3x3-pcf"
     "receiverExclusions=deferred graphLabel=Scene-Primary-Directional-Shadow-Map result=pass"
-    "SceneSkyAtmosphereV1 backend=Vulkan model=Preetham1999"
+    "SceneSkyAtmosphereV1 backend=Vulkan model=Hillaire2020"
     "skyDome=procedural-fullscreen diffuseIrradiance=first-order-zonal graphLabel=Scene-Sky-Atmosphere result=pass"
     "SceneViewportRenderGraphV1 backend=Vulkan passes=7 labels=light-payload-copy,primary-directional-shadow-map,clear,sky-atmosphere,raster,tone-map,output-handoff execution=pass reference=direct comparator=exact-byte-pass"
     "SceneColorPipelineV2 backend=Vulkan sceneLinear=pre-exposed-finite-RGBA16F exposurePlacement=before-storage toneMapExposure=none finiteClamp=65504 manualExposureEV100=0"
@@ -383,7 +383,7 @@ for ((ATTEMPT = 1; ATTEMPT <= ITERATIONS; ++ATTEMPT)); do
         echo "Dedicated Vulkan sky-atmosphere smoke failed with exit code $SKY_STATUS on attempt $ATTEMPT/$ITERATIONS." >&2
         exit "$SKY_STATUS"
     fi
-    if ! grep -Eq 'SceneSkyAtmosphereVisualV1 backend=Vulkan model=Preetham1999 turbidity=3 groundAlbedo=0.1 sun=first-directional angularRadiusDegrees=0.266 exposureEV100=11 skyDome=production-pass diffuseIrradiance=first-order-zonal ormOcclusion=indirect-only upper=[0-9]+,[0-9]+,[0-9]+ upperBrightness=[1-9][0-9]* ground=[0-9]+,[0-9]+,[0-9]+ groundBrightness=[0-9]+ sunPeak=[1-9][0-9]* sunPixel=[0-9]+,[0-9]+ sunHdrSaturatedPixels=[1-9][0-9]* totalHdrSaturatedPixels=[1-9][0-9]* surfaceAmbientBrightness=[1-9][0-9]*,[0-9]+ hdrFinite=pass resize=pass result=pass' "$SKY_LOG"; then
+    if ! grep -Eq 'SceneSkyAtmosphereVisualV1 backend=Vulkan model=Hillaire2020 turbidity=3 groundAlbedo=0.1 sun=first-directional angularRadiusDegrees=0.266 exposureEV100=11 skyDome=production-pass diffuseIrradiance=first-order-zonal ormOcclusion=indirect-only upper=[0-9]+,[0-9]+,[0-9]+ upperBrightness=[1-9][0-9]* ground=[0-9]+,[0-9]+,[0-9]+ groundBrightness=[0-9]+ sunPeak=[1-9][0-9]* sunPixel=[0-9]+,[0-9]+ sunHdrSaturatedPixels=[1-9][0-9]* totalHdrSaturatedPixels=[1-9][0-9]* surfaceAmbientBrightness=[1-9][0-9]*,[0-9]+ skyModelError=[^ ]+ hdrFinite=pass resize=pass result=pass' "$SKY_LOG"; then
         echo "Dedicated Vulkan sky-atmosphere smoke did not prove finite production sky, sun disk, ground response, and resize survival." >&2
         exit 1
     fi

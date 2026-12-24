@@ -12,6 +12,7 @@
     #include <nvrhi/vulkan.h>
     #include <atomic>
     #include <algorithm>
+    #include <array>
     #include <chrono>
     #include <cstring>
     #include <limits>
@@ -409,7 +410,7 @@ namespace Engine::RHI
                 m_RetainedStructuredBindingSets.clear();
                 m_FixedSampler = nullptr;
                 m_BoundStructuredBuffer = nullptr;
-                m_ConstantBuffer = nullptr;
+                m_ConstantBuffers = {};
                 m_TextureTable = nullptr;
                 m_State = State::Recording;
                 return true;
@@ -657,17 +658,25 @@ namespace Engine::RHI
                 m_FixedBindingSet = nullptr;
                 m_StructuredBindingSet = nullptr;
                 m_FixedSampler = nullptr;
-                m_ConstantBuffer = nullptr;
+                m_ConstantBuffers = {};
                 m_TextureTable = nullptr;
                 m_BoundStructuredBuffer = nullptr;
             }
             void SetGraphicsConstantBuffer(u32 rootParameterIndex, Buffer& buffer) override
             {
                 auto* native = dynamic_cast<VulkanBuffer*>(&buffer);
-                if (!m_Pipeline || !native || rootParameterIndex != 0 || !CanUseBuffer(&buffer)) { m_BindingSet = nullptr; return; }
-                m_ConstantBuffer = native;
+                m_BindingSet = nullptr;
+                if (!m_Pipeline || !native || !CanUseBuffer(&buffer)) return;
+                const size_t count = m_Pipeline->GetDescription().ConstantBufferBindings.size();
+                if (rootParameterIndex >= count) return;
+                m_ConstantBuffers[rootParameterIndex] = native;
                 nvrhi::BindingSetDesc bindings;
-                bindings.bindings.push_back(nvrhi::BindingSetItem::ConstantBuffer(rootParameterIndex, native->Native()));
+                for (u32 index = 0; index < count; ++index)
+                {
+                    // Drawing stays rejected until every declared constant buffer is bound.
+                    if (!m_ConstantBuffers[index]) return;
+                    bindings.bindings.push_back(nvrhi::BindingSetItem::ConstantBuffer(index, m_ConstantBuffers[index]->Native()));
+                }
                 m_BindingSet = m_Device->createBindingSet(bindings, m_Pipeline->Bindings());
             }
             bool BindGraphicsSampledTextureTable(TextureBindingTable& table) override
@@ -1203,7 +1212,7 @@ namespace Engine::RHI
             nvrhi::IBindingLayout* m_CachedFixedLayout = nullptr;
             bool m_CachedFixedPointSampling = false;
             bool m_CachedFixedSamplerModeValid = false;
-            VulkanBuffer* m_ConstantBuffer = nullptr;
+            std::array<VulkanBuffer*, 2> m_ConstantBuffers {};
             TextureBindingTable* m_TextureTable = nullptr;
             VulkanBuffer* m_BoundStructuredBuffer = nullptr;
             Device* m_OwnerDevice = nullptr;
@@ -1392,8 +1401,9 @@ namespace Engine::RHI
                 { Log::Error("Vulkan fixed structured-buffer pipeline rejected by portable declaration/reflection validation"); return nullptr; }
                 auto* vertex = dynamic_cast<VulkanShader*>(description.VertexShader);
                 auto* pixel = dynamic_cast<VulkanShader*>(description.PixelShader);
-                if (!m_Device || description.Type != PipelineType::Graphics || !vertex || !pixel || description.ConstantBufferBindings.size() != 1
-                    || description.ConstantBufferBindings[0].ShaderRegister != 0 || description.ConstantBufferBindings[0].RegisterSpace != 0)
+                if (!m_Device || description.Type != PipelineType::Graphics || !vertex || !pixel || description.ConstantBufferBindings.empty() || description.ConstantBufferBindings.size() > 2
+                    || description.ConstantBufferBindings.front().ShaderRegister != 0 || description.ConstantBufferBindings.front().RegisterSpace != 0
+                    || description.ConstantBufferBindings.back().ShaderRegister != description.ConstantBufferBindings.size() - 1 || description.ConstantBufferBindings.back().RegisterSpace != 0)
                 { Log::Error("Vulkan sampled-table pipeline rejected by core graphics declaration validation"); return nullptr; }
                 std::vector<nvrhi::VertexAttributeDesc> attributes;
                 for (const VertexInputAttribute& input : description.VertexInputs)
@@ -1415,6 +1425,8 @@ namespace Engine::RHI
                     .setRegisterSpaceAndDescriptorSet(0)
                     .setBindingOffsets(bindingOffsets)
                     .addItem(nvrhi::BindingLayoutItem::ConstantBuffer(0));
+                if (description.ConstantBufferBindings.size() == 2)
+                    bindingLayout.addItem(nvrhi::BindingLayoutItem::ConstantBuffer(1));
                 nvrhi::BindingLayoutHandle bindings = m_Device->createBindingLayout(bindingLayout);
                 nvrhi::BindingLayoutHandle tableBindings;
                 if (description.SampledTextureTable)

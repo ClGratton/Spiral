@@ -5091,14 +5091,43 @@ float4 PSVertexStrideSmoke(RHIVertexStrideOutput input) : SV_Target0
                 && skyFrame->SkyAtmosphere.Enabled
                 && skyFrame->SkyAtmosphere.SunEntity == 51
                 && skyFrame->SkyAtmosphere.SunLightIndex == 0
-                && skyFrame->SkyAtmosphere.Turbidity == kBasicSkyTurbidity
-                && skyFrame->SkyAtmosphere.GroundAlbedo == kBasicSkyGroundAlbedo
+                && skyFrame->SkyAtmosphere.Settings.Turbidity == 3.0f
+                && skyFrame->SkyAtmosphere.Settings.GroundColor.Y == 0.1f
                 && skyFrame->SkyAtmosphere.UpperDiffuseIrradiance.X
                     > skyFrame->SkyAtmosphere.LowerDiffuseIrradiance.X
                 && skyFrame->SkyAtmosphere.UpperDiffuseIrradiance.Y
                     > skyFrame->SkyAtmosphere.LowerDiffuseIrradiance.Y
                 && skyFrame->SkyAtmosphere.UpperDiffuseIrradiance.Z
                     > skyFrame->SkyAtmosphere.LowerDiffuseIrradiance.Z;
+            // The drawn sky must be the model the CPU tests check against the path tracer.
+            // These pixels lie outside the smoke mesh and the solar disk.
+            double skyModelError = hdrFinite && skyFrame ? 0.0 : 1.0;
+            if (hdrFinite && skyFrame)
+            {
+                const SceneSkyAtmosphereFrame& sky = skyFrame->SkyAtmosphere;
+                for (const auto& [x, y] : { std::pair { 10u, 25u }, std::pair { 160u, 15u }, std::pair { 280u, 60u }, std::pair { 20u, 88u } })
+                {
+                    const float right = ((x + 0.5f) / secondWidth * 2.0f - 1.0f) * sky.AspectRatio * sky.TanHalfVerticalFov;
+                    const float up = (1.0f - (y + 0.5f) / secondHeight * 2.0f) * sky.TanHalfVerticalFov;
+                    const float scale = 1.0f / std::sqrt(right * right + up * up + 1.0f);
+                    const auto along = [&](const Math::Vec3& axis)
+                    { return (right * axis.X + up * axis.Y + axis.Z) * scale; };
+                    const SkyRgb expected = EvaluateSkyScattering(sky.Scattering,
+                        sky.SurfaceToSunWorld.Y, along(sky.ViewUp), along(sky.SurfaceToSunView));
+                    for (u32 channel = 0; channel < 3; ++channel)
+                    {
+                        const size_t offset = static_cast<size_t>(y) * hdrReadback.RowPitchBytes + x * 8u + channel * 2u;
+                        const u32 half = hdrReadback.Data[offset] | static_cast<u32>(hdrReadback.Data[offset + 1u]) << 8u;
+                        const double drawn = std::ldexp(1.0 + (half & 0x3ffu) / 1024.0, static_cast<int>(half >> 10u) - 15);
+                        const double wanted = expected[channel] * sky.SunIlluminanceAboveAtmosphere / 2048.0;
+                        const double difference = std::abs(drawn / wanted - 1.0);
+                        if (difference >= 0.01)
+                            Log::Error("Vulkan sky pixel ", x, ",", y, " channel ", channel,
+                                " drew ", drawn, " but the model gives ", wanted);
+                        skyModelError = std::max(skyModelError, difference);
+                    }
+                }
+            }
             const bool visual = upper && ground && upper[3] == 255
                 && ground[3] == 255 && upper[2] > upper[0]
                 && upperBrightness > groundBrightness + 20u
@@ -5109,9 +5138,9 @@ float4 PSVertexStrideSmoke(RHIVertexStrideOutput input) : SV_Target0
                 && litSurfaceBrightness > unlitSurfaceBrightness + 10u;
             const bool skyOracle = resizedRaster && firstGeneration == 1
                 && outputGeneration == 2 && frameValid && hdrFinite
-                && noSkyRendered && visual && reflectionOracle;
+                && noSkyRendered && visual && reflectionOracle && skyModelError < 0.01;
             Renderer::SetColorPipelineSettings(previousColorSettings);
-            Log::Info("SceneSkyAtmosphereVisualV1 backend=Vulkan model=Preetham1999 turbidity=3 groundAlbedo=0.1 sun=first-directional angularRadiusDegrees=0.266 exposureEV100=11 skyDome=production-pass diffuseIrradiance=first-order-zonal ormOcclusion=indirect-only upper=",
+            Log::Info("SceneSkyAtmosphereVisualV1 backend=Vulkan model=Hillaire2020 turbidity=3 groundAlbedo=0.1 sun=first-directional angularRadiusDegrees=0.266 exposureEV100=11 skyDome=production-pass diffuseIrradiance=first-order-zonal ormOcclusion=indirect-only upper=",
                 upper ? static_cast<u32>(upper[0]) : 0u, ",",
                 upper ? static_cast<u32>(upper[1]) : 0u, ",",
                 upper ? static_cast<u32>(upper[2]) : 0u,
@@ -5125,6 +5154,7 @@ float4 PSVertexStrideSmoke(RHIVertexStrideOutput input) : SV_Target0
                 " totalHdrSaturatedPixels=", saturatedPixels,
                 " surfaceAmbientBrightness=", litSurfaceBrightness, ",",
                 unlitSurfaceBrightness,
+                " skyModelError=", skyModelError,
                 " hdrFinite=", hdrFinite ? "pass" : "fail",
                 " resize=", firstGeneration == 1 && outputGeneration == 2
                     ? "pass" : "fail", " result=",
