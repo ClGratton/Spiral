@@ -147,6 +147,13 @@ function Assert-SceneAntialiasing([string]$Editor, [string]$Backend, [string]$Ca
     $WithoutMeshes = [regex]::Replace($WithMeshes, '(?m)^MeshRenderer .*\n', '')
     if ($WithoutMeshes -eq $WithMeshes) { throw "The antialiasing scene has no mesh to remove." }
     $Plain = @("--scene-sample-count=1", "--scene-edge-cleanup=none")
+    # The images are told apart by their background, so all share one fixed exposure:
+    # Automatic meters the scene with meshes and the one without them differently.
+    $Project = Join-Path $Output "projects/default.spiralproject"
+    $Automatic = [System.IO.File]::ReadAllText($Project)
+    $Fixed = $Automatic -replace '(?m)^ExposureMode Automatic$', 'ExposureMode Manual'
+    if ($Fixed -eq $Automatic) { throw "The antialiasing project has no automatic exposure to fix." }
+    [System.IO.File]::WriteAllText($Project, $Fixed)
     foreach ($View in "lit", "material-id", "geometric-normal", "shadow-caster") {
         $Request = if ($View -eq "lit") { @() } else { @("--scene-debug-view=$View") }
         $Images = foreach ($Shot in @{ Text = $WithoutMeshes; Extra = $Plain },
@@ -168,6 +175,7 @@ function Assert-SceneAntialiasing([string]$Editor, [string]$Backend, [string]$Ca
         }
     }
 
+    [System.IO.File]::WriteAllText($Project, $Automatic)
     $Result = & $Invoke $Editor @("--renderer-$Backend", "--smoke-test", "--scene-rendering-settings-smoke") "$Name rendering settings" $TimeoutSeconds
     if ($Result.TimedOut -or $Result.ExitCode -ne 0 -or
         ($Result.Output -join "`n") -notmatch "SceneRenderingSettingsSmokeV1 live=pass undo=pass invalid=rejected saveReload=pass result=pass") {
