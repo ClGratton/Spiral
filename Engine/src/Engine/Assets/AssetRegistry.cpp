@@ -444,7 +444,7 @@ namespace Engine
         }
         const std::filesystem::path loadedArtifactBase = absolutePath.parent_path();
 
-        std::ifstream input(absolutePath);
+        std::ifstream input = OpenAtomicallyReplacedFile(absolutePath);
         if (!input)
         {
             Log::Error("Could not open asset registry for reading: ", PathToUtf8(path));

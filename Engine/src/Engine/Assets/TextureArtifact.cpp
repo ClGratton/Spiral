@@ -573,7 +573,7 @@ namespace Engine
 
     bool LoadTextureArtifact(const std::filesystem::path& path, TextureArtifact& outArtifact, std::string& outError)
     {
-        std::ifstream input(path, std::ios::binary);
+        std::ifstream input = OpenAtomicallyReplacedFile(path, std::ios::in | std::ios::binary);
         if (!input) { outError = "could not open cooked texture artifact"; return false; }
         TextureArtifact candidate; u32 version = 0; std::string role, colorSpace, target, format; u64 mipCount = 0, payloadBytes = 0; u32 hasAlpha = 0;
         if (!ReadExpected(input, "SpiralTextureArtifact") || !(input >> version) || (version != 1 && version != kTextureArtifactVersion) || !ReadExpected(input, "Source") || !(input >> std::quoted(candidate.SourcePath))

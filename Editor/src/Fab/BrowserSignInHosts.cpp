@@ -1,8 +1,10 @@
 #include "BrowserSignInHosts.h"
 
+#include "Engine/Core/AtomicFile.h"
 #include "Engine/Assets/NativeFile.h"
 
 #include <algorithm>
+#include <chrono>
 #include <fstream>
 #include <iterator>
 #include <system_error>
@@ -323,7 +325,7 @@ namespace Fab
             error = "the sign-in host list is unreadable or too large";
             return SignInFileStatus::Rejected;
         }
-        std::ifstream input(path, std::ios::binary);
+        std::ifstream input = Engine::OpenAtomicallyReplacedFile(path, std::ios::in | std::ios::binary);
         if (!input)
         {
             error = "the sign-in host list could not be opened";
@@ -352,6 +354,8 @@ namespace Fab
         std::filesystem::path temporary = path;
         temporary += ".tmp";
         std::filesystem::remove(temporary, code);
+        // Two Editors may save at once, so each needs its own temporary file.
+        temporary += "." + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count());
 #if defined(_WIN32)
         // std::filesystem::permissions only sets the read-only flag here; the access list is set at creation.
         if (!Engine::CreateFilePath(temporary).IsOpen())
@@ -390,11 +394,11 @@ namespace Fab
                 return false;
             }
         }
-        std::filesystem::rename(temporary, path, code);
-        if (code)
+        std::string replaceError;
+        if (!Engine::ReplaceFileWith(temporary, path, replaceError))
         {
             std::filesystem::remove(temporary, code);
-            error = "the sign-in host list could not be replaced";
+            error = "the sign-in host list could not be replaced: " + replaceError;
             return false;
         }
         error.clear();

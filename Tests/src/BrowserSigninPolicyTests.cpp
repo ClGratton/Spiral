@@ -31,6 +31,16 @@
 
 namespace
 {
+    // Every temporary file of a save starts with the target's name and ".tmp".
+    bool HasTemporaryBeside(const std::filesystem::path& path)
+    {
+        const std::string prefix = path.filename().string() + ".tmp";
+        for (const auto& entry : std::filesystem::directory_iterator(path.parent_path()))
+            if (entry.path().filename().string().starts_with(prefix))
+                return true;
+        return false;
+    }
+
     using namespace Fab;
     using Engine::u32;
     using Engine::u64;
@@ -540,7 +550,7 @@ namespace
         }
         check.Expect(SaveSignInHostsFile(path, source, error), "save: " + error);
         check.Expect(ReadText(path) == "{\"schema\":1,\"hosts\":[\"one.example.org\",\"two.example.org\"]}\n", "the file holds exactly the encoded persistent hosts");
-        check.Expect(!std::filesystem::exists(fixture.Path() / "SignInHosts.json.tmp"), "no temporary file remains");
+        check.Expect(!HasTemporaryBeside(fixture.Path() / "SignInHosts.json"), "no temporary file remains");
 #if defined(__linux__)
         struct stat info {};
         check.Expect(::stat(path.c_str(), &info) == 0 && (info.st_mode & 0777) == 0600, "the file is owner read/write only");

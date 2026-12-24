@@ -10,6 +10,7 @@
 #include "Engine/Assets/FabProjectState.h"
 #include "Engine/Assets/ProjectManifest.h"
 #include "Engine/Assets/TextureArtifact.h"
+#include "Engine/Core/AtomicFile.h"
 #include "Engine/Core/PathText.h"
 #include "Engine/Core/Sha256.h"
 
@@ -263,70 +264,20 @@ namespace
 
     bool WriteEditorSettings(const std::filesystem::path& path, const EditorSettings& settings)
     {
-        std::error_code error;
-        const std::filesystem::path parent = path.parent_path();
-        if (!parent.empty())
-            std::filesystem::create_directories(parent, error);
-        if (error)
-            return false;
-
-        const std::filesystem::path temporaryPath = path.string() + ".tmp";
-        const std::filesystem::path backupPath = path.string() + ".bak";
-        std::filesystem::remove(temporaryPath, error);
-        error.clear();
-        std::filesystem::remove(backupPath, error);
-        error.clear();
-
-        {
-            std::ofstream output(temporaryPath, std::ios::out | std::ios::trunc);
-            if (!output)
-                return false;
-            output << "SpiralEditorSettings " << EditorSettingsFormatVersion << '\n';
-            output << "ViewportNavigationPreset " << ToEditorSettingsNavigationPreset(settings.ViewportNavigation) << '\n';
-            output << "FabBrowser " << (settings.FabBrowserEnabled ? "Enabled" : "Disabled") << '\n';
-            output.flush();
-            if (!output)
-            {
-                output.close();
-                std::filesystem::remove(temporaryPath, error);
-                return false;
-            }
-        }
-
-        const bool hadExistingSettings = std::filesystem::exists(path, error);
-        if (error)
-        {
-            std::filesystem::remove(temporaryPath, error);
-            return false;
-        }
-        if (hadExistingSettings)
-        {
-            std::filesystem::rename(path, backupPath, error);
-            if (error)
-            {
-                std::filesystem::remove(temporaryPath, error);
-                return false;
-            }
-        }
-
-        std::filesystem::rename(temporaryPath, path, error);
-        if (!error)
-        {
-            if (hadExistingSettings)
-                std::filesystem::remove(backupPath, error);
+        std::ostringstream output;
+        output << "SpiralEditorSettings " << EditorSettingsFormatVersion << '\n';
+        output << "ViewportNavigationPreset " << ToEditorSettingsNavigationPreset(settings.ViewportNavigation) << '\n';
+        output << "FabBrowser " << (settings.FabBrowserEnabled ? "Enabled" : "Disabled") << '\n';
+        std::string error;
+        if (Engine::WriteFileAtomically(path, output.str(), error))
             return true;
-        }
-
-        std::error_code ignored;
-        std::filesystem::remove(temporaryPath, ignored);
-        if (hadExistingSettings)
-            std::filesystem::rename(backupPath, path, ignored);
+        Engine::Log::Error("Could not write editor settings ", Engine::PathToUtf8(path), ": ", error);
         return false;
     }
 
     bool ReadEditorSettings(const std::filesystem::path& path, EditorSettings& outSettings)
     {
-        std::ifstream input(path);
+        std::ifstream input = Engine::OpenAtomicallyReplacedFile(path);
         if (!input)
             return false;
 

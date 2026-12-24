@@ -45,7 +45,7 @@ void EditorLayer::LoadPanelVisibility()
     std::error_code error;
     if (std::filesystem::exists(m_PanelVisibilityPath, error) && !error)
     {
-        std::ifstream input(m_PanelVisibilityPath, std::ios::binary);
+        std::ifstream input = Engine::OpenAtomicallyReplacedFile(m_PanelVisibilityPath, std::ios::in | std::ios::binary);
         std::string text;
         if (input)
         {

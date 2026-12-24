@@ -26,6 +26,14 @@
 #include <thread>
 #include <vector>
 
+#if defined(_WIN32)
+    #ifndef NOMINMAX
+        #define NOMINMAX
+    #endif
+    #define WIN32_LEAN_AND_MEAN
+    #include <Windows.h>
+#endif
+
 #if defined(GE_PLATFORM_LINUX) || defined(GE_PLATFORM_MACOS)
     #include <sys/stat.h>
 #endif
@@ -400,6 +408,70 @@ namespace SpiralTests
         return ok;
 #else
         SpiralTests::ReportSkipped("the NAME_MAX temporary-name case is POSIX-only");
+        return true;
+#endif
+    }
+
+    // Behavior (Windows): during a replacement the file's name can be missing, so a reader waits
+    // for it instead of reporting a lost file. A save blocked by another program or by the
+    // read-only mark keeps the old bytes, leaves no temporary file and says why.
+    bool TestAtomicFileReadersWaitForReplacementAndBlockedSavesSayWhy()
+    {
+#if defined(_WIN32)
+        std::error_code error;
+        const std::filesystem::path root = std::filesystem::temp_directory_path()
+            / ("CoreReviewFixReplace-" + std::to_string(static_cast<u64>(Clock::now().time_since_epoch().count())));
+        std::filesystem::create_directories(root, error);
+        if (!Check(!error, "fixture directory"))
+            return false;
+        const auto readFile = [](const std::filesystem::path& path)
+        {
+            std::ifstream input = OpenAtomicallyReplacedFile(path, std::ios::in | std::ios::binary);
+            return input ? std::string((std::istreambuf_iterator<char>(input)), std::istreambuf_iterator<char>())
+                : std::string("<not opened>");
+        };
+
+        bool ok = true;
+        const std::filesystem::path target = root / "work.txt";
+        // The same event the writer holds while it renames, with the name still missing.
+        const HANDLE replacing = ::CreateEventW(nullptr, TRUE, FALSE, L"Local\\SpiralReplacingFile");
+        ok &= Check(replacing != nullptr, "fixture event");
+        std::string lateError;
+        std::thread writer([&]()
+        {
+            std::this_thread::sleep_for(std::chrono::milliseconds(100));
+            (void)WriteFileAtomically(target, "old", lateError);
+            ::CloseHandle(replacing);
+        });
+        const std::string waited = readFile(target);
+        writer.join();
+        ok &= Check(waited == "old", "a reader waits for a replacement in flight, it read: " + waited + " " + lateError);
+        ok &= Check(readFile(root / "absent.txt") == "<not opened>", "a file that does not exist does not open");
+
+        std::string writeError;
+        const HANDLE holder = ::CreateFileW(target.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE,
+            nullptr, OPEN_EXISTING, 0, nullptr);
+        ok &= Check(holder != INVALID_HANDLE_VALUE, "another program holds the file");
+        ok &= Check(!WriteFileAtomically(target, "new", writeError)
+                && writeError.find("another program is using it") != std::string::npos,
+            "a save blocked by a holder names the reason, it said: " + writeError);
+        ok &= Check(readFile(target) == "old", "the blocked save keeps the old bytes");
+        ::CloseHandle(holder);
+
+        ::SetFileAttributesW(target.c_str(), FILE_ATTRIBUTE_READONLY);
+        ok &= Check(!WriteFileAtomically(target, "new", writeError)
+                && writeError.find("read-only") != std::string::npos,
+            "a save over a read-only file names the reason, it said: " + writeError);
+        ::SetFileAttributesW(target.c_str(), FILE_ATTRIBUTE_NORMAL);
+        ok &= Check(readFile(target) == "old", "the refused save keeps the old bytes");
+        ok &= Check(WriteFileAtomically(target, "new", writeError) && readFile(target) == "new",
+            "the save works once the file is free: " + writeError);
+        ok &= Check(std::distance(std::filesystem::directory_iterator(root), std::filesystem::directory_iterator()) == 1,
+            "no temporary file is left behind");
+        std::filesystem::remove_all(root, error);
+        return ok;
+#else
+        SpiralTests::ReportSkipped("a POSIX rename is one step for readers and no reader blocks it");
         return true;
 #endif
     }

@@ -814,7 +814,7 @@ namespace Engine
 
     bool LoadMeshArtifact(const std::filesystem::path& path, MeshArtifact& outArtifact, std::string& outError)
     {
-        std::ifstream input(path);
+        std::ifstream input = OpenAtomicallyReplacedFile(path);
         if (!input)
         {
             outError = "could not open cooked mesh artifact";
