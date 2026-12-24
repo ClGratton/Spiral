@@ -8,6 +8,7 @@ namespace SpiralTests
     bool TestFabGltfPrepareRejectsUnsupportedAndHostilePackagesWithoutOutput();
     bool TestFabGltfImportsEveryMaterialOfAModel();
     bool TestGltfImportersBringSurfaceDetailThrough();
+    bool TestGltfImportersKeepNormalMapsAlignedWithModelledSlopes();
     bool TestFabGltfCookStagesDeterministicGenerationsAndStableIdentities();
     bool TestFabGltfCandidateConstructionIsFailureAtomicAndPreservesOldResolvers();
 }
