@@ -4,7 +4,6 @@
 #include "Engine/Assets/AssetHandle.h"
 #include "Engine/Assets/MaterialAsset.h"
 
-#include <cstddef>
 #include <filesystem>
 #include <string>
 #include <vector>
@@ -13,32 +12,28 @@ namespace Engine
 {
     class AssetRegistry;
 
-    struct GltfMeshImportInfo
-    {
-        std::string Name;
-        std::size_t PrimitiveCount = 0;
-        std::size_t TrianglePrimitiveCount = 0;
-        std::size_t UnsupportedPrimitiveCount = 0;
-        std::size_t VertexCount = 0;
-        std::size_t TriangleCount = 0;
-    };
-
     struct GltfImportResult
     {
         bool Succeeded = false;
         AssetHandle MeshAsset = kInvalidAssetHandle;
+        // The registry path of the mesh: the file, or "<file>/2" beside a model that an earlier
+        // converter imported from the same file and that is left as it was.
         std::string SourcePath;
         std::filesystem::path CookedPath;
-        std::vector<GltfMeshImportInfo> Meshes;
+        u32 PartCount = 0;
+        u32 VertexCount = 0;
+        u32 TriangleCount = 0;
         // Materials[i] dresses mesh material slot i, with its textures already registered and
-        // cooked. Empty when the file has no material at all. The caller owns where they are
-        // stored, so an existing edited material is never overwritten here.
+        // cooked. The caller owns where they are stored, so an existing edited material is never
+        // overwritten here.
         std::vector<MaterialAsset> Materials;
-        // What could not be brought over from the materials; the mesh is imported regardless.
-        std::string MaterialNote;
+        // What the user should know: what was left out or approximated, and what a reimport did.
+        std::string Note;
         std::string Error;
     };
 
+    // The conversion is ConvertLocalGltf, the one Fab imports use; this puts its result in the
+    // project: registry entries under the file's path and cooked files that a reimport updates.
     class GltfImporter
     {
     public:

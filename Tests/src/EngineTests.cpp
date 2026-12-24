@@ -5033,7 +5033,7 @@ namespace
                 if (!normals.empty())
                     json << ",{\"bufferView\":1,\"componentType\":5126,\"count\":" << normalCount
                         << ",\"type\":\"" << normalType << "\"}";
-                json << "],\"meshes\":[{\"primitives\":[{\"attributes\":{\"POSITION\":0";
+                json << "],\"scene\":0,\"scenes\":[{\"nodes\":[0]}],\"nodes\":[{\"mesh\":0}],\"meshes\":[{\"primitives\":[{\"attributes\":{\"POSITION\":0";
                 if (!normals.empty()) json << ",\"NORMAL\":1";
                 json << "},\"mode\":4}]}]}";
             }
@@ -5073,7 +5073,7 @@ namespace
                     << "{\"bufferView\":1,\"componentType\":" << componentType
                     << ",\"count\":3,\"type\":\"VEC3\",\"normalized\":"
                     << (normalized ? "true" : "false") << "}],"
-                    << "\"meshes\":[{\"primitives\":[{\"attributes\":{\"POSITION\":0,\"NORMAL\":1},\"mode\":4}]}]}";
+                    << "\"scene\":0,\"scenes\":[{\"nodes\":[0]}],\"nodes\":[{\"mesh\":0}],\"meshes\":[{\"primitives\":[{\"attributes\":{\"POSITION\":0,\"NORMAL\":1},\"mode\":4}]}]}";
             }
             return std::pair { gltf, binary };
         };
@@ -5148,7 +5148,7 @@ namespace
             && ResolveMeshArtifact(registry, quantizedByte.MeshAsset, quantizedByteArtifact, error)
             && std::all_of(quantizedByteArtifact.Vertices.begin(), quantizedByteArtifact.Vertices.end(),
                 [](const MeshArtifactVertex& vertex)
-                { return vertex.Normal[0] == 1.0f && vertex.Normal[1] == 0.0f && vertex.Normal[2] == 0.0f; });
+                { return vertex.Normal[0] == -1.0f && vertex.Normal[1] == 0.0f && vertex.Normal[2] == 0.0f; });
         const GltfImportResult quantizedShort = GltfImporter::Import(quantizedShortFiles.first, registry);
         MeshArtifact quantizedShortArtifact;
         const bool signedShortConverted = quantizedShort.Succeeded
@@ -14016,6 +14016,62 @@ bool SpiralTests::CreateTestJunction(const std::filesystem::path& junction, cons
 }
 #endif
 
+// --gltf-report <folder>: imports every .gltf and .glb below the folder into a throwaway
+// registry and prints what came out, for Scripts/CheckGltfImport.py to compare with the files.
+int ReportGltfImports(const std::filesystem::path& folder)
+{
+    using namespace Engine;
+    std::vector<std::filesystem::path> files;
+    for (const auto& entry : std::filesystem::recursive_directory_iterator(folder))
+        if (entry.path().extension() == ".gltf" || entry.path().extension() == ".glb")
+            files.push_back(entry.path());
+    std::sort(files.begin(), files.end());
+    for (const std::filesystem::path& file : files)
+    {
+        AssetRegistry registry;
+        const GltfImportResult result = GltfImporter::Import(file, registry);
+        std::cout << "GLTF\t" << file.generic_string() << '\t';
+        MeshArtifact mesh;
+        std::string error;
+        if (!result.Succeeded || !ResolveMeshArtifact(registry, result.MeshAsset, mesh, error))
+        {
+            std::cout << "FAIL\t" << result.Error << error << '\n';
+            continue;
+        }
+        double low[3] { 1e300, 1e300, 1e300 }, high[3] { -1e300, -1e300, -1e300 }, volume = 0.0;
+        long long facing = 0;
+        for (const MeshArtifactVertex& vertex : mesh.Vertices)
+            for (size_t axis = 0; axis < 3; ++axis)
+            {
+                low[axis] = std::min<double>(low[axis], vertex.Position[axis]);
+                high[axis] = std::max<double>(high[axis], vertex.Position[axis]);
+            }
+        for (size_t index = 0; index + 2 < mesh.Indices.size(); index += 3)
+        {
+            const MeshArtifactVertex& a = mesh.Vertices[mesh.Indices[index]];
+            const float* p = a.Position;
+            const float* q = mesh.Vertices[mesh.Indices[index + 1]].Position;
+            const float* r = mesh.Vertices[mesh.Indices[index + 2]].Position;
+            const double u[3] { q[0] - p[0], q[1] - p[1], q[2] - p[2] }, v[3] { r[0] - p[0], r[1] - p[1], r[2] - p[2] };
+            const double n[3] { u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2], u[0] * v[1] - u[1] * v[0] };
+            volume += (p[0] * n[0] + p[1] * n[1] + p[2] * n[2]) / 6.0;
+            const double with = n[0] * a.Normal[0] + n[1] * a.Normal[1] + n[2] * a.Normal[2];
+            facing += with > 0.0 ? 1 : with < 0.0 ? -1 : 0;
+        }
+        std::cout << "OK\t" << std::setprecision(9) << result.PartCount << '\t' << result.TriangleCount;
+        for (const double value : { low[0], low[1], low[2], high[0], high[1], high[2], volume })
+            std::cout << '\t' << value;
+        std::cout << '\t' << facing << '\t' << result.Materials.size();
+        for (const MaterialAsset& material : result.Materials)
+            std::cout << '\t' << material.BaseColor.X << ',' << material.BaseColor.Y << ',' << material.BaseColor.Z
+                << ',' << material.Metallic << ',' << material.Roughness << ',' << material.TwoSided
+                << ',' << (material.GetTexture(MaterialTextureSlot::BaseColor) != kInvalidAssetHandle)
+                << ',' << (material.GetTexture(MaterialTextureSlot::Normal) != kInvalidAssetHandle);
+        std::cout << '\n';
+    }
+    return 0;
+}
+
 int main(int argc, char** argv)
 {
 #if defined(_WIN32)
@@ -14033,6 +14089,9 @@ int main(int argc, char** argv)
         return RunLinuxFatalSignalProbe(argc, argv);
 #endif
 
+    if (argc == 3 && std::string_view(argv[1]) == "--gltf-report")
+        return ReportGltfImports(argv[2]);
+
 #define FAST_TEST(name, function) TestCase { name, function, TestTier::Fast }
 #define INTEGRATION_TEST(name, function) TestCase { name, function, TestTier::Integration }
     const std::vector<TestCase> tests = {
@@ -14048,6 +14107,7 @@ int main(int argc, char** argv)
         INTEGRATION_TEST("Asset registry refuses unsaveable metadata and normalizes source paths in linear time", SpiralTests::TestAssetRegistryRejectsUnsaveableMetadataAndNormalizesLinearly),
         INTEGRATION_TEST("Asset watcher resolves against an explicit project root and reports every transition", SpiralTests::TestAssetWatcherUsesExplicitProjectRootAndReportsEveryTransition),
         INTEGRATION_TEST("Asset watcher poll cost scales linearly with the asset count", SpiralTests::TestAssetWatcherScalesLinearlyWithAssetCount),
+        INTEGRATION_TEST("glTF import places every node, mirrors into engine space and keeps earlier imports", SpiralTests::TestGltfImportPlacesEveryNodeAndKeepsEarlierImports),
         INTEGRATION_TEST("glTF importer rejects unsupported geometry encodings escaping buffers and overflowing accessors", SpiralTests::TestGltfImporterRejectsUnsupportedEncodingsAndEscapingBuffers),
         INTEGRATION_TEST("Mesh and texture artifact loaders reject declared counts the file cannot supply", SpiralTests::TestMeshAndTextureArtifactsRejectDeclaredCountsTheFileCannotSupply),
         INTEGRATION_TEST("Mesh and texture artifact stores publish atomically across processes", SpiralTests::TestMeshAndTextureArtifactStoresPublishAtomicallyAcrossProcesses),

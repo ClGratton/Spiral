@@ -2917,9 +2917,8 @@ namespace SpiralTests
         };
         // The quad's U runs along +X and V along +Y, so by hand: tangent +X, and the bitangent
         // -dP/dV = -Y = -cross(+Z, +X), handedness -1. The authored value is deliberately another one.
-        const std::array<double, 4> generated { 1, 0, 0, -1 };
         // The Fab import also mirrors X into the engine's left-handed space: that negates the X of
-        // the tangent and the handedness. The older importer keeps the file's own space.
+        // the tangent and the handedness. Both routes share that conversion.
         const std::array<double, 4> fabGenerated { -1, 0, 0, 1 };
         const std::vector<float> good { 0.6f, 0.8f, 0, 1, 0.6f, 0.8f, 0, 1, 0.6f, 0.8f, 0, 1, 0.6f, 0.8f, 0, 1 };
         std::vector<float> badHandedness = good, parallel = good, zero = good;
@@ -2927,18 +2926,17 @@ namespace SpiralTests
         parallel[8] = parallel[9] = 0.0f;
         parallel[10] = 1.0f;
         zero[12] = zero[13] = 0.0f;
-        struct Case { const char* Name; const std::vector<float>* Tangents; std::string Node; std::array<double, 4> Fab, Older; };
+        struct Case { const char* Name; const std::vector<float>* Tangents; std::string Node; std::array<double, 4> Fab; };
         // Node scale (-2,1,1) takes (0.6,0.8,0) to (-1.2,0.8,0)/sqrt(2.08) and reverses handedness.
-        // The older importer keeps meshes in their own space, so nodes do not matter to it.
         const double length = std::sqrt(2.08);
         const Case cases[] {
-            { "generated", nullptr, "", fabGenerated, generated },
-            { "generated mirrored", nullptr, ",\"scale\":[-1,1,1]", { 1, 0, 0, -1 }, generated },
-            { "authored", &good, "", { -0.6, 0.8, 0, -1 }, { 0.6, 0.8, 0, 1 } },
-            { "authored mirrored nonuniform", &good, ",\"scale\":[-2,1,1]", { 1.2 / length, 0.8 / length, 0, 1 }, { 0.6, 0.8, 0, 1 } },
-            { "zero handedness", &badHandedness, "", fabGenerated, generated },
-            { "along the normal", &parallel, "", fabGenerated, generated },
-            { "zero length", &zero, "", fabGenerated, generated }
+            { "generated", nullptr, "", fabGenerated },
+            { "generated mirrored", nullptr, ",\"scale\":[-1,1,1]", { 1, 0, 0, -1 } },
+            { "authored", &good, "", { -0.6, 0.8, 0, -1 } },
+            { "authored mirrored nonuniform", &good, ",\"scale\":[-2,1,1]", { 1.2 / length, 0.8 / length, 0, 1 } },
+            { "zero handedness", &badHandedness, "", fabGenerated },
+            { "along the normal", &parallel, "", fabGenerated },
+            { "zero length", &zero, "", fabGenerated }
         };
         std::vector<std::filesystem::path> cooked;
         for (const Case& test : cases)
@@ -2958,7 +2956,7 @@ namespace SpiralTests
             std::string error;
             const GltfImportResult imported = WriteBytes(path, package.Doc.RootBytes()) ? GltfImporter::Import(path, registry) : GltfImportResult {};
             passed &= Check(imported.Succeeded && ResolveMeshArtifact(registry, imported.MeshAsset, mesh, error)
-                && allTangents(mesh, test.Older), std::string("glTF import tangents: ") + test.Name + " " + imported.Error);
+                && allTangents(mesh, test.Fab), std::string("glTF import tangents: ") + test.Name + " " + imported.Error);
             passed &= Check(imported.Materials.empty(), "a file without a material imports none");
             cooked.push_back(GetCookedMeshArtifactPath(imported.MeshAsset));
         }
@@ -2976,8 +2974,8 @@ namespace SpiralTests
         passed &= Check(WriteBytes(path, doc.RootBytes()), "leaf fixture is written");
         AssetRegistry registry;
         const GltfImportResult imported = GltfImporter::Import(path, registry);
-        passed &= CheckWith(imported.Succeeded && imported.Materials.size() == 1 && imported.MaterialNote.empty(), "leaf imports",
-            imported.Error + imported.MaterialNote);
+        passed &= CheckWith(imported.Succeeded && imported.Materials.size() == 1 && imported.Note.empty(), "leaf imports",
+            imported.Error + imported.Note);
         if (!imported.Materials.empty())
         {
             const MaterialAsset& material = imported.Materials[0];
@@ -3004,6 +3002,8 @@ namespace SpiralTests
         doc.Materials.push_back("{\"name\":\"Glass\",\"alphaMode\":\"BLEND\"}");
         for (const int material : { 1, 0, 2, -1 })
             doc.Meshes.push_back("{\"primitives\":[" + AddPrimitive(doc, kQuadPositions, &kQuadNormals, &kQuadUv, kQuadIndices, material) + "]}");
+        doc.Nodes = { doc.Nodes.front(), "{\"mesh\":1}", "{\"mesh\":2}", "{\"mesh\":3}", "{\"mesh\":4}" };
+        doc.Scenes = "[{\"nodes\":[0,1,2,3,4]}]";
         AssetRegistry severalRegistry;
         const std::filesystem::path several = fixture.Path("several.glb");
         passed &= Check(WriteBytes(several, doc.RootBytes()), "several-material fixture is written");
@@ -3016,8 +3016,8 @@ namespace SpiralTests
             "a file with several materials imports them all", severalImport.Error);
         passed &= CheckWith(ResolveMeshArtifact(severalRegistry, severalImport.MeshAsset, severalMesh, severalError)
             && MaterialSlots(severalMesh) == std::vector<u32> { 0, 1, 0, 2, 3 }, "its mesh remembers which part wears which", severalError);
-        passed &= Check(severalImport.MaterialNote.find("\"Glass\"") != std::string::npos
-            && severalImport.MaterialNote.find("Leaf") == std::string::npos, "the transparent material is announced as drawn opaque");
+        passed &= Check(severalImport.Note.find("\"Glass\"") != std::string::npos
+            && severalImport.Note.find("Leaf") == std::string::npos, "the transparent material is announced as drawn opaque");
         if (severalImport.Materials.size() == 4)
         {
             const auto& textures = severalImport.Materials[0].Textures;
