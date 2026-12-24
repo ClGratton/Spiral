@@ -15,8 +15,10 @@ $Root = Resolve-Path (Join-Path $PSScriptRoot "..")
 & (Join-Path $PSScriptRoot "Build.ps1") -Configuration $Configuration -Action $Action
 . (Join-Path $PSScriptRoot "InvokeBoundedProcess.ps1")
 . (Join-Path $PSScriptRoot "IsolatedEditorState.ps1")
+. (Join-Path $PSScriptRoot "VulkanValidation.ps1")
 Save-EditorState $Root
 try {
+[void](Enable-VulkanValidation)
 
 $OutputSuffix = if ($Action -like "gmake*") { "-$Action" } else { "" }
 $Executable = Join-Path $Root "bin\$Configuration-windows-x86_64$OutputSuffix\Editor\Editor.exe"
@@ -24,7 +26,7 @@ if (!(Test-Path $Executable)) {
     throw "Vulkan smoke executable was not found: $Executable"
 }
 
-$VulkanResult = Invoke-BoundedProcess -FilePath $Executable -Arguments @("--vulkan-render-smoke", "--frame-lifecycle-telemetry-smoke", "--renderer-capability-smoke", "--color-pipeline-settings-smoke", "--scene-raster-preparation-smoke", "--scene-viewport-render-graph-smoke", "--vulkan-rhi-core-smoke", "--vulkan-rhi-indexed-draw-smoke", "--vulkan-scene-viewport-raster-smoke", "--rhi-buffer-transition-smoke", "--rhi-completion-smoke", "--rhi-timestamp-query-smoke", "--rhi-queue-dependency-smoke", "--rhi-buffer-ownership-smoke", "--rhi-texture-ownership-smoke", "--rhi-resource-ownership-smoke", "--rhi-resource-state-smoke", "--rhi-texture-upload-smoke", "--rhi-sampled-table-smoke", "--rhi-fixed-structured-buffer-smoke", "--render-graph-execution-smoke") -Label "Editor Vulkan render smoke" -TimeoutSeconds $ChildTimeoutSeconds
+$VulkanResult = Invoke-VulkanSmoke -FilePath $Executable -Arguments @("--vulkan-render-smoke", "--frame-lifecycle-telemetry-smoke", "--renderer-capability-smoke", "--color-pipeline-settings-smoke", "--scene-raster-preparation-smoke", "--scene-viewport-render-graph-smoke", "--vulkan-rhi-core-smoke", "--vulkan-rhi-indexed-draw-smoke", "--vulkan-scene-viewport-raster-smoke", "--rhi-buffer-transition-smoke", "--rhi-completion-smoke", "--rhi-timestamp-query-smoke", "--rhi-queue-dependency-smoke", "--rhi-buffer-ownership-smoke", "--rhi-texture-ownership-smoke", "--rhi-resource-ownership-smoke", "--rhi-resource-state-smoke", "--rhi-texture-upload-smoke", "--rhi-sampled-table-smoke", "--rhi-fixed-structured-buffer-smoke", "--render-graph-execution-smoke") -Label "Editor Vulkan render smoke" -TimeoutSeconds $ChildTimeoutSeconds
 $Output = $VulkanLog = $VulkanResult.Output
 if ($VulkanResult.TimedOut) {
     throw "Vulkan render smoke timed out after $ChildTimeoutSeconds seconds."
@@ -33,7 +35,14 @@ if ($VulkanResult.ExitCode -ne 0) {
     throw "Vulkan render smoke failed with exit code $($VulkanResult.ExitCode)."
 }
 
-$SurfaceResult = Invoke-BoundedProcess -FilePath $Executable -Arguments @("--vulkan-render-smoke", "--vulkan-scene-viewport-raster-smoke", "--scene-surface-basis-material-id-smoke") -Label "Dedicated Vulkan surface-basis smoke" -TimeoutSeconds $ChildTimeoutSeconds
+$DetachedResult = Invoke-VulkanSmoke -FilePath $Executable -Arguments @("--vulkan-render-smoke", "--ui-viewports", "--ui-viewport-smoke") -Label "Editor Vulkan detached-window smoke" -TimeoutSeconds $ChildTimeoutSeconds
+if ($DetachedResult.TimedOut -or $DetachedResult.ExitCode -ne 0) { throw "Vulkan detached-window smoke failed." }
+$DetachedLog = $DetachedResult.Output -join "`n"
+foreach ($Marker in @("UiViewportsV1 backend=Vulkan viewport=\d+ created", "UiViewportsV1 backend=Vulkan viewport=\d+ destroyed", "Vulkan swapchain recreated after window resize", "Renderer shutdown")) {
+    if ($DetachedLog -notmatch $Marker) { throw "Vulkan detached-window smoke did not emit required marker: $Marker" }
+}
+
+$SurfaceResult = Invoke-VulkanSmoke -FilePath $Executable -Arguments @("--vulkan-render-smoke", "--vulkan-scene-viewport-raster-smoke", "--scene-surface-basis-material-id-smoke") -Label "Dedicated Vulkan surface-basis smoke" -TimeoutSeconds $ChildTimeoutSeconds
 if ($SurfaceResult.TimedOut -or $SurfaceResult.ExitCode -ne 0) {
     throw "Dedicated Vulkan surface-basis smoke failed."
 }
@@ -43,7 +52,7 @@ if (($SurfaceLog -notmatch 'SceneSurfaceBasisMaterialIdV1 backend=Vulkan invocat
     throw "Dedicated Vulkan surface-basis smoke did not prove oblique normal transformation and material-ID readback."
 }
 
-$PbrResult = Invoke-BoundedProcess -FilePath $Executable -Arguments @("--vulkan-render-smoke", "--vulkan-scene-viewport-raster-smoke", "--scene-basic-pbr-material-id-smoke") -Label "Dedicated Vulkan basic-PBR smoke" -TimeoutSeconds $ChildTimeoutSeconds
+$PbrResult = Invoke-VulkanSmoke -FilePath $Executable -Arguments @("--vulkan-render-smoke", "--vulkan-scene-viewport-raster-smoke", "--scene-basic-pbr-material-id-smoke") -Label "Dedicated Vulkan basic-PBR smoke" -TimeoutSeconds $ChildTimeoutSeconds
 if ($PbrResult.TimedOut -or $PbrResult.ExitCode -ne 0) {
     throw "Dedicated Vulkan basic-PBR smoke failed."
 }
@@ -52,7 +61,7 @@ if ($PbrLog -notmatch 'SceneBasicPbrMaterialIdV2 backend=Vulkan productionPSMain
     throw "Dedicated Vulkan basic-PBR smoke did not prove the production BRDF/material-ID contract."
 }
 
-$DirectLightResult = Invoke-BoundedProcess -FilePath $Executable -Arguments @("--vulkan-render-smoke", "--vulkan-scene-viewport-raster-smoke", "--scene-photometric-direct-light-smoke") -Label "Dedicated Vulkan photometric direct-light smoke" -TimeoutSeconds $ChildTimeoutSeconds
+$DirectLightResult = Invoke-VulkanSmoke -FilePath $Executable -Arguments @("--vulkan-render-smoke", "--vulkan-scene-viewport-raster-smoke", "--scene-photometric-direct-light-smoke") -Label "Dedicated Vulkan photometric direct-light smoke" -TimeoutSeconds $ChildTimeoutSeconds
 if ($DirectLightResult.TimedOut -or $DirectLightResult.ExitCode -ne 0) {
     throw "Dedicated Vulkan photometric direct-light smoke failed."
 }
@@ -61,7 +70,7 @@ if ($DirectLightLog -notmatch 'ScenePhotometricDirectLightingV1 backend=Vulkan p
     throw "Dedicated Vulkan photometric direct-light smoke did not prove production directional/point/spot evaluation."
 }
 
-$ShadowResult = Invoke-BoundedProcess -FilePath $Executable -Arguments @("--vulkan-render-smoke", "--vulkan-scene-viewport-raster-smoke", "--scene-shadow-map-smoke") -Label "Dedicated Vulkan shadow-map smoke" -TimeoutSeconds $ChildTimeoutSeconds
+$ShadowResult = Invoke-VulkanSmoke -FilePath $Executable -Arguments @("--vulkan-render-smoke", "--vulkan-scene-viewport-raster-smoke", "--scene-shadow-map-smoke") -Label "Dedicated Vulkan shadow-map smoke" -TimeoutSeconds $ChildTimeoutSeconds
 if ($ShadowResult.TimedOut -or $ShadowResult.ExitCode -ne 0) {
     throw "Dedicated Vulkan shadow-map smoke failed."
 }
@@ -70,7 +79,7 @@ if ($ShadowLog -notmatch 'SceneShadowMapVisualV1 backend=Vulkan fixture=receiver
     throw "Dedicated Vulkan shadow-map smoke did not prove final-color shadow response."
 }
 
-$SkyResult = Invoke-BoundedProcess -FilePath $Executable -Arguments @("--vulkan-render-smoke", "--vulkan-scene-viewport-raster-smoke", "--scene-sky-atmosphere-smoke") -Label "Dedicated Vulkan sky-atmosphere smoke" -TimeoutSeconds $ChildTimeoutSeconds
+$SkyResult = Invoke-VulkanSmoke -FilePath $Executable -Arguments @("--vulkan-render-smoke", "--vulkan-scene-viewport-raster-smoke", "--scene-sky-atmosphere-smoke") -Label "Dedicated Vulkan sky-atmosphere smoke" -TimeoutSeconds $ChildTimeoutSeconds
 if ($SkyResult.TimedOut -or $SkyResult.ExitCode -ne 0) {
     throw "Dedicated Vulkan sky-atmosphere smoke failed."
 }
@@ -79,7 +88,7 @@ if ($SkyLog -notmatch 'SceneSkyAtmosphereVisualV1 backend=Vulkan model=Preetham1
     throw "Dedicated Vulkan sky-atmosphere smoke did not prove finite production sky, sun disk, ground response, and resize survival."
 }
 
-$PayloadResult = Invoke-BoundedProcess -FilePath $Executable -Arguments @("--vulkan-render-smoke", "--vulkan-scene-viewport-raster-smoke", "--scene-light-payload-smoke") -Label "Dedicated Vulkan light-payload smoke" -TimeoutSeconds $ChildTimeoutSeconds
+$PayloadResult = Invoke-VulkanSmoke -FilePath $Executable -Arguments @("--vulkan-render-smoke", "--vulkan-scene-viewport-raster-smoke", "--scene-light-payload-smoke") -Label "Dedicated Vulkan light-payload smoke" -TimeoutSeconds $ChildTimeoutSeconds
 if ($PayloadResult.TimedOut -or $PayloadResult.ExitCode -ne 0) {
     throw "Dedicated Vulkan light-payload smoke failed."
 }
@@ -89,7 +98,7 @@ if ($PayloadLog -notmatch 'SceneLightPayloadV3 backend=Vulkan layout=versioned-u
 }
 
 foreach ($Candidate in @("inter-frame", "submission-gate")) {
-    $PacingResult = Invoke-BoundedProcess -FilePath $Executable -Arguments @("--vulkan-render-smoke", "--smooth-frametime-candidate-smoke", "--smooth-frametime-candidate=$Candidate", "--smooth-frametime-target-fps=5") -Label "Vulkan Smooth Frametime $Candidate" -TimeoutSeconds $ChildTimeoutSeconds
+    $PacingResult = Invoke-VulkanSmoke -FilePath $Executable -Arguments @("--vulkan-render-smoke", "--smooth-frametime-candidate-smoke", "--smooth-frametime-candidate=$Candidate", "--smooth-frametime-target-fps=5") -Label "Vulkan Smooth Frametime $Candidate" -TimeoutSeconds $ChildTimeoutSeconds
     if ($PacingResult.TimedOut -or $PacingResult.ExitCode -ne 0) { throw "Vulkan Smooth Frametime $Candidate smoke failed." }
     $PacingLog = $PacingResult.Output -join "`n"
     $CandidateMarker = if ($Candidate -eq "inter-frame") { "InterFrame" } else { "SubmissionGate" }
@@ -98,7 +107,7 @@ foreach ($Candidate in @("inter-frame", "submission-gate")) {
 }
 
 foreach ($TargetChange in @(@{ Name = "below"; NewTarget = 10 }, @{ Name = "above"; NewTarget = 1000 })) {
-    $ChangeResult = Invoke-BoundedProcess -FilePath $Executable -Arguments @("--vulkan-render-smoke", "--smooth-frametime-candidate-smoke", "--smooth-frametime-target-change-smoke", "--smooth-frametime-candidate=inter-frame", "--smooth-frametime-target-fps=5", "--smooth-frametime-target-change-fps=$($TargetChange.NewTarget)") -Label "Vulkan Smooth Frametime target change $($TargetChange.Name)" -TimeoutSeconds $ChildTimeoutSeconds
+    $ChangeResult = Invoke-VulkanSmoke -FilePath $Executable -Arguments @("--vulkan-render-smoke", "--smooth-frametime-candidate-smoke", "--smooth-frametime-target-change-smoke", "--smooth-frametime-candidate=inter-frame", "--smooth-frametime-target-fps=5", "--smooth-frametime-target-change-fps=$($TargetChange.NewTarget)") -Label "Vulkan Smooth Frametime target change $($TargetChange.Name)" -TimeoutSeconds $ChildTimeoutSeconds
     if ($ChangeResult.TimedOut -or $ChangeResult.ExitCode -ne 0) { throw "Vulkan Smooth Frametime target-change $($TargetChange.Name) smoke failed." }
     $ChangeLog = $ChangeResult.Output -join "`n"
     if (($ChangeLog -notmatch "SmoothFrametimeTargetChangeV1 state=published oldTargetFps=5") -or ($ChangeLog -notmatch "newTargetFps=$($TargetChange.NewTarget).+firstControlPoint=next-valid-frame-boundary") -or ($ChangeLog -notmatch "targetChange=applied.+newTargetFps=$($TargetChange.NewTarget)")) { throw "Vulkan target-change smoke did not prove the live policy transition for $($TargetChange.Name)." }
@@ -110,7 +119,7 @@ foreach ($TargetChange in @(@{ Name = "below"; NewTarget = 10 }, @{ Name = "abov
     }
 }
 
-$InlineRecordingResult = Invoke-BoundedProcess -FilePath $Executable -Arguments @("--vulkan-render-smoke", "--scene-raster-preparation-smoke", "--scene-viewport-render-graph-smoke", "--frame-task-single-thread") -Label "Editor Vulkan inline recording smoke" -TimeoutSeconds $ChildTimeoutSeconds
+$InlineRecordingResult = Invoke-VulkanSmoke -FilePath $Executable -Arguments @("--vulkan-render-smoke", "--scene-raster-preparation-smoke", "--scene-viewport-render-graph-smoke", "--frame-task-single-thread") -Label "Editor Vulkan inline recording smoke" -TimeoutSeconds $ChildTimeoutSeconds
 $InlineRecordingLog = $InlineRecordingResult.Output
 if ($InlineRecordingResult.TimedOut) {
     throw "Vulkan inline recording smoke timed out after $ChildTimeoutSeconds seconds."
@@ -186,7 +195,7 @@ $RequiredMarkers = @(
 )
 
 $JoinedLog = $VulkanLog -join "`n"
-$PresentationResult = Invoke-BoundedProcess -FilePath $Executable -Arguments @("--renderer-vulkan", "--presentation-policy-smoke") -Label "Editor Vulkan presentation-policy smoke" -TimeoutSeconds $ChildTimeoutSeconds
+$PresentationResult = Invoke-VulkanSmoke -FilePath $Executable -Arguments @("--renderer-vulkan", "--presentation-policy-smoke") -Label "Editor Vulkan presentation-policy smoke" -TimeoutSeconds $ChildTimeoutSeconds
 if ($PresentationResult.TimedOut -or $PresentationResult.ExitCode -ne 0) { throw "Vulkan presentation-policy smoke failed." }
 $PresentationLog = $PresentationResult.Output -join "`n"
 if ($PresentationLog -notmatch 'PresentationPolicySmokeV1 state=tearing-resolved requested=TearingAllowed\s+capability=(?:immediate-supported|immediate-unsupported|fifo-required-by-vulkan)\s+actual=Vulkan(?:Immediate|Fifo)\s+fallback=.*?\s+generation=\d+\s+effectiveFrame=\d+' -or
@@ -277,5 +286,6 @@ if ($JoinedLog -notmatch 'VulkanSceneOutputHandoffV1 producer=pass outputGenerat
 
 Write-Host "Vulkan render smoke passed: $Configuration ($Action)"
 } finally {
+    Restore-VulkanValidation
     Restore-EditorState $Root
 }
