@@ -4039,6 +4039,8 @@ float4 PSVertexStrideSmoke(RHIVertexStrideOutput input) : SV_Target0
                 || directLightingProbeRequested || shadowMapProbeRequested
                 || skyAtmosphereProbeRequested || debugVisualizationProbeRequested)
             || (firstRaster && m_VulkanSceneRenderer->ReadbackColor(firstDedicatedReadback));
+        // As PrepareViewportTexture does before a new size: a busy GPU can still be drawing the first one.
+        m_VulkanContext->WaitIdle();
         const bool resizedRaster = firstRaster && firstDedicatedRetired
             && m_VulkanSceneRenderer->RenderCurrentSnapshot(
                 secondWidth, secondHeight, background);
