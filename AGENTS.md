@@ -130,7 +130,7 @@ These rules apply to every agent. Tool names, models, and usage meters differ pe
 - Fetch and compare with `origin/main` before starting work: this repository is developed on more than one PC.
 - Never run two native graphics processes on one display GPU at once. Preflight VRAM first, and treat allocation or device-creation failure as stop-and-diagnose; see [Shared Display GPU](Docs/AGENT_OPERATIONS.md#shared-display-gpu).
 - On Linux, open the Editor only through `Scripts/LaunchHeadedEditor.sh` ([details](Docs/AGENT_OPERATIONS.md#linux-workstation)). Change live Editor state through typed commands, not synthetic input, and do not build or test while the user has the Editor open ([details](Docs/AGENT_OPERATIONS.md#live-editor-state-and-tests)).
-- The user works on this PC. An automated run must never take keyboard focus or cover the user's window; do not launch one that does.
+- The user works on this PC. An automated run must never take keyboard focus or cover the user's window; do not launch one that does. While the user plays a game or is in VR, launch nothing that uses the GPU, build at below-normal priority, and discard timings taken meanwhile.
 
 ### Delegation
 
