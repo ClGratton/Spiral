@@ -5,7 +5,9 @@ param(
     [string]$Editor = "",
     [string]$OutputDirectory = "output/recovery",
     [int]$LargeEntityCount = 10000,
-    [int]$IntervalSeconds = 5
+    [int]$IntervalSeconds = 5,
+    # Run before each Editor; exit code 0 means the GPU is free.
+    [string]$GpuWait = ""
 )
 
 $ErrorActionPreference = "Stop"
@@ -22,34 +24,21 @@ $Settings = Join-Path $Root "output/editor/engine-settings.spiralsettings"
 $SavedSettings = if (Test-Path $Settings) { [System.IO.File]::ReadAllBytes($Settings) } else { $null }
 $Results = [System.Collections.Generic.List[string]]::new()
 
-function Invoke-Editor([string]$Name, [string[]]$Arguments, [int]$KillAfterMilliseconds = 0) {
-    # One graphics process at a time on this computer.
-    while (Get-Process Editor -ErrorAction SilentlyContinue) { Start-Sleep -Milliseconds 500 }
-    $Killer = $null
-    if ($KillAfterMilliseconds) {
-        # Only the Editor that this script starts: same program, this process as its parent.
-        $Killer = Start-ThreadJob -ArgumentList $Editor, $PID, $KillAfterMilliseconds -ScriptBlock {
-            param($Path, $Parent, $Delay)
-            do {
-                Start-Sleep -Milliseconds 50
-                $Target = Get-Process Editor -ErrorAction SilentlyContinue |
-                    Where-Object { $_.Path -eq $Path -and $_.Parent.Id -eq $Parent } | Select-Object -First 1
-            } until ($Target)
-            Start-Sleep -Milliseconds $Delay
-            Stop-Process -Id $Target.Id -Force
-        }
-    }
-    try {
-        $Run = Invoke-BoundedProcess -FilePath $Editor -Label $Name -TimeoutSeconds 180 `
-            -Arguments (@("--project=$Project", "--editor-recovery-root=$(Join-Path $Work 'Copies')") + $Arguments) 6>$null
-    } finally {
-        if ($Killer) { Remove-Job $Killer -Force }
-    }
+function Invoke-Editor([string]$Name, [string[]]$Arguments) {
+    Wait-Gpu
+    $Run = Invoke-BoundedProcess -FilePath $Editor -Label $Name -TimeoutSeconds 180 `
+        -Arguments (@("--project=$Project", "--editor-recovery-root=$(Join-Path $Work 'Copies')") + $Arguments) 6>$null
     $Run.Output | Out-File -Encoding utf8 (Join-Path $Output "$Name.log")
-    if ($Run.TimedOut -or ($Run.ExitCode -eq 0) -eq [bool]$KillAfterMilliseconds) {
+    if ($Run.TimedOut -or $Run.ExitCode -ne 0) {
         throw "$Name ended with exit code $($Run.ExitCode), timed out: $($Run.TimedOut); see $Output/$Name.log"
     }
     return $Run.Output
+}
+
+# One graphics process at a time on this computer.
+function Wait-Gpu {
+    if ($GpuWait) { do { pwsh -NoProfile -File $GpuWait -Minutes 5 | Out-Host } while ($LASTEXITCODE -ne 0) }
+    while (Get-Process Editor -ErrorAction SilentlyContinue) { Start-Sleep -Milliseconds 500 }
 }
 
 function Get-ProjectHashes {
@@ -67,15 +56,41 @@ function Get-Answer([string[]]$Lines) {
     return $Line.Matches[0].Groups
 }
 
-function Invoke-KilledEdit([string]$Name, [int]$Entities) {
-    # A new moment each time, so that some runs end in the middle of a write.
-    $Delay = Get-Random -Minimum 13000 -Maximum 22000
-    $Lines = Invoke-Editor $Name @("--editor-recovery-test=edit:$Entities") $Delay
+# Kills the Editor once it has edited more than ten times and, unless the copy is off, has
+# written one. The wait after that is longer than the work that may be lost, so a writer that
+# stops after its first copy is noticed, and random, so that some runs end during a write.
+function Invoke-KilledEdit([string]$Name, [int]$Entities, [bool]$Copies = $true) {
+    Wait-Gpu
+    $Log = Join-Path $Output "$Name.log"
+    Remove-Item -LiteralPath $Log -ErrorAction Ignore
+    $Arguments = @("--project=$Project", "--editor-recovery-root=$(Join-Path $Work 'Copies')",
+        "--editor-recovery-test=edit:$Entities") | ForEach-Object { "`"$_`"" }
+    $SavedBackground = $env:GE_BACKGROUND_WINDOW
+    $env:GE_BACKGROUND_WINDOW = "1" # the window never takes focus
+    $Process = $null
+    try {
+        $Process = Start-Process -FilePath $Editor -ArgumentList $Arguments -PassThru -NoNewWindow `
+            -RedirectStandardOutput $Log -RedirectStandardError "$Log.err"
+        $Deadline = (Get-Date).AddSeconds(180)
+        do {
+            Start-Sleep -Milliseconds 100
+            Assert-That (!$Process.HasExited -and (Get-Date) -lt $Deadline) "$Name ended or stalled before it had edited"
+        } until (@(Select-String -Path $Log -Pattern "RecoveryTestV1 edit=").Count -gt 10 `
+                -and (!$Copies -or (Select-String -Path $Log -Pattern "RecoveryTestV1 write" -Quiet)))
+        $Delay = Get-Random -Minimum ($IntervalSeconds * 1000 + 4000) -Maximum ($IntervalSeconds * 2000 + 4000)
+        Start-Sleep -Milliseconds $Delay
+        Assert-That (!$Process.HasExited) "$Name ended by itself"
+        Stop-Process -Id $Process.Id -Force
+        $Process.WaitForExit()
+    } finally {
+        if ($Process -and !$Process.HasExited) { Stop-Process -Id $Process.Id -Force; $Process.WaitForExit() }
+        $env:GE_BACKGROUND_WINDOW = $SavedBackground
+    }
+    $Lines = @(Get-Content -LiteralPath $Log)
     $Edits = [ordered]@{}
-    foreach ($Match in ($Lines | Select-String "RecoveryTestV1 edit=(\d+) unixMs=(\d+)").Matches) {
+    foreach ($Match in ($Lines | Select-String "RecoveryTestV1 edit=(\d+) unixMs=(\d{13})").Matches) {
         $Edits[$Match.Groups[1].Value] = [long]$Match.Groups[2].Value
     }
-    Assert-That ($Edits.Count -gt 10) "$Name was killed before it had edited"
     foreach ($Line in $Lines | Select-String "RecoveryTestV1 write" | Select-Object -Last 2) { $Results.Add("$Name $($Line.Line)") }
     return @{ Edits = $Edits; Last = [long]($Edits.Values | Select-Object -Last 1); Delay = $Delay }
 }
@@ -119,7 +134,7 @@ try {
             "$($Case.Name): the counter's name and position differ"
         $Answer = Get-Answer (Invoke-Editor "$($Case.Name)-after-save" @("--editor-recovery-test=expect-none"))
         Assert-That ($Answer[1].Value -eq "not-asked" -and $Answer[2].Value -eq $Counter) "$($Case.Name): asked again after the save"
-        $Results.Add("$($Case.Name) entities=$($Case.Entities) killedAfterMs=$($Killed.Delay) edits=$($Killed.Edits.Count) recovered=$Counter lostMs=$Lost")
+        $Results.Add("$($Case.Name) entities=$($Case.Entities) killedMsAfterReady=$($Killed.Delay) edits=$($Killed.Edits.Count) recovered=$Counter lostMs=$Lost")
     }
 
     $Before = Get-ProjectHashes
@@ -131,7 +146,7 @@ try {
 
     # Without the recovery copy the same kill loses the work: the checks above can fail.
     Set-Interval 0
-    Invoke-KilledEdit "off-killed" 20 | Out-Null
+    Invoke-KilledEdit "off-killed" 20 $false | Out-Null
     $Answer = Get-Answer (Invoke-Editor "off-after" @("--editor-recovery-test=accept"))
     Assert-That ($Answer[1].Value -eq "not-asked" -and (Get-ProjectHashes) -eq $Before) "Off still kept a copy"
 

@@ -129,7 +129,8 @@ namespace EditorRecovery
         std::string problem;
         if (!lock || !Engine::WriteFileAtomically(note, Engine::PathToUtf8(folder), problem))
             return {};
-        return std::shared_ptr<void>(nullptr, [lock, note, folder](void*)
+        // Not null, so that a caller can tell that the note exists.
+        return std::shared_ptr<void>(lock.get(), [lock, note, folder](void*)
         {
             std::error_code ignored;
             if (!fs::exists(fs::symlink_status(folder, ignored)))

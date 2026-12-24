@@ -467,6 +467,14 @@ bool EditorLayer::StartSaveAs(const std::string& name, const fs::path& location,
     job->RecoveryRoot = m_Recovery.Root();
     job->Note = EditorRecovery::NotePartialCopy(job->RecoveryRoot, staging);
     job->Release = m_SaveAsRelease;
+    // Saving matters more than the clean-up: go on, and say what a killed Editor would leave.
+    if (!job->Note)
+    {
+        const std::string message = "Save As could not note its temporary folder for clean-up. If the Editor ends "
+            "while copying, delete it by hand: " + Engine::PathToUtf8(staging);
+        Engine::Log::Warn(message);
+        m_ConsoleLines.push_back(message);
+    }
     const auto fail = [&](std::string message)
     {
         error = std::move(message);

@@ -295,6 +295,7 @@ namespace SpiralTests
         NotePartialCopy(notes, misnamed);
         const std::shared_ptr<void> running = NotePartialCopy(notes, claimed);
         test.Expect(running != nullptr, "the folder was not written down");
+        test.Expect(!NotePartialCopy(outside / "deep" / "file.bin", abandoned), "an unwritable note was claimed");
         RemoveAbandonedCopies(notes, {});
         test.Expect(!fs::exists(abandoned), "the abandoned copy is still there");
         for (const fs::path& folder : { claimed, unnoted, misnamed, outside })
