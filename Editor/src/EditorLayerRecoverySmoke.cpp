@@ -302,6 +302,8 @@ void EditorLayer::RunRecoverySmoke()
 
     // Cancel, Escape and closing the window while the copy is half done: everything on the
     // disk is as before, including the project that would have been replaced.
+    for (const char* name : { "a.txt", "b.txt", "c.txt", "d.txt" }) // something for the thread to copy
+        std::ofstream(copied / name) << name;
     create("Unsaved While Copying");
     const auto untouched = ReadTree(fixture);
     Engine::Application& application = Engine::Application::Get();
