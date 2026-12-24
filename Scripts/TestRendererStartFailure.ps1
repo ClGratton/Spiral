@@ -60,7 +60,15 @@ function Get-PersonCase([string]$First, [string]$Program) {
         @{ Name = "named-$Step"; Arguments = @($Smoke, $ApiFlags[$First], "--renderer-fail-at=$Step"); Tries = 1; Step = $Step
             Reason = "Stopped: Renderer start failed on purpose at: $Step" }
     }
+    # A step that throws: the reason of the first API must not get lost here either.
+    @{ Name = "nothing-starts-throw"; Arguments = @($Smoke, "--renderer-fail-at=throw-check"); Tries = 2; Step = "check"
+        Reason = "$($ApiNames[$First]) could not start: Renderer start failed on purpose at: check. $($ApiNames[$Other]) could not start: Renderer start failed on purpose at: check" }
     if ($Program -ne "Editor") { return }
+    @{ Name = "nothing-starts-throw-presentation"; Arguments = @($Smoke, "--renderer-fail-at=throw-presentation"); Tries = 2; Step = "presentation"
+        Reason = "$($ApiNames[$First]) could not start: Renderer start failed on purpose at: presentation. $($ApiNames[$Other]) could not start: Renderer start failed on purpose at: presentation" }
+    # The first API ran up to its presentation, so it had given its name to the crash report.
+    @{ Name = "second-start-crash"; Arguments = @($Smoke, "--renderer-fail-at=presentation@$First,crash@$Other"); Tries = 2; Step = "presentation"
+        Reason = "Fatal signal. Crash report: "; Crash = $true; ReportHolds = "Application: Spiral Editor\s*\n" }
     if ($First -eq "Vulkan") {
         # Not on purpose: the loader really finds no driver.
         @{ Name = "fallback-no-driver"; Arguments = @($Smoke); Runs = $Other; Why = "No installed Vulkan driver can draw into a window"; NoVulkanDriver = $true }
@@ -101,6 +109,7 @@ function Get-PersonProblem($Case, [string]$First, [string]$Program, [string[]]$L
     $Shown = @($Lines -match "RendererStartFallbackNoticeV1 state=shown failed=$($ApiNames[$First]) running=$($ApiNames[$Other]) active=NVRHI $Other reason=$Why")
     $Closed = @($Lines -match "RendererStartFallbackNoticeV1 state=closed")
     if ($Shown.Count -ne 1) { return "the notice is not shown" }
+    if (@($Lines -match "Destroyed GLFW window: ")[-1] -notmatch " - running on $($ApiNames[$Other])$") { return "the window title does not name the API that runs" }
     # Only a click closes it, and then it stays closed.
     if ($Closed.Count -ne [int]!$Case["Draws"]) { return "the notice was closed $($Closed.Count) times" }
     if (!$Case["Draws"]) { return }

@@ -39,7 +39,9 @@ std::string EditorLayer::ProjectLabel() const
 void EditorLayer::UpdateWindowTitle()
 {
     Engine::Application& application = Engine::Application::Get();
-    const std::string title = ProjectLabel() + " - " + application.GetSpecification().Window.Title;
+    std::string title = ProjectLabel() + " - " + application.GetSpecification().Window.Title;
+    if (const Engine::RendererStartFallback* fallback = Engine::Renderer::GetStartFallback())
+        title += std::string(" - running on ") + fallback->RunningName;
     if (application.GetWindow().GetTitle() != title)
         application.GetWindow().SetTitle(title);
 }

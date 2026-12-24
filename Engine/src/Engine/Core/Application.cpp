@@ -365,6 +365,8 @@ namespace Engine
             m_Window = Window::Create(m_Specification.Window);
             m_Window->SetEventCallback(GE_BIND_EVENT_FN(Application::OnEvent));
 
+            // Until an API runs, a crash report must not name the one that failed before it.
+            CrashHandler::SetApplicationName(m_Specification.Name);
             Renderer::Initialize();
             CrashHandler::SetApplicationName(m_Specification.Name + " (" + Renderer::GetActiveBackendName() + ")");
         }

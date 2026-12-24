@@ -65,15 +65,20 @@ namespace Engine
         };
 
         // --renderer-fail-at=device|check|presentation breaks that step of the start on
-        // purpose, after it did its real work, and crash or presentation-crash makes a real
+        // purpose, with "throw-" before the step by an exception instead of a logged reason, after it did its real work, and crash or presentation-crash makes a real
         // one, so Scripts/TestRendererStartFailure.ps1 can prove how the engine stops. A comma
         // separates steps, and "device@Vulkan" breaks the step for that API only.
         bool FailsOnPurpose(std::string_view step, RHI::Backend api)
         {
             const std::string steps = "," + std::string(Application::Get().GetSpecification().CommandLineArgs.GetOptionValue("--renderer-fail-at")) + ",";
-            const std::string wanted = "," + std::string(step);
-            if (steps.find(wanted + ",") == std::string::npos
-                && steps.find(wanted + (api == RHI::Backend::NVRHIVulkan ? "@Vulkan," : "@D3D12,")) == std::string::npos)
+            const auto named = [&](const std::string& wanted)
+            {
+                return steps.find(wanted + ",") != std::string::npos
+                    || steps.find(wanted + (api == RHI::Backend::NVRHIVulkan ? "@Vulkan," : "@D3D12,")) != std::string::npos;
+            };
+            if (named(",throw-" + std::string(step)))
+                throw std::runtime_error("Renderer start failed on purpose at: " + std::string(step));
+            if (!named("," + std::string(step)))
                 return false;
             Log::Error("Renderer start failed on purpose at: ", step);
             return true;

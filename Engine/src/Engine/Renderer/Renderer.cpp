@@ -286,6 +286,24 @@ namespace Engine
                     + ". " + s_StartFallback->RunningName + " could not start: " + s_StartFailure;
         }
 
+        // Runs one step of the start. Its reason, logged or thrown, ends in s_StartFailure.
+        template <typename Step>
+        bool RunStartStep(Step&& step)
+        {
+            try
+            {
+                const StartFailureCapture capture;
+                if (step())
+                    return true;
+            }
+            catch (const std::exception& failure)
+            {
+                s_StartFailure = failure.what();
+            }
+            NoteFailedStart();
+            return false;
+        }
+
         double ToMilliseconds(Clock::duration duration)
         {
             return static_cast<double>(std::chrono::duration_cast<std::chrono::microseconds>(duration).count()) / 1000.0;
@@ -508,11 +526,9 @@ namespace Engine
             NVRHIRenderBackend* backendPtr = backend.get();
             backendPtr->SetRequestedBackend(*s_StartingApi);
             s_Backend = std::move(backend);
-            const bool started = [] { const StartFailureCapture capture; return s_Backend->Initialize(); }();
-            if (!started)
+            if (!RunStartStep([] { return s_Backend->Initialize(); }))
             {
                 s_Backend.reset();
-                NoteFailedStart();
                 throw std::runtime_error(s_StartFailure);
             }
             else
@@ -632,11 +648,10 @@ namespace Engine
             return false;
 
         Window& window = Application::Get().GetWindow();
-        const StartFailureCapture capture;
         s_StartingApi = s_ActiveBackend == RendererBackend::NVRHIVulkan ? RHI::Backend::NVRHIVulkan : RHI::Backend::NVRHID3D12;
-        if (!backend->InitializeImGui(nativeWindow, window.GetWidth(), window.GetHeight()))
+        if (!RunStartStep([&] { return backend->InitializeImGui(nativeWindow, window.GetWidth(), window.GetHeight()); }))
         {
-            NoteFailedStart();
+            backend->ShutdownImGui(); // also after a throw, while the ImGui context still exists
             return false;
         }
         s_StartingApi.reset();
