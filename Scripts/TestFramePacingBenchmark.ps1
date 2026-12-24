@@ -60,7 +60,6 @@ function Invoke-AttachmentCase([ValidateSet("release", "mismatch", "timeout")][s
         "--frame-pacing-benchmark-output=$Artifact", "--frame-pacing-benchmark-attachment-readiness=$Ready",
         "--frame-pacing-benchmark-attachment-release=$Release", "--frame-pacing-benchmark-attachment-timeout-ms=750")
     if ($Backend -eq "Vulkan") { $Args += "--renderer-vulkan" }
-    Wait-VrClosed "Frame pacing benchmark"
     $Process = Start-Process -FilePath $Executable -ArgumentList (($Args | ForEach-Object { if ($_ -match '[\s"]') { '"' + ($_ -replace '"', '\"') + '"' } else { $_ } }) -join ' ') -PassThru -RedirectStandardOutput $Stdout -RedirectStandardError $Stderr
     $OwnedProcessIds = [System.Collections.Generic.HashSet[int]]::new()
     Capture-OwnedProcessTree $Process $OwnedProcessIds
