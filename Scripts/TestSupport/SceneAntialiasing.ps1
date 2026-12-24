@@ -37,6 +37,27 @@ function Measure-SceneAntialiasing($Single, $Multi) {
     return [PSCustomObject]@{ Changed = $Changed; Mixed = $Mixed }
 }
 
+# Pixels on a visible edge of the single-sampled image. The pixels an antialiasing step must
+# change are a share of these, so the demand is the same at every viewport size.
+function Get-SceneEdgePixels($Single) {
+    $W = $Single.Width; $S = $Single.Bytes; $O = $Single.Offset
+    $Edges = 0
+    for ($Y = 1; $Y -lt $Single.Height - 1; ++$Y) {
+        for ($X = 1; $X -lt $W - 1; ++$X) {
+            $I = $O + ($Y * $W + $X) * 4 + 1 # green
+            if ([Math]::Abs([int]$S[$I] - [int]$S[$I + 4]) -gt 16 -or
+                [Math]::Abs([int]$S[$I] - [int]$S[$I + $W * 4]) -gt 16) { ++$Edges }
+        }
+    }
+    return $Edges
+}
+
+# Enough edge pixels changed, and nearly all to a mix of their neighbors.
+function Test-SceneAntialiasing($Edges, [int]$EdgePixels, [double]$Share) {
+    return $EdgePixels -gt 0 -and $Edges.Changed -ge $Share * $EdgePixels -and
+        $Edges.Mixed -ge 0.9 * $Edges.Changed
+}
+
 function Assert-SceneAntialiasing([string]$Editor, [string]$Backend, [string]$CapturePath,
     [int]$TimeoutSeconds, [scriptblock]$Invoke) {
     # Start from an empty default project: earlier smokes leave their own scene state.
@@ -71,10 +92,13 @@ function Assert-SceneAntialiasing([string]$Editor, [string]$Backend, [string]$Ca
         }
         $Captures[$Samples] = Read-SceneCapture $CapturePath
     }
+    $EdgePixels = Get-SceneEdgePixels $Captures[1]
+    # Measured at 532x513 and 850x613 on both backends: 2x changes 0.032 of the edge
+    # pixels, 4x 0.076, CMAA2 after 4x 0.077 and FXAA after 4x 0.053.
     foreach ($Samples in 2, 4) {
         $Edges = Measure-SceneAntialiasing $Captures[1] $Captures[$Samples]
-        Write-Host "$Name Scene at $Samples samples: $($Edges.Changed) changed pixels, $($Edges.Mixed) between their neighbors."
-        if ($Edges.Changed -lt 200 -or $Edges.Mixed -lt 0.9 * $Edges.Changed) {
+        Write-Host "$Name Scene at $Samples samples: $($Edges.Changed) changed pixels, $($Edges.Mixed) between their neighbors, $EdgePixels edge pixels."
+        if (!(Test-SceneAntialiasing $Edges $EdgePixels (0.015 * $Samples))) {
             throw "$Name Scene at $Samples samples did not antialias geometry edges."
         }
     }
@@ -93,7 +117,7 @@ function Assert-SceneAntialiasing([string]$Editor, [string]$Backend, [string]$Ca
         }
         $Edges = Measure-SceneAntialiasing $Captures[4] (Read-SceneCapture $CapturePath)
         Write-Host "$Name Scene with $Cleanup after 4 samples: $($Edges.Changed) changed pixels, $($Edges.Mixed) between their neighbors."
-        if ($Edges.Changed -lt 20 -or $Edges.Mixed -lt 0.9 * $Edges.Changed) {
+        if (!(Test-SceneAntialiasing $Edges $EdgePixels $(if ($Cleanup -eq "cmaa2") { 0.05 } else { 0.035 }))) {
             throw "$Name Scene edges were not cleaned up by $Cleanup."
         }
     }
