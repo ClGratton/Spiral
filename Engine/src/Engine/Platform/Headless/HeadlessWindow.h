@@ -25,6 +25,8 @@ namespace Engine
         const std::string& GetTitle() const override { return m_Specification.Title; }
         bool ShouldClose() const override { return m_ShouldClose; }
         void RequestClose() override { m_ShouldClose = true; }
+        void CancelClose() override { m_ShouldClose = false; }
+        void SetTitle(const std::string& title) override { m_Specification.Title = title; }
         void SetSize(u32 width, u32 height) override { m_Specification.Width = width; m_Specification.Height = height; }
         void SwapBuffers() override {}
         void SetCursorMode(CursorMode mode) override { (void)mode; }

@@ -9,6 +9,7 @@
 #include "History/EditGesture.h"
 #include "History/HistoryNaming.h"
 #include "History/HistoryStore.h"
+#include "UnsavedChanges.h"
 
 #include <Engine.h>
 
@@ -199,6 +200,24 @@ private:
     bool SaveAssetRegistry();
     bool SaveMaterialAsset(Engine::AssetHandle handle);
     bool SaveMaterialAssets();
+    // ---- Unsaved changes (EditorLayerUnsaved.cpp) ----
+    enum class ProjectAction { None, NewProject, OpenProject, Exit };
+    EditorUnsaved::ProjectMark CurrentProjectMark() const;
+    bool HasUnsavedChanges() const;
+    void MarkProjectSaved();
+    std::string ProjectLabel() const;
+    void UpdateWindowTitle();
+    // Runs the action now, or asks first when there are unsaved changes.
+    void RequestProjectAction(ProjectAction action);
+    void PerformProjectAction(ProjectAction action);
+    void DrawUnsavedChangesDialog();
+    void RunUnsavedChangesSmoke();
+    EditorUnsaved::ProjectMark m_SavedMark;
+    ProjectAction m_PendingAction = ProjectAction::None;
+    bool m_OpenUnsavedPrompt = false;
+    std::string m_UnsavedPromptError;
+    bool m_UnsavedPromptPreview = false;
+
     // ---- Undo history (EditorLayerHistory.cpp) ----
     HistoryStoreType& History() { return *m_HistoryStore; }
     const HistoryStoreType& History() const { return *m_HistoryStore; }

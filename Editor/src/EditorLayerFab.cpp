@@ -412,7 +412,10 @@ bool EditorLayer::ReloadCommittedFabProject(std::string& error)
     m_ConsoleLines.emplace_back("Reloading the committed project from disk");
     const bool loaded = LoadProject();
     if (loaded)
+    {
         InstallHistoryBarrier("Import Fab Asset", "Fab import changed the project");
+        MarkProjectSaved(); // the live state is what is on disk
+    }
     else
         error = "the committed project could not be reloaded from disk";
     return loaded;
@@ -450,7 +453,12 @@ bool EditorLayer::AdoptFabImportCommit(std::string& error)
     // Undo barrier: undo snapshots embed the registry and materials, so undoing
     // across this commit would resurrect a registry without the committed assets.
     if (result->Commit.UndoBarrier.ClearUndoRedoHistory)
+    {
+        const bool wasSaved = !HasUnsavedChanges();
         InstallHistoryBarrier("Import Fab Asset", "Fab import changed the project");
+        if (wasSaved)
+            MarkProjectSaved();
+    }
     if (result->AssignmentApplied)
     {
         m_ActiveScene = std::move(assignedScene);

@@ -3,6 +3,7 @@
 #include "EditorHistoryState.h"
 #include "History/HistoryNaming.h"
 #include "History/HistoryStore.h"
+#include "UnsavedChanges.h"
 
 #include <cmath>
 #include <functional>
@@ -473,6 +474,62 @@ namespace SpiralTests
         moreMaterials.MaterialLibrary.Set(extra, Engine::MaterialAsset {});
         check.Expect(EstimateEditorHistoryStateBytes(moreMaterials) >= baseBytes + sizeof(Engine::MaterialAsset),
             "a material in the library adds at least its size");
+        // Unsaved changes: the saved mark against the history position, and the answers.
+        {
+            struct IntAdapter final : IHistoryStateAdapter<int>
+            {
+                bool Restore(const std::shared_ptr<const int>&) override { return true; }
+                Engine::u64 EstimateBytes(const int&) const override { return sizeof(int); }
+                bool Equal(const int& first, const int& second) const override { return first == second; }
+            } adapter;
+            HistoryStore<int> history(adapter, {});
+            history.Reset(MakeHistoryLabel("Open Project", "", HistorySource::System));
+            EditorUnsaved::ProjectMark live;
+            EditorUnsaved::ProjectMark saved;
+            const auto changed = [&]
+            {
+                live.HistoryRevision = history.HeadRevision();
+                return !EditorUnsaved::SameProjectMark(live, saved);
+            };
+            const auto save = [&] { changed(); saved = live; return true; };
+            const auto failedSave = [] { return false; };
+            const auto record = [&](int before, int after)
+            {
+                history.Record(MakeHistoryLabel("Edit", "", HistorySource::User), std::make_shared<const int>(before),
+                    std::make_shared<const int>(after));
+            };
+            save();
+            check.Expect(!changed(), "a just-opened project is saved");
+            record(0, 1);
+            check.Expect(changed(), "an edit is a change");
+            history.Undo();
+            check.Expect(!changed(), "undo back to the saved state is saved");
+            history.Redo();
+            check.Expect(changed(), "redo is a change");
+            check.Expect(!EditorUnsaved::MayProceed(EditorUnsaved::Answer::Save, failedSave) && changed(),
+                "a failed save neither proceeds nor marks saved");
+            check.Expect(!EditorUnsaved::MayProceed(EditorUnsaved::Answer::Cancel, save) && changed(),
+                "Cancel neither proceeds nor saves");
+            check.Expect(EditorUnsaved::MayProceed(EditorUnsaved::Answer::DontSave, save) && changed(),
+                "Don't Save proceeds without saving");
+            check.Expect(EditorUnsaved::MayProceed(EditorUnsaved::Answer::Save, save) && !changed(),
+                "Save saves and proceeds");
+            history.Undo();
+            check.Expect(changed(), "undo past the saved state is a change");
+            history.Redo();
+            history.Undo();
+            record(0, 2);
+            check.Expect(changed(), "a different edit at the saved depth is a change");
+            history.Reset(MakeHistoryLabel("New Project", "", HistorySource::System));
+            check.Expect(changed(), "a new or opened project is unsaved until it is marked");
+            save();
+            live.FramePacing.SmoothTargetFramesPerSecond = 144.0;
+            check.Expect(changed(), "frame pacing is a change");
+            live.FramePacing = saved.FramePacing;
+            live.Presentation = Engine::PresentationPolicy::TearingAllowed;
+            check.Expect(changed(), "presentation policy is a change");
+        }
+
         return check.Ok;
     }
 }
