@@ -145,6 +145,15 @@ std::filesystem::path EditorLayer::ResolveProjectPath(std::string_view path, boo
     return searchLegacyRoots ? Engine::AssetFileSystem::ResolvePath(path) : relative;
 }
 
+// Where a material is written. One below the registry's folder is this project's own: the search
+// would find, and save over, one of the same name that another project left above the program.
+std::filesystem::path EditorLayer::ResolveMaterialForSave(std::string_view path) const
+{
+    const fs::path inside = fs::path(std::string(path)).lexically_normal().lexically_relative(
+        fs::path(m_AssetRegistryPath).lexically_normal().parent_path());
+    return ResolveProjectPath(path, inside.empty() || *inside.begin() == "..");
+}
+
 bool EditorLayer::RefreshManifestDigest()
 {
     std::string digest;

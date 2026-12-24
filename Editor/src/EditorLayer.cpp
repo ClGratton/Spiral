@@ -7790,7 +7790,7 @@ bool EditorLayer::LoadProject()
     {
         prototypeMaterial->Textures.BaseColor = defaultTextureAsset;
         prototypeMaterial->Samplers.BaseColor = Engine::MaterialTextureSampler::LinearWrap;
-        if (!loadedMaterials.Save(prototypeMaterialAsset, ResolveProjectPath(prototypeMaterialPath.string(), true)))
+        if (!loadedMaterials.Save(prototypeMaterialAsset, ResolveProjectPath(prototypeMaterialPath.string(), false)))
         {
             Engine::Log::Error("Could not upgrade the prototype material with its default texture");
             return false;
@@ -7968,7 +7968,7 @@ bool EditorLayer::SaveMaterialAsset(Engine::AssetHandle handle)
         return false;
     }
 
-    const std::filesystem::path path = ResolveProjectPath(metadata->SourcePath, true);
+    const std::filesystem::path path = ResolveMaterialForSave(metadata->SourcePath);
     const bool saved = m_MaterialLibrary.Save(handle, path);
     if (saved)
     {
@@ -7993,7 +7993,7 @@ bool EditorLayer::SaveMaterialAssets()
         if (metadata.Type == Engine::AssetType::Material && m_MaterialLibrary.Get(metadata.Handle)
             && !Engine::IsImmutableMaterialAsset(metadata))
         {
-            const std::filesystem::path path = ResolveProjectPath(metadata.SourcePath, true);
+            const std::filesystem::path path = ResolveMaterialForSave(metadata.SourcePath);
             if (!m_MaterialLibrary.Save(metadata.Handle, path))
             {
                 Engine::Log::Error("Material save failed: ", metadata.SourcePath);

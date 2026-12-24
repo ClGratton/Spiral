@@ -425,6 +425,7 @@ private:
     // 7,000-line EditorLayer.cpp only carries the hook calls.
     void RefreshProjectLocation();
     std::filesystem::path ResolveProjectPath(std::string_view path, bool searchLegacyRoots) const;
+    std::filesystem::path ResolveMaterialForSave(std::string_view path) const;
     bool OpenCommandLineProject(const Engine::ApplicationCommandLineArgs& args);
     void InitializeFabIntegration();
     void ShutdownFabIntegration();
