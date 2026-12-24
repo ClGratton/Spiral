@@ -255,6 +255,21 @@ private:
     bool SaveProjectAs(const std::string& name, const std::filesystem::path& location, std::string& error);
     void OpenSaveAsDialog(ProjectAction after);
     void DrawSaveAsDialog();
+    // SaveProjectAs in two halves, so that the dialog's frames go on while files are copied.
+    struct SaveAsJob;
+    struct SaveAsListing;
+    bool StartSaveAs(const std::string& name, const std::filesystem::path& location, std::string& error);
+    std::optional<bool> FinishSaveAs(std::string& error);
+    void DrawSaveAsProgress();
+    void CancelSaveAs();
+    void ShowSaveAsError(const std::string& problem);
+    // Files copied and to copy.
+    std::pair<std::uint64_t, std::uint64_t> SaveAsFiles() const;
+    // Set while a copy runs: nothing may change the project then.
+    std::shared_ptr<SaveAsJob> m_SaveAs;
+    std::shared_ptr<SaveAsListing> m_SaveAsListing;
+    bool m_CloseAfterSaveAs = false;
+    bool m_HoldSaveAs = false; // tests: the copy waits half way
     std::filesystem::path ResolveAssetSource(std::string_view path) const;
     void RecookMissingModels(Engine::AssetRegistry& registry);
     // Save, or Save As when the project's own file cannot be read.

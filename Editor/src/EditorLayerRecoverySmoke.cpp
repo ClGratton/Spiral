@@ -5,6 +5,7 @@
 
 #include "Engine/Assets/MeshArtifact.h"
 #include "Engine/Core/PathText.h"
+#include "Engine/Events/ApplicationEvent.h"
 
 #include <imgui.h>
 #include <imgui_internal.h>
@@ -21,6 +22,7 @@
 #include <map>
 #include <stdexcept>
 #include <string>
+#include <thread>
 #include <tuple>
 #include <vector>
 
@@ -81,6 +83,11 @@ void EditorLayer::RunRecoverySmoke()
     const auto settle = [&]
     {
         for (int count = 0; count < 3; ++count)
+            frame();
+    };
+    const auto copyDone = [&]
+    {
+        while (m_SaveAs)
             frame();
     };
     const auto open = [](const char* title)
@@ -223,6 +230,7 @@ void EditorLayer::RunRecoverySmoke()
     settle();
     expect(open("Save Project As"), "Save Project As did not open");
     press(ImGuiKey_Enter);
+    copyDone();
     const fs::path copied = fixture / "Recovery-Smoke-Copy";
     expect(!open("Save Project As") && fs::path(m_ProjectPath) == copied / "Recovery-Smoke-Copy.spiralproject"
             && !HasUnsavedChanges() && ReadTree(root) == beforeSaveAs,
@@ -273,6 +281,49 @@ void EditorLayer::RunRecoverySmoke()
     expect(!SaveProjectAs("New", blocked, error) && !error.empty() && m_ProjectPath == openProject && !HasUnsavedChanges(),
         "a failed Save As changed the open project");
 
+    // Cancel, Escape and closing the window while the copy is half done: everything on the
+    // disk is as before, including the project that would have been replaced.
+    create("Unsaved While Copying");
+    const auto untouched = ReadTree(fixture);
+    Engine::Application& application = Engine::Application::Get();
+    const auto copyHalfway = [&](const char* name)
+    {
+        OpenSaveAsDialog(ProjectAction::None);
+        std::fill(m_SaveAsName.begin(), m_SaveAsName.end(), '\0');
+        std::copy_n(name, std::string_view(name).size(), m_SaveAsName.begin());
+        settle();
+        m_HoldSaveAs = true;
+        std::string problem;
+        expect(StartSaveAs(m_SaveAsName.data(), m_SaveAsLocation.data(), problem), "the copy did not start: " + problem);
+        for (int wait = 0; wait < 10000 && (!SaveAsFiles().second || SaveAsFiles().first < SaveAsFiles().second / 2); ++wait)
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        m_HoldSaveAs = false;
+        settle();
+        expect(m_SaveAs && open("Save Project As") && ReadTree(fixture) != untouched, "the copy is not under way");
+    };
+    for (const char* name : { "Cancelled", "Second" })
+    {
+        copyHalfway(name);
+        press(ImGuiKey_Escape);
+        copyDone();
+        frame();
+        expect(!open("Save Project As") && ReadTree(fixture) == untouched && m_ProjectPath == openProject
+                && HasUnsavedChanges(),
+            std::string("cancelling a copy left something behind: ") + name);
+    }
+    copyHalfway("Closed");
+    application.GetWindow().RequestClose();
+    Engine::WindowCloseEvent close;
+    application.OnEvent(close);
+    expect(!application.GetWindow().ShouldClose(), "the window closed in the middle of a copy");
+    copyDone();
+    settle();
+    expect(open("Unsaved Changes") && ReadTree(fixture) == untouched && m_ProjectPath == openProject,
+        "closing the window in the middle of a copy did not cancel it and ask");
+    press(ImGuiKey_Escape);
+    expect(!application.GetWindow().ShouldClose() && m_PendingAction == ProjectAction::None, "Cancel did not keep the Editor open");
+    expect(SaveProject(), "could not save after the cancelled copies");
+
     // A project whose scene is damaged: nothing is written into it, not even the default
     // material that is missing, and the dialogs lead to a new name.
     const fs::path scene = ResolveProjectPath(m_ScenePath, false);
@@ -300,6 +351,7 @@ void EditorLayer::RunRecoverySmoke()
     lostImport.CookedRoot = "Fab/Lost";
     expect(m_AssetRegistry.RegisterAsset(lostImport), "the damaged import could not be set up");
     press(ImGuiKey_Enter);
+    copyDone();
     expect(m_UnreadableProjectPath.empty() && !HasUnsavedChanges() && ReadTree(copied) == damaged
             && fs::path(m_ProjectPath).stem() == "Recovery-Smoke-Copy-Recovered" && LoadProject()
             && m_ActiveScene.FindEntityByName("Kept Under A New Name") && !m_AssetRegistry.GetAsset(lostImport.Handle),
@@ -315,9 +367,6 @@ void EditorLayer::RunRecoverySmoke()
         " saveAs=complete-undo-kept replace=asked-old-kept unreadable=untouched-renamed result=pass");
 }
 
-// Runs inside a real background window. "edit:<entities>" fills the scene, then changes one
-// entity every ten frames until the process is killed; "accept", "decline" and "expect-none"
-// answer the question the next start asks.
 // Save Project As leaves nothing behind. Runs on a copy of a project that already holds an
 // imported package (Scripts/TestEditorSaveAs.ps1): a model with its own buffer and image,
 // an edited material and a file the engine does not know are added, the copy is made, the
@@ -448,6 +497,9 @@ void EditorLayer::RunSaveAsTest(const std::filesystem::path& location)
     Engine::Log::Info("SaveAsTestV1 result=pass");
 }
 
+// Runs inside a real background window. "edit:<entities>" fills the scene, then changes one
+// entity every ten frames until the process is killed; "accept", "decline" and "expect-none"
+// answer the question the next start asks.
 void EditorLayer::RunRecoveryTestFrame()
 {
     if (m_RecoveryTest.empty() || m_FrameCounter < 5)
@@ -458,6 +510,52 @@ void EditorLayer::RunRecoveryTestFrame()
     const double frameMs = m_RecoveryTestFrame.time_since_epoch().count() == 0 ? 0.0
         : std::chrono::duration<double, std::milli>(now - m_RecoveryTestFrame).count();
     m_RecoveryTestFrame = now;
+    // "save-as-dialog" and "save-as-half" hold still for a picture; "save-as-measure" logs
+    // the longest frame while idle, around the dialog and around the copy.
+    if (m_RecoveryTest.starts_with("save-as-"))
+    {
+        const bool measure = m_RecoveryTest == "save-as-measure";
+        const int frame = static_cast<int>(m_FrameCounter);
+        static int opened = 0, started = 0, ended = 0;
+        static double worst = 0.0;
+        static std::chrono::steady_clock::time_point begin;
+        const auto report = [&](const char* phase)
+        {
+            Engine::Log::Info("SaveAsFrameV1 phase=", phase, " longestMs=", worst);
+            worst = 0.0;
+        };
+        worst = std::max(worst, frameMs);
+        if (frame == 60)
+            worst = 0.0; // start-up
+        if (frame == 360)
+        {
+            report("idle");
+            OpenSaveAsDialog(ProjectAction::None);
+            opened = frame;
+        }
+        else if (opened && !started && !m_SaveAsListing && frame > opened + 60 && m_RecoveryTest != "save-as-dialog")
+        {
+            report("dialog");
+            m_HoldSaveAs = m_RecoveryTest == "save-as-half";
+            std::string error;
+            begin = now;
+            if (!StartSaveAs(m_SaveAsName.data(), m_SaveAsLocation.data(), error))
+                Engine::Log::Error("SaveAsFrameV1 failed: ", error);
+            started = frame;
+        }
+        else if (started && !ended && !m_SaveAs)
+            ended = frame;
+        if (measure && ended && frame == ended + 10)
+        {
+            report("copy");
+            Engine::Log::Info("SaveAsFrameV1 copySeconds=", std::chrono::duration<double>(now - begin).count(),
+                " frames=", ended - started, " project=", m_ProjectPath);
+            m_RecoveryTest.clear();
+            m_DiscardOnExit = true;
+            Engine::Application::Get().Close();
+        }
+        return;
+    }
     const auto finish = [this](const char* result)
     {
         size_t counter = 0;

@@ -567,6 +567,9 @@ void EditorLayer::OnAttach()
 
 void EditorLayer::OnDetach()
 {
+    // Cancels a copy that is still running and removes it.
+    m_SaveAs.reset();
+    m_SaveAsListing.reset();
     ShutdownRecovery();
     // The browser must close before ImGui and the renderer tear down.
     ShutdownFabIntegration();
@@ -640,7 +643,9 @@ void EditorLayer::OnUpdate(Engine::Timestep timestep)
     RunViewportNavigationSmoke();
     RunViewportClickSmoke();
     AdvanceSceneOriginRasterSmoke();
-    HandleAssetWatchEvents();
+    // While the project is copied, outside changes wait (SaveProjectAs copies one moment).
+    if (!m_SaveAs)
+        HandleAssetWatchEvents();
     // Not with the other frame tests: this one also runs headless, where nothing is drawn.
     if (m_RecoveryTest.starts_with("save-as:") && m_FrameCounter >= 5)
     {
@@ -652,7 +657,8 @@ void EditorLayer::OnUpdate(Engine::Timestep timestep)
     AdvanceFocusAnimation(timestep);
     UpdateViewportNavigation(timestep);
 
-    UpdateFabIntegration();
+    if (!m_SaveAs)
+        UpdateFabIntegration();
     m_EditorMaterialControl.EnsureProjectIdentity(m_ProjectPath);
     RunEditorFabControlSmokeBeforeDrain();
     RunEditorMaterialControlSmokeBeforeDrain();
@@ -660,11 +666,12 @@ void EditorLayer::OnUpdate(Engine::Timestep timestep)
     RunEditorMaterialControlDurabilitySmokeBeforeDrain();
     RunEditorMaterialControlRollbackFailureSmokeBeforeDrain();
     const Engine::u64 applicationFrame = Engine::Application::Get().GetFrameIndex();
-    m_EditorMaterialControl.Drain(applicationFrame,
-        [this](const EditorMaterialControlRequest& request, Engine::u64 frame)
-        {
-            return ExecuteEditorMaterialControlRequest(request, frame);
-        });
+    if (!m_SaveAs)
+        m_EditorMaterialControl.Drain(applicationFrame,
+            [this](const EditorMaterialControlRequest& request, Engine::u64 frame)
+            {
+                return ExecuteEditorMaterialControlRequest(request, frame);
+            });
     RunEditorFabControlSmokeAfterDrain();
     RunEditorMaterialControlSmokeAfterDrain();
     RunEditorMaterialControlLiveHelperSmokeAfterDrain();
@@ -3138,6 +3145,15 @@ void EditorLayer::OnEvent(Engine::Event& event)
     if ((event.GetEventType() == Engine::EventType::WindowClose
             || event.GetEventType() == Engine::EventType::SessionEndQuery) && ImGui::GetCurrentContext())
     {
+        // A copy in progress is cancelled first; the close goes on once it is gone.
+        if (m_SaveAs)
+        {
+            CancelSaveAs();
+            const bool closing = event.GetEventType() == Engine::EventType::WindowClose;
+            m_CloseAfterSaveAs = closing;
+            event.Handled = closing || HasUnsavedChanges();
+            return;
+        }
         CommitPendingEdits();
         // The system may end the session whatever the answer is: copy at the next frame.
         m_RecoveryNow = event.GetEventType() == Engine::EventType::SessionEndQuery;
@@ -3148,6 +3164,9 @@ void EditorLayer::OnEvent(Engine::Event& event)
         }
         return;
     }
+    // Nothing changes the project while it is being copied.
+    if (m_SaveAs)
+        return;
     if (m_FabBrowser.OnEvent(event))
     {
         event.Handled = true;
