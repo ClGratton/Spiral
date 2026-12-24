@@ -66,7 +66,12 @@ struct VSInput
     float3 Normal : NORMAL;
     float3 Color : COLOR;
     float2 UV : TEXCOORD;
+    float4 Tangent : TANGENT;
 };
+
+// Bits of TextureIndices1.z (SceneSurfaceFlags).
+static const uint SurfaceTwoSided = 1u;
+static const uint SurfaceMirrored = 2u;
 
 struct VSOutput
 {
@@ -77,6 +82,9 @@ struct VSOutput
     float3 ViewPosition : TEXCOORD1;
     float3 ViewNormal : NORMAL1;
     float4 ShadowPosition : TEXCOORD2;
+    // Unit at the vertices and interpolated without renormalization, as MikkTSpace requires.
+    float3 BasisNormal : NORMAL2;
+    float4 BasisTangent : TANGENT0;
 };
 
 VSOutput VSMain(VSInput input)
@@ -89,6 +97,9 @@ VSOutput VSMain(VSInput input)
     output.ShadowPosition = mul(float4(input.Position, 1.0f), ShadowViewProjection);
     output.Color = input.Color;
     output.UV = input.UV;
+    output.BasisNormal = normalize(output.ViewNormal);
+    output.BasisTangent = float4(normalize(mul(input.Tangent.xyz, (float3x3)ModelView)),
+        (TextureIndices1.z & SurfaceMirrored) != 0u ? -input.Tangent.w : input.Tangent.w);
     return output;
 }
 
@@ -187,6 +198,15 @@ float3 NormalizeOrFallback(float3 value, float3 fallback)
     const float lengthSquared = dot(scaled, scaled);
     return isfinite(lengthSquared) && lengthSquared > 0.0f
         ? scaled * rsqrt(lengthSquared) : fallback;
+}
+
+// Column 1 of the inverse-transpose model matrix times ModelView leaves the
+// view-space world up, whatever the model rotation and scale are.
+float3 ViewSpaceWorldUp()
+{
+    return NormalizeOrFallback(mul(float3(NormalTransform[0][1],
+        NormalTransform[1][1], NormalTransform[2][1]), (float3x3)ModelView),
+        float3(0.0f, 1.0f, 0.0f));
 }
 
 float3 SceneDebugMaterialIdColor(uint persistentMaterialHash)
@@ -385,11 +405,7 @@ float3 EvaluateInterimSkyReflection(float3 F0, float perceptualRoughness,
     const float2 scaleAndBias = float2(-1.04f, 1.04f) * a004 + r.zw;
     specularAlbedo = saturate(F0 * scaleAndBias.x + scaleAndBias.y);
 
-    // Column 1 of the inverse-transpose model matrix times ModelView leaves the
-    // view-space world up, whatever the model rotation and scale are.
-    const float3 worldUp = NormalizeOrFallback(mul(float3(NormalTransform[0][1],
-        NormalTransform[1][1], NormalTransform[2][1]), (float3x3)ModelView),
-        float3(0.0f, 1.0f, 0.0f));
+    const float3 worldUp = ViewSpaceWorldUp();
     // The horizon is as sharp as the visible one for a mirror and fades to the
     // diffuse hemisphere blend at full roughness.
     const float width = lerp(0.02f, 1.0f, perceptualRoughness);
@@ -454,7 +470,7 @@ float EvaluatePrimaryDirectionalShadow(float4 shadowPosition, float2 filterTexel
 bool EvaluateSceneLightRecord(uint lightIndex, bool requireDirectional,
     float3 viewPosition, float4 shadowPosition, float2 shadowFilterTexels,
     float3 surfaceBaseColor, float metallic,
-    float perceptualRoughness, float3 N, float3 V, inout float3 direct)
+    float perceptualRoughness, float3 geometricN, float3 N, float3 V, inout float3 direct)
 {
     const uint base = 6u + lightIndex * 7u;
     const uint4 meta = SceneLightPayload[base];
@@ -492,7 +508,7 @@ bool EvaluateSceneLightRecord(uint lightIndex, bool requireDirectional,
             if (meta.w != 1u)
                 return false;
             shadowVisibility = EvaluatePrimaryDirectionalShadow(
-                shadowPosition, shadowFilterTexels, N, L);
+                shadowPosition, shadowFilterTexels, geometricN, L);
         }
 #endif
         const float3 contribution = EvaluateDirectBrdf(surfaceBaseColor, metallic,
@@ -560,7 +576,7 @@ float3 ApplySceneHaze(float3 radiance, float3 viewPosition)
 #endif
 }
 
-float4 PSMain(VSOutput input) : SV_Target0
+float4 PSMain(VSOutput input, bool frontFacing : SV_IsFrontFace) : SV_Target0
 {
     float preExposure = 1.0f;
 #if GE_SCENE_LIGHT_PAYLOAD
@@ -638,8 +654,29 @@ float4 PSMain(VSOutput input) : SV_Target0
         return StoreSceneLinearHdr(ApplySceneHaze(baseColor + emissive, input.ViewPosition),
             TextureState.z == 2u ? alpha : 1.0f, preExposure);
 
-    const float3 N = NormalizeOrFallback(input.ViewNormal, float3(0.0f, 0.0f, -1.0f));
-    const float3 V = NormalizeOrFallback(-input.ViewPosition, N);
+    const float3 surfaceN = NormalizeOrFallback(input.ViewNormal, float3(0.0f, 0.0f, -1.0f));
+    const float3 V = NormalizeOrFallback(-input.ViewPosition, surfaceN);
+    // glTF: the back of a two-sided surface is lit with its normal reversed.
+    const float side = (TextureIndices1.z & SurfaceTwoSided) != 0u
+        && frontFacing == ((TextureIndices1.z & SurfaceMirrored) != 0u) ? -1.0f : 1.0f;
+    const float3 geometricN = side * surfaceN;
+    // A texture that failed to load (TextureState.y) counts as a flat normal map.
+    const bool normalMapped = (declared & ~TextureState.y & (1u << 1u)) != 0u;
+    float3 N = geometricN;
+    if (normalMapped)
+    {
+        float3 mapped = ReadOnlyTextures[TextureIndices0.y]
+            .Sample(ReadOnlySamplers[TextureIndices0.y], uv).xyz * 2.0f - 1.0f;
+        mapped.xy *= SurfaceFactors.z;
+        const float3 bitangent = input.BasisTangent.w * cross(input.BasisNormal, input.BasisTangent.xyz);
+        N = side * NormalizeOrFallback(mapped.x * input.BasisTangent.xyz + mapped.y * bitangent
+            + mapped.z * input.BasisNormal, surfaceN);
+        // A visible point cannot face away from the viewer; without this, steep
+        // relief turns black at grazing angles.
+        const float facing = dot(N, V);
+        if (facing < 0.001f && dot(geometricN, V) > 0.0f)
+            N = normalize(N + V * (0.001f - facing));
+    }
 #if GE_SCENE_LIGHT_PAYLOAD
     // Shadow texels per tap: three quarters of the pixel's footprint, at least one.
     // Taken here because derivatives are undefined inside the light loops.
@@ -651,7 +688,7 @@ float4 PSMain(VSOutput input) : SV_Target0
         const uint index = LoadPackedScalar(lightHeader.DirectionalOffset, i);
         if (index >= lightHeader.LightCount || !EvaluateSceneLightRecord(index,
             true, input.ViewPosition, input.ShadowPosition, shadowFilterTexels, surfaceBaseColor, metallic,
-            perceptualRoughness, N, V, direct))
+            perceptualRoughness, geometricN, N, V, direct))
             return StoreSceneLinearHdr(float3(4.0f, 0.0f, 4.0f), 1.0f, preExposure);
     }
 
@@ -681,10 +718,12 @@ float4 PSMain(VSOutput input) : SV_Target0
         const uint index = LoadPackedScalar(lightHeader.LocalOffset, cursor);
         if (index >= lightHeader.LightCount || !EvaluateSceneLightRecord(index,
             false, input.ViewPosition, input.ShadowPosition, shadowFilterTexels, surfaceBaseColor, metallic,
-            perceptualRoughness, N, V, direct))
+            perceptualRoughness, geometricN, N, V, direct))
             return StoreSceneLinearHdr(float3(4.0f, 0.0f, 4.0f), 1.0f, preExposure);
     }
-    const float skyWeight = saturate(input.GeometricNormal.y * 0.5f + 0.5f);
+    const float worldNormalY = normalMapped ? dot(N, ViewSpaceWorldUp())
+        : side * input.GeometricNormal.y;
+    const float skyWeight = saturate(worldNormalY * 0.5f + 0.5f);
     const float3 skyIrradiance = lerp(SkyIrradianceLower.rgb,
         SkyIrradianceUpper.rgb, skyWeight) * SkyIrradianceUpper.w;
     const float ambientOcclusion = lerp(1.0f, saturate(ormSample.r),
