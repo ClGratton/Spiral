@@ -270,6 +270,7 @@ namespace Engine::RHI
                     m_Description.RasterCullMode == CullMode::Back ? nvrhi::RasterCullMode::Back
                     : m_Description.RasterCullMode == CullMode::Front ? nvrhi::RasterCullMode::Front
                     : nvrhi::RasterCullMode::None);
+                pipeline.renderState.rasterState.sampleShadingEnable = m_Description.PerSampleShading;
                 pipeline.renderState.depthStencilState.depthTestEnable = m_Description.DepthTestEnable;
                 pipeline.renderState.depthStencilState.depthWriteEnable = m_Description.DepthWriteEnable;
                 pipeline.renderState.depthStencilState.depthFunc =

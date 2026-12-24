@@ -274,6 +274,9 @@ namespace Engine::RHI
         Format DepthFormat = Format::Unknown;
         // Must equal the sample count of the bound color and depth targets.
         u32 SampleCount = 1;
+        // Runs the pixel shader once per sample with that sample's position and depth. The shader
+        // must also read SV_SampleIndex: D3D12 decides by the shader, Vulkan needs both.
+        bool PerSampleShading = false;
         bool DepthTestEnable = false;
         bool DepthWriteEnable = false;
         DepthCompare DepthTest = DepthCompare::LessOrEqual;

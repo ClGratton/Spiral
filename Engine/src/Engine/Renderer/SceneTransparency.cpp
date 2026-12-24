@@ -140,6 +140,7 @@ namespace Engine
         peel.FixedReadOnlyStructuredBuffer.reset();
         peel.ColorFormat = RHI::Format::Unknown;
         peel.DepthTest = RHI::DepthCompare::Greater;
+        peel.PerSampleShading = opaque.SampleCount > 1;
         RHI::PipelineDescription shade = opaque;
         shade.DepthWriteEnable = false;
         shade.DepthTest = RHI::DepthCompare::Equal;
