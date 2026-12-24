@@ -1,3 +1,4 @@
+#include "Engine/Renderer/NVRHI/ViewportCaptureBmp.h"
 #include "Engine/Renderer/NVRHI/NVRHIRenderBackend.h"
 
 #include "Engine/Renderer/ShaderLibrary.h"
@@ -562,7 +563,13 @@ namespace Engine
 
     bool NVRHIRenderBackend::CaptureViewportToFile(std::string_view path)
     {
-        return m_D3D12Presentation && m_D3D12Presentation->CaptureViewportToFile(path);
+        if (m_D3D12Presentation)
+            return m_D3D12Presentation->CaptureViewportToFile(path);
+        RHI::TextureReadback readback;
+        if (path.empty() || !m_VulkanSceneRenderer || !m_VulkanSceneRenderer->ReadbackColor(readback))
+            return false;
+        return WriteBmp(std::filesystem::path(path), readback.Data.data(),
+            readback.Extent.Width, readback.Extent.Height, readback.RowPitchBytes);
     }
 
     UiTextureHandle NVRHIRenderBackend::CreateUiTexture(u32 width, u32 height, std::string_view debugName)
