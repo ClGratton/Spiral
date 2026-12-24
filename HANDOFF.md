@@ -1028,3 +1028,17 @@ Debug build passes (vs2022). Automated runs (smoke/capture/benchmark args, scrip
 - Open: `TestVulkan.ps1` fails its `passes=7` GPU-timing check (8 passes, the extra one is debug-overlay; still 8 with the floor disabled). It passed in the earlier `vulkan.log`; cause not established. `TestRender.ps1` fails at the same timestamp-scope check as before, so later checks, including its edited EV line, did not run.
 - `output/{projects,scenes,assets}` moved to `output/windows-bringup/final-state` so the next launch builds the new default scene. A saved project with EV100 0 still looks white until its exposure is changed.
 - Open the Editor for a person from an agent shell with `GE_BACKGROUND_WINDOW=0`.
+
+## Windows checks: state at tool budget (2026-12-24, engine slice)
+
+- Committed `78a54c6` (unpushed). EngineTests: exit 0, 309/324 passed, 15 skipped (Linux-only Fab staging/commit/import, POSIX temp names); log `output/windows-green/suite3.log`.
+- Uncommitted: `Scripts/IsolatedEditorState.ps1` plus its use in `TestVulkan.ps1`/`TestRender.ps1`. Both scripts ran on stale `output/{assets,projects,scenes}` before (7-pass frames, D3D12 "requires the loaded prototype material asset").
+- Both scripts still FAIL with isolation. From empty state the Editor has `Prototype Mesh` selected, so frames carry the `debug-overlay` pass (8). Remaining edits: TestVulkan `RendererGpuTimingV1 ... passes=7` -> 8; TestRender `RenderGraphTimestampScopesV1 ... scopes=7` -> 8; in both `$InlineRecordingJoinedLog` checks use `submitted=8`, `passes=8` with `debug-overlay,output-handoff`, retirement `passes=8`. Later checks in either script may still fail. Logs: `output/windows-bringup/clean-{Vulkan,Render}.log`.
+- Cursor clip `1,1,2559,1439` in `tests2.foreground.log` coincides with a game in the foreground and no engine window; not the engine.
+- Fab import cannot run on Windows yet: ZIP staging and project commit are Linux-only.
+
+## Windows checks: GREEN (2026-12-24)
+
+- `TestVulkan.ps1` and `TestRender.ps1` each exit 0 twice in a row (run alternately). Logs: `output/windows-bringup/final-{Vulkan,Render}-{1,2}.log`; foreground watcher logs beside them report no focus change and no engine window on a monitor.
+- Both scripts run from an empty Editor state (`Scripts/IsolatedEditorState.ps1`); the previous `output/{assets,projects,scenes}` are moved back afterwards. After a killed run the next one refuses to start until `output/editor-state-aside` is moved back by hand.
+- Expectations follow the selected entity: a selected, drawn mesh adds the `debug-overlay` pass (8), otherwise 7. The D3D12 inline run loads the project its main run saved from the scene-origin scene (one instance, nothing drawable selected), so it is 7; Vulkan's loads floor + prototype, so it is 8.

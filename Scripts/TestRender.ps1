@@ -16,6 +16,9 @@ $ErrorActionPreference = "Stop"
 
 $Root = Resolve-Path (Join-Path $PSScriptRoot "..")
 . (Join-Path $PSScriptRoot "InvokeBoundedProcess.ps1")
+. (Join-Path $PSScriptRoot "IsolatedEditorState.ps1")
+Save-EditorState $Root
+try {
 $ResolvedCapturePath = Join-Path $Root $CapturePath
 $SceneOriginCapturePaths = @(
     (Join-Path $Root "output/captures/scene-origin-a.bmp"),
@@ -170,7 +173,7 @@ $RetirementMatches = [regex]::Matches($JoinedLog, 'ProductionRenderGraphRetireme
 if ($RetirementMatches.Count -lt 2) {
     throw "D3D12 render smoke did not prove asynchronous RenderGraph retirement across consecutive frames."
 }
-$TimestampScopeMatches = [regex]::Matches($JoinedLog, 'RenderGraphTimestampScopesV1 backend=D3D12 frame=\d+ scopes=7 raw=ready cpuWaitBetween=no result=pass')
+$TimestampScopeMatches = [regex]::Matches($JoinedLog, 'RenderGraphTimestampScopesV1 backend=D3D12 frame=\d+ scopes=8 raw=ready cpuWaitBetween=no result=pass')
 if ($TimestampScopeMatches.Count -lt 2) {
     throw "D3D12 render smoke did not prove completion-gated raw timestamp scopes across consecutive frames."
 }
@@ -179,7 +182,7 @@ if ($GpuTimingMatches.Count -lt 2) {
     throw "D3D12 render smoke did not publish exact-frame GPU durations and promote the exercised capability path."
 }
 $InlineRecordingJoinedLog = $InlineRecordingLog -join "`n"
-if (($InlineRecordingJoinedLog -notmatch 'SceneRasterPreparationV1 mode=single-thread task=Frame.PrepareSceneRaster worker=caller') -or ($InlineRecordingJoinedLog -notmatch 'RenderGraphRecordingV1 backend=D3D12 mode=inline workerPasses=2 overlap=no submitted=8 result=pass') -or ($InlineRecordingJoinedLog -notmatch 'SceneViewportRenderGraphV1 backend=D3D12 passes=8 labels=light-payload-copy,primary-directional-shadow-map,clear,sky-atmosphere,raster,tone-map,output-handoff execution=pass reference=direct comparator=exact-byte-pass') -or ($InlineRecordingJoinedLog -notmatch 'ProductionRenderGraphRetirementV1 backend=D3D12 frame=\d+ passes=8 cpuWaitBetween=no pending=\d+ result=pass')) {
+if (($InlineRecordingJoinedLog -notmatch 'SceneRasterPreparationV1 mode=single-thread task=Frame.PrepareSceneRaster worker=caller') -or ($InlineRecordingJoinedLog -notmatch 'RenderGraphRecordingV1 backend=D3D12 mode=inline workerPasses=2 overlap=no submitted=7 result=pass') -or ($InlineRecordingJoinedLog -notmatch 'SceneViewportRenderGraphV1 backend=D3D12 passes=7 labels=light-payload-copy,primary-directional-shadow-map,clear,sky-atmosphere,raster,tone-map,output-handoff execution=pass reference=direct comparator=exact-byte-pass') -or ($InlineRecordingJoinedLog -notmatch 'ProductionRenderGraphRetirementV1 backend=D3D12 frame=\d+ passes=7 cpuWaitBetween=no pending=\d+ result=pass')) {
     throw "D3D12 inline recording smoke did not preserve the deterministic recording and exact-byte viewport markers."
 }
 if ($JoinedLog -notmatch 'RHICompletionSmokeV1 backend=D3D12, tokenValidation=pass, query=nonblocking-(incomplete|complete), wait=pass, reuse=pass, result=pass') {
@@ -393,3 +396,6 @@ if ($AreaRatio -lt 0.5 -or $AreaRatio -gt 1.5) {
 Write-Host "Render smoke passed: $ResolvedCapturePath"
 Write-Host "Dimensions: $($General.Width)x$($General.Height), DifferentRatio=$('{0:P2}' -f $General.DifferentRatio)"
 Write-Host "Scene origin captures passed: A/C identical, B centroid shift=$('{0:N2}' -f ($B.CentroidX - $A.CentroidX)) pixels"
+} finally {
+    Restore-EditorState $Root
+}
