@@ -284,6 +284,12 @@ if ($JoinedLog -notmatch 'VulkanSceneOutputHandoffV1 producer=pass outputGenerat
     throw "Vulkan render smoke did not prove post-resize ImGui consumption and swapchain presentation of the Scene output."
 }
 
+. (Join-Path $PSScriptRoot "TestSupport/SceneAntialiasing.ps1")
+Assert-SceneAntialiasing $Executable "vulkan" (Join-Path $Root "output/captures/editor-viewport.bmp") $ChildTimeoutSeconds {
+    param($FilePath, $Arguments, $Label, $Timeout)
+    Invoke-VulkanSmoke -FilePath $FilePath -Arguments $Arguments -Label $Label -TimeoutSeconds $Timeout
+}
+
 Write-Host "Vulkan render smoke passed: $Configuration ($Action)"
 } finally {
     Restore-VulkanValidation

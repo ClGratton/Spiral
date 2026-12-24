@@ -393,6 +393,12 @@ if ($AreaRatio -lt 0.5 -or $AreaRatio -gt 1.5) {
     throw "Scene origin moved capture changed foreground area unexpectedly: ratio=$AreaRatio"
 }
 
+. (Join-Path $PSScriptRoot "TestSupport/SceneAntialiasing.ps1")
+Assert-SceneAntialiasing $Editor "d3d12" (Join-Path $Root "output/captures/editor-viewport.bmp") $ChildTimeoutSeconds {
+    param($FilePath, $Arguments, $Label, $Timeout)
+    Invoke-BoundedProcess -FilePath $FilePath -Arguments $Arguments -Label $Label -TimeoutSeconds $Timeout
+}
+
 Write-Host "Render smoke passed: $ResolvedCapturePath"
 Write-Host "Dimensions: $($General.Width)x$($General.Height), DifferentRatio=$('{0:P2}' -f $General.DifferentRatio)"
 Write-Host "Scene origin captures passed: A/C identical, B centroid shift=$('{0:N2}' -f ($B.CentroidX - $A.CentroidX)) pixels"
