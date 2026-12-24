@@ -20,6 +20,7 @@ New-Item -ItemType Directory -Force $Output | Out-Null
 $SavedLocalAppData = $env:LOCALAPPDATA
 $SavedKeep = $env:SPIRAL_KEEP_SMOKE_ARTIFACTS
 $SmokeRoot = $null
+$Started = [System.Collections.Generic.List[object]]::new()
 $Work = Join-Path ([IO.Path]::GetTempPath()) "spiral-save-as-$PID"
 Push-Location $Root
 try {
@@ -53,7 +54,6 @@ try {
 [DllImport("user32.dll")] public static extern bool PostMessage(System.IntPtr window, uint message, System.IntPtr w, System.IntPtr l);
 [DllImport("user32.dll")] public static extern bool IsIconic(System.IntPtr window);
 '@
-    $Started = [System.Collections.Generic.List[object]]::new()
     function Start-Editor([string]$Name, [string]$Mode, [switch]$Window) {
         $Arguments = @("--project=`"$(Join-Path $Work 'Project/ui.spiralproject')`"",
             "`"--editor-recovery-root=$(Join-Path $Work 'Recovery')`"", "`"--editor-recovery-test=$Mode`"")

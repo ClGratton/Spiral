@@ -713,6 +713,7 @@ void EditorLayer::OpenSaveAsDialog(ProjectAction after)
 
 void EditorLayer::WaitForSaveAsThread()
 {
+    m_SaveAs->Hold = false;
     m_SaveAs->Thread.join();
 }
 
@@ -764,6 +765,7 @@ void EditorLayer::PollSaveAs()
     else if (job->Cancelled)
     {
         m_AfterSaveAs = ProjectAction::None;
+        Engine::Log::Info("Save As cancelled");
         m_ConsoleLines.emplace_back("Save As cancelled");
     }
     else
