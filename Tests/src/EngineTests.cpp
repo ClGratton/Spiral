@@ -10,6 +10,7 @@
     #endif
 #endif
 
+#include "Engine/Core/Application.h"
 #include "Engine/Platform/WindowBackgroundPolicy.h"
 #include "Engine/Core/Log.h"
 #include "Engine/Core/LayerStack.h"
@@ -13984,6 +13985,33 @@ static bool TestSceneShaderDoesNotQueryRootDescriptorSize()
     return !source.empty() && source.find("SceneLightPayload.GetDimensions") == std::string::npos;
 }
 
+// A person's launch may change its graphics API and opens a message window, so nothing
+// a script starts may count as one.
+static bool TestAttendedLaunchDecision()
+{
+    const auto attended = [](const char* argument, bool headless, bool background)
+    {
+        char program[] = "Editor";
+        std::string text = argument;
+        char* values[] = { program, text.data() };
+        Engine::ApplicationSpecification specification;
+        specification.CommandLineArgs = { 2, values };
+        specification.Window.Headless = headless;
+        return Engine::IsAttendedLaunch(specification, background);
+    };
+    using Engine::ResolveBackgroundWindow;
+    return attended("--project=Game", false, ResolveBackgroundWindow(false, nullptr, false))
+        && attended("--renderer-vulkan", false, ResolveBackgroundWindow(false, "0", true))
+        && !attended("--project=Game", true, false)
+        && !attended("--project=Game", false, ResolveBackgroundWindow(false, nullptr, true))
+        && !attended("--project=Game", false, ResolveBackgroundWindow(false, "1", false))
+        // Also when somebody asked to see the window of an automated run.
+        && !attended("--smoke-test", false, ResolveBackgroundWindow(true, "0", false))
+        && !attended("--capture-viewport", false, false)
+        && !attended("--frame-pacing-benchmark", false, false)
+        && !attended("--renderer-fallback-smoke=D3D12", false, false);
+}
+
 static bool TestBackgroundWindowDecision()
 {
     using Engine::ResolveBackgroundWindow;
@@ -14098,6 +14126,7 @@ int main(int argc, char** argv)
         FAST_TEST("New project exposure shows the default scene unclipped", TestNewProjectExposureShowsDefaultSceneUnclipped),
         FAST_TEST("Scene shader never queries a root descriptor size", TestSceneShaderDoesNotQueryRootDescriptorSize),
         FAST_TEST("Background window decision honours the on-screen override", TestBackgroundWindowDecision),
+        FAST_TEST("Only a launch by a person counts as attended", TestAttendedLaunchDecision),
         FAST_TEST("Core SHA-256 matches independent vectors and streaming boundaries", TestCoreSha256VectorsAndStreaming),
         FAST_TEST("External HTTPS navigation accepts only the declared host", TestExternalHttpsUrlPolicy),
         INTEGRATION_TEST("Fab receipts derive stable identity and preserve provenance transactionally", Spiral::Tests::TestFabImportReceiptAuthority),

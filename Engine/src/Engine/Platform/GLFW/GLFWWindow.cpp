@@ -95,13 +95,17 @@ namespace Engine
 #endif
     }
 
+    bool ResolveBackgroundWindow(bool requested)
+    {
+        return ResolveBackgroundWindow(requested, std::getenv("GE_BACKGROUND_WINDOW"),
+            std::getenv("CLAUDECODE") || std::getenv("CODEX_THREAD_ID"));
+    }
+
     GLFWWindow::GLFWWindow(WindowSpecification specification)
         : m_Specification(std::move(specification))
     {
         // Supervised script children and agent shells, including direct Window users.
-        m_Specification.Background = ResolveBackgroundWindow(m_Specification.Background,
-            std::getenv("GE_BACKGROUND_WINDOW"),
-            std::getenv("CLAUDECODE") || std::getenv("CODEX_THREAD_ID"));
+        m_Specification.Background = ResolveBackgroundWindow(m_Specification.Background);
 
         Initialize();
     }

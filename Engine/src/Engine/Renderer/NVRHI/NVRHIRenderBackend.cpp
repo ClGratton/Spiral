@@ -65,11 +65,15 @@ namespace Engine
         };
 
         // --renderer-fail-at=device|check|presentation breaks that step of the start on
-        // purpose, after it did its real work, and crash makes a real one, so
-        // Scripts/TestRendererStartFailure.ps1 can prove how the engine stops.
-        bool FailsOnPurpose(std::string_view step)
+        // purpose, after it did its real work, and crash or presentation-crash makes a real
+        // one, so Scripts/TestRendererStartFailure.ps1 can prove how the engine stops. A comma
+        // separates steps, and "device@Vulkan" breaks the step for that API only.
+        bool FailsOnPurpose(std::string_view step, RHI::Backend api)
         {
-            if (Application::Get().GetSpecification().CommandLineArgs.GetOptionValue("--renderer-fail-at") != step)
+            const std::string steps = "," + std::string(Application::Get().GetSpecification().CommandLineArgs.GetOptionValue("--renderer-fail-at")) + ",";
+            const std::string wanted = "," + std::string(step);
+            if (steps.find(wanted + ",") == std::string::npos
+                && steps.find(wanted + (api == RHI::Backend::NVRHIVulkan ? "@Vulkan," : "@D3D12,")) == std::string::npos)
                 return false;
             Log::Error("Renderer start failed on purpose at: ", step);
             return true;
@@ -92,10 +96,19 @@ namespace Engine
         // The one end of every failed start: what is still alive is released here in
         // shutdown order, when no local of InitializeDevice can use the device any more.
         // A check that fails only has to log its reason and return false.
-        if (InitializeDevice())
-            return true;
-        Shutdown();
-        return false;
+        bool started = false;
+        try
+        {
+            started = InitializeDevice();
+        }
+        catch (...)
+        {
+            Shutdown();
+            throw;
+        }
+        if (!started)
+            Shutdown();
+        return started;
     }
 
     bool NVRHIRenderBackend::InitializeDevice()
@@ -104,7 +117,7 @@ namespace Engine
         if (!m_AdapterInfo.Available)
             return false;
 
-        if (FailsOnPurpose("crash"))
+        if (FailsOnPurpose("crash", m_RequestedBackend))
             *static_cast<volatile int*>(nullptr) = 0;
 
         RHI::DeviceDescription description {};
@@ -131,7 +144,7 @@ namespace Engine
                     Application::Get().GetWindow().GetNativeWindow(),
                     description,
                     m_AdapterInfo)
-                || FailsOnPurpose("device"))
+                || FailsOnPurpose("device", m_RequestedBackend))
             {
                 m_VulkanContext.reset();
                 return false;
@@ -239,13 +252,12 @@ namespace Engine
                 m_VulkanContext.reset();
                 return false;
             }
-            return !FailsOnPurpose("check");
+            return !FailsOnPurpose("check", m_RequestedBackend);
         }
 
-        const bool requirePreferredAdapter = description.RequirePreferredAdapter;
         m_Device = RHI::CreateNVRHID3D12Device(std::move(description), m_AdapterInfo, &m_D3D12NativeHandles);
-        if (FailsOnPurpose("device"))
-            m_Device.reset();
+        if (FailsOnPurpose("device", m_RequestedBackend))
+            return false;
         if (m_Device)
         {
             // The probe lives only inside this call: a buffer reports its end to the device
@@ -339,15 +351,20 @@ namespace Engine
             {
                 Log::Error("D3D12 render-graph execution smoke failed"); return false;
             }
-            return !FailsOnPurpose("check");
+            return !FailsOnPurpose("check", m_RequestedBackend);
         }
 
-        if (requirePreferredAdapter)
+#if defined(GE_HAS_NVRHI_D3D12)
+        return false;
+#else
+        // Only a build without D3D12 goes on without a device.
+        if (args.HasFlag("--renderer-adapter-strict"))
             return false;
 
         Log::Warn("NVRHI D3D12 device is unavailable; using NVRHI common probe backend");
         m_RendererBackend = RendererBackend::NVRHICommon;
         return m_AdapterInfo.Available;
+#endif
     }
 
     void NVRHIRenderBackend::Shutdown()
@@ -365,9 +382,11 @@ namespace Engine
         if (m_Device)
         {
             m_Device->WaitIdle();
-            m_Device.reset();
+            Log::Info("D3D12 device released: remainingReferences=",
+                RHI::ReleaseNVRHID3D12Device(m_Device, m_D3D12NativeHandles));
         }
 
+        m_D3D12NativeHandles = {};
         m_AdapterInfo = {};
         m_RendererBackend = RendererBackend::NVRHICommon;
         m_RequestedBackend = RHI::Backend::None;
@@ -421,13 +440,16 @@ namespace Engine
 
     bool NVRHIRenderBackend::InitializeImGui(void* nativeWindow, u32 width, u32 height)
     {
+        if (FailsOnPurpose("presentation-crash", m_RequestedBackend))
+            *static_cast<volatile int*>(nullptr) = 0;
+
         if (m_RendererBackend == RendererBackend::NVRHIVulkan && m_VulkanContext)
         {
             if (!m_VulkanPresentation)
                 m_VulkanPresentation = CreateScope<NVRHIVulkanPresentation>();
             m_VulkanPresentation->SetPresentationPolicy(Renderer::GetPresentationPolicy());
             if (!m_VulkanPresentation->Initialize(m_VulkanContext.get(), nativeWindow, width, height)
-                || FailsOnPurpose("presentation"))
+                || FailsOnPurpose("presentation", m_RequestedBackend))
             {
                 ShutdownImGui();
                 return false;
@@ -445,7 +467,7 @@ namespace Engine
         m_D3D12Presentation->SetPresentationPolicy(Renderer::GetPresentationPolicy());
 
         if (!m_D3D12Presentation->Initialize(nativeWindow, m_Device.get(), m_D3D12NativeHandles, width, height)
-            || FailsOnPurpose("presentation"))
+            || FailsOnPurpose("presentation", m_RequestedBackend))
         {
             ShutdownImGui();
             return false;

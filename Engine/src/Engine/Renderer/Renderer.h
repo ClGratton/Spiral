@@ -375,6 +375,15 @@ namespace Engine
         return candidates.size() == 1 ? candidates.front() : RendererEffectiveLimitingClassification {};
     }
 
+    // A person's launch that runs on the other native API because its own could not start.
+    struct RendererStartFallback
+    {
+        RHI::Backend Running = RHI::Backend::None;
+        const char* FailedName = "";
+        const char* RunningName = "";
+        std::string Reason;
+    };
+
     struct RendererBackendOption
     {
         RendererBackend Backend = RendererBackend::Auto;
@@ -441,6 +450,12 @@ namespace Engine
         // Diagnostic only (waits for device idle): renders `drawData` into a private
         // target and returns RGBA8 pixels. Vulkan only.
         static bool CaptureUiDrawDataOffscreen(ImDrawData* drawData, u32 width, u32 height, std::vector<u8>& outRgba);
+        // After a start that threw, once the failed Application is gone: true when the next
+        // start uses the other native API. That happens once, only for a person's launch, and
+        // never when the command line names an API (RENDERER_CAPABILITY_CONTRACT.md).
+        static bool FallBackAfterFailedStart(std::string_view reason);
+        // Null unless this run uses the other API than the one it had to start with.
+        static const RendererStartFallback* GetStartFallback();
         static RendererBackend GetActiveBackend();
         static const char* GetActiveBackendName();
         static const std::vector<RendererBackendOption>& GetBackendOptions();

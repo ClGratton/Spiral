@@ -3406,6 +3406,50 @@ void EditorLayer::CaptureSceneOriginRasterSmoke()
     }
 }
 
+// A strip above the panels: it covers nothing, takes no focus, and stays until it is closed.
+void EditorLayer::DrawStartFallbackNotice()
+{
+    const Engine::RendererStartFallback* fallback = Engine::Renderer::GetStartFallback();
+    if (!fallback || m_StartFallbackNoticeClosed)
+        return;
+
+    const ImGuiStyle& style = ImGui::GetStyle();
+    const float closeWidth = ImGui::CalcTextSize("Close").x + style.FramePadding.x * 2.0f;
+    ImGui::PushStyleColor(ImGuiCol_ChildBg, style.Colors[ImGuiCol_PopupBg]);
+    ImGui::BeginChild("Graphics API notice", ImVec2(0.0f, 0.0f), ImGuiChildFlags_Borders | ImGuiChildFlags_AutoResizeY);
+    const float closeX = ImGui::GetContentRegionMax().x - closeWidth;
+    ImGui::BeginGroup();
+    ImGui::PushTextWrapPos(closeX - style.ItemSpacing.x);
+    ImGui::Text("%s could not start, so the Editor runs on %s.", fallback->FailedName, fallback->RunningName);
+    ImGui::Text("Reason: %s", fallback->Reason.c_str());
+    ImGui::Text("Your settings are unchanged. The next start tries %s again; a newer graphics driver may help.", fallback->FailedName);
+    ImGui::PopTextWrapPos();
+    ImGui::EndGroup();
+    ImGui::SameLine(closeX);
+    if (ImGui::Button("Close"))
+        m_StartFallbackNoticeClosed = true;
+
+    if (!Engine::Application::Get().GetSpecification().CommandLineArgs.GetOptionValue("--renderer-fallback-smoke").empty())
+    {
+        if (m_FrameCounter == 3)
+            Engine::Log::Info("RendererStartFallbackNoticeV1 state=shown failed=", fallback->FailedName, " running=", fallback->RunningName,
+                " active=", Engine::Renderer::GetActiveBackendName(), " reason=", fallback->Reason);
+        // A capture shows the notice; any other run closes it as a person does, with the mouse.
+        if (!m_CaptureViewportRequested)
+        {
+            const ImVec2 low = ImGui::GetItemRectMin();
+            const ImVec2 high = ImGui::GetItemRectMax();
+            ImGui::GetIO().AddMousePosEvent((low.x + high.x) * 0.5f, (low.y + high.y) * 0.5f);
+            if (m_FrameCounter == 5 || m_FrameCounter == 6)
+                ImGui::GetIO().AddMouseButtonEvent(0, m_FrameCounter == 5);
+        }
+        if (m_StartFallbackNoticeClosed)
+            Engine::Log::Info("RendererStartFallbackNoticeV1 state=closed frame=", m_FrameCounter);
+    }
+    ImGui::EndChild();
+    ImGui::PopStyleColor();
+}
+
 void EditorLayer::DrawDockspace()
 {
     static bool dockspaceOpen = true;
@@ -3432,6 +3476,7 @@ void EditorLayer::DrawDockspace()
         ImGui::PopStyleVar(2);
 
     DrawMainMenuBar();
+    DrawStartFallbackNotice();
 
     const ImGuiID dockspaceId = ImGui::GetID("MainEditorDockspace");
     if (m_ResetDockLayout)

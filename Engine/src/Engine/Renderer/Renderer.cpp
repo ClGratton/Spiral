@@ -93,6 +93,10 @@ namespace Engine
         RendererBackend s_ActiveBackend = RendererBackend::Headless;
         bool s_Initialized = false;
         std::string s_StartFailure = "The renderer could not start";
+        // These outlive Shutdown: the second start runs in a new Application.
+        std::optional<RHI::Backend> s_StartingApi; // under way, or failed
+        bool s_MayFallBack = false;
+        std::optional<RendererStartFallback> s_StartFallback;
 
         // Every step of the start logs its own reason before it fails. This keeps the last
         // one, an error before a warning, so no failure path has to pass it along.
@@ -251,6 +255,35 @@ namespace Engine
             }
 
             return "Unknown";
+        }
+
+        const char* ApiName(RHI::Backend api)
+        {
+            return api == RHI::Backend::NVRHIVulkan ? "Vulkan" : "Direct3D 12";
+        }
+
+        // Which native API this start uses, and whether a failure may try the other one.
+        RHI::Backend ChooseStartApi(const ApplicationCommandLineArgs& args)
+        {
+            const bool vulkan = args.HasFlag("--renderer-vulkan") || args.HasFlag("--vulkan-render-smoke");
+            // Takes the place of a person whose first API is the given one.
+            const std::string_view smoke = args.GetOptionValue("--renderer-fallback-smoke");
+            if (!smoke.empty() && smoke != "D3D12" && smoke != "Vulkan")
+                throw std::runtime_error("--renderer-fallback-smoke requires D3D12 or Vulkan");
+            const bool named = vulkan || args.HasFlag("--renderer-d3d12");
+            s_MayFallBack = !named && !s_StartFallback && HasNVRHID3D12() && HasNVRHIVulkan()
+                && (Application::IsAttended() || !smoke.empty());
+            if (s_StartFallback)
+                return s_StartFallback->Running;
+            return vulkan || (!named && smoke == "Vulkan") ? RHI::Backend::NVRHIVulkan : RHI::Backend::NVRHID3D12;
+        }
+
+        // When the second API fails too, its reason alone would hide the first one.
+        void NoteFailedStart()
+        {
+            if (s_StartFallback)
+                s_StartFailure = std::string(s_StartFallback->FailedName) + " could not start: " + s_StartFallback->Reason
+                    + ". " + s_StartFallback->RunningName + " could not start: " + s_StartFailure;
         }
 
         double ToMilliseconds(Clock::duration duration)
@@ -470,21 +503,21 @@ namespace Engine
 
         if (HasNativeWindow() && HasNVRHI())
         {
-            const ApplicationCommandLineArgs& args = Application::Get().GetSpecification().CommandLineArgs;
-            const bool requestVulkan = args.HasFlag("--renderer-vulkan") || args.HasFlag("--vulkan-render-smoke");
+            s_StartingApi = ChooseStartApi(Application::Get().GetSpecification().CommandLineArgs);
             Scope<NVRHIRenderBackend> backend = CreateScope<NVRHIRenderBackend>();
             NVRHIRenderBackend* backendPtr = backend.get();
-            if (requestVulkan)
-                backendPtr->SetRequestedBackend(RHI::Backend::NVRHIVulkan);
+            backendPtr->SetRequestedBackend(*s_StartingApi);
             s_Backend = std::move(backend);
             const bool started = [] { const StartFailureCapture capture; return s_Backend->Initialize(); }();
             if (!started)
             {
                 s_Backend.reset();
+                NoteFailedStart();
                 throw std::runtime_error(s_StartFailure);
             }
             else
             {
+                s_StartingApi.reset();
                 s_ActiveBackend = backendPtr->GetRendererBackend();
                 if (const RHI::DeviceCapabilities* capabilities = backendPtr->GetDeviceCapabilities())
                 {
@@ -600,7 +633,29 @@ namespace Engine
 
         Window& window = Application::Get().GetWindow();
         const StartFailureCapture capture;
-        return backend->InitializeImGui(nativeWindow, window.GetWidth(), window.GetHeight());
+        s_StartingApi = s_ActiveBackend == RendererBackend::NVRHIVulkan ? RHI::Backend::NVRHIVulkan : RHI::Backend::NVRHID3D12;
+        if (!backend->InitializeImGui(nativeWindow, window.GetWidth(), window.GetHeight()))
+        {
+            NoteFailedStart();
+            return false;
+        }
+        s_StartingApi.reset();
+        return true;
+    }
+
+    bool Renderer::FallBackAfterFailedStart(std::string_view reason)
+    {
+        if (!s_StartingApi || !s_MayFallBack)
+            return false;
+        const RHI::Backend other = *s_StartingApi == RHI::Backend::NVRHIVulkan ? RHI::Backend::NVRHID3D12 : RHI::Backend::NVRHIVulkan;
+        s_StartFallback = RendererStartFallback { other, ApiName(*s_StartingApi), ApiName(other), std::string(reason) };
+        Log::Warn(s_StartFallback->FailedName, " could not start, trying ", s_StartFallback->RunningName, " once. Reason: ", reason);
+        return true;
+    }
+
+    const RendererStartFallback* Renderer::GetStartFallback()
+    {
+        return s_StartFallback ? &*s_StartFallback : nullptr;
     }
 
     const std::string& Renderer::GetStartFailure()

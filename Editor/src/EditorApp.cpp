@@ -61,9 +61,10 @@ Engine::Application* Engine::CreateApplication(ApplicationCommandLineArgs args)
         || args.HasFlag("--editor-control-rollback-failure-smoke")
         || args.HasFlag("--editor-control-postcommit-rollback-failure-smoke")
         || args.HasFlag("--live-d3d12-pipeline-rebuild-smoke");
+    const bool fallbackSmoke = !args.GetOptionValue("--renderer-fallback-smoke").empty();
     const size_t benchmarkSamples = Engine::ResolveFramePacingBenchmarkSampleCount(
         args.GetOptionValue("--frame-pacing-benchmark-frames"));
-    specification.MaxFrames = args.HasFlag("--live-d3d12-pipeline-rebuild-smoke") ? 900 : (args.HasFlag("--vulkan-render-smoke")
+    specification.MaxFrames = args.HasFlag("--live-d3d12-pipeline-rebuild-smoke") ? 900 : fallbackSmoke ? 12 : (args.HasFlag("--vulkan-render-smoke")
         ? 60
         : (args.HasFlag("--frame-pacing-benchmark") ? static_cast<Engine::u32>(benchmarkSamples + 30) : ((args.HasFlag("--presentation-policy-smoke") || args.HasFlag("--frame-lifecycle-telemetry-smoke") || args.HasFlag("--smooth-frametime-candidate-smoke")) ? 12
             : (args.HasFlag("--scene-rendering-settings-smoke") ? 48 : args.HasFlag("--scene-origin-raster-smoke") ? 5 : (args.HasFlag("--editor-control-mailbox-smoke") ? 5 : (extendedSmoke ? 4 : (args.HasFlag("--smoke-test") ? 2 : 0)))))));

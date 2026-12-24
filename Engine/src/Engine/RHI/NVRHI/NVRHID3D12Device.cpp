@@ -3178,13 +3178,13 @@ namespace Engine::RHI
                 }
 
                 debug->EnableDebugLayer();
-                m_DebugLayerEnabled = true;
+                m_DebugLayer.Enabled = true;
             }
 
             bool CreateFactory()
             {
                 UINT flags = 0;
-                if (m_DebugLayerEnabled)
+                if (m_DebugLayer.Enabled)
                     flags |= DXGI_CREATE_FACTORY_DEBUG;
 
                 HRESULT result = CreateDXGIFactory2(flags, IID_PPV_ARGS(&m_Factory));
@@ -3725,7 +3725,20 @@ namespace Engine::RHI
             DeviceDescription m_Description;
             DeviceCapabilities m_Capabilities;
             NVRHIMessageCallback m_MessageCallback;
-            bool m_DebugLayerEnabled = false;
+            // The layer belongs to the process, not to one device. Left on, it also watches the
+            // D3D12 device a Vulkan driver makes for its swapchain, and ends the program there.
+            // Declared before m_Device, so it is switched off after the device is gone.
+            struct DebugLayer
+            {
+                bool Enabled = false;
+                ~DebugLayer()
+                {
+                    ComPtr<ID3D12Debug4> debug;
+                    if (Enabled && SUCCEEDED(D3D12GetDebugInterface(IID_PPV_ARGS(&debug))))
+                        debug->DisableDebugLayer();
+                }
+            };
+            DebugLayer m_DebugLayer;
             std::string m_AdapterName = "Unknown Adapter";
             std::string m_AdapterDriverVersion;
             u32 m_AdapterVendorId = 0;
@@ -3779,6 +3792,20 @@ namespace Engine::RHI
         (void)adapterInfo;
         (void)nativeHandles;
         return nullptr;
+#endif
+    }
+
+    u32 ReleaseNVRHID3D12Device(Scope<Device>& device, const NVRHID3D12NativeHandles& nativeHandles)
+    {
+#if defined(GE_HAS_NVRHI_D3D12)
+        auto* native = static_cast<ID3D12Device*>(nativeHandles.Device);
+        native->AddRef();
+        device.reset();
+        return native->Release();
+#else
+        (void)nativeHandles;
+        device.reset();
+        return 0;
 #endif
     }
 
