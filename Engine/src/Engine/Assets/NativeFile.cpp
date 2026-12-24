@@ -288,6 +288,38 @@ namespace Engine
         return ::flock(Fd(directory), LOCK_EX | LOCK_NB) == 0;
     }
 
+    // Holders share a flock on the directory itself; a remover needs it exclusively.
+    NativeFile HoldDirectory(const std::filesystem::path& path)
+    {
+        for (;;)
+        {
+            NativeFile held = OpenDirectoryPath(path, false, NativeShare::Pinned);
+            if (!held.IsOpen() || ::flock(Fd(held), LOCK_SH | LOCK_NB) != 0)
+                return {};
+            // A remover may have finished between the open and the lock.
+            struct stat opened {};
+            struct stat named {};
+            if (::fstat(Fd(held), &opened) != 0 || ::lstat(path.c_str(), &named) != 0)
+                return {};
+            if (opened.st_dev == named.st_dev && opened.st_ino == named.st_ino)
+                return held;
+        }
+    }
+
+    bool RemoveDirectoryUnlessHeld(const std::filesystem::path& path, const std::filesystem::path& doomed)
+    {
+        // The lock lasts until the tree is gone, so nobody can start to hold it in between.
+        const NativeFile directory = OpenDirectoryPath(path, false, NativeShare::AllowRename);
+        if (!directory.IsOpen() || ::flock(Fd(directory), LOCK_EX | LOCK_NB) != 0)
+            return false;
+        std::error_code error;
+        std::filesystem::rename(path, doomed, error);
+        if (error)
+            return false;
+        std::filesystem::remove_all(doomed, error);
+        return !error;
+    }
+
     bool FlushTree(const std::filesystem::path& directory, std::string&)
     {
         std::error_code filesystemError;
@@ -640,6 +672,23 @@ namespace Engine
         return false;
     }
 
+    NativeFile HoldDirectory(const std::filesystem::path& path)
+    {
+        return OpenDirectoryPath(path, false, NativeShare::Pinned);
+    }
+
+    bool RemoveDirectoryUnlessHeld(const std::filesystem::path& path, const std::filesystem::path& doomed)
+    {
+        // The rename fails while anyone holds the directory or reads a file in it, so nothing is ever
+        // half removed under a reader.
+        std::error_code error;
+        std::filesystem::rename(path, doomed, error);
+        if (error)
+            return false;
+        std::filesystem::remove_all(doomed, error);
+        return !error;
+    }
+
     bool FlushTree(const std::filesystem::path& directory, std::string& error)
     {
         std::error_code filesystemError;
@@ -682,6 +731,8 @@ namespace Engine
     NativeFile OpenDirectoryPath(const std::filesystem::path&, bool, NativeShare) { return NativeFile(NativeFileError::Other); }
     bool EnsureOwnerOnlyDirectoryPath(const std::filesystem::path&) { return false; }
     NativeFile OpenSourceFile(const std::filesystem::path&) { return NativeFile(NativeFileError::Other); }
+    NativeFile HoldDirectory(const std::filesystem::path&) { return NativeFile(NativeFileError::Other); }
+    bool RemoveDirectoryUnlessHeld(const std::filesystem::path&, const std::filesystem::path&) { return false; }
     NativeFile OpenDirectoryAt(const NativeFile&, const std::string&, NativeShare) { return NativeFile(NativeFileError::Other); }
     NativeFile CreateDirectoryAt(const NativeFile&, const std::string&, NativeAccess, NativeShare)
     {

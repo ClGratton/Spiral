@@ -31,7 +31,8 @@
 #include <system_error>
 #include <vector>
 
-#if defined(GE_PLATFORM_LINUX)
+#if !defined(_WIN32)
+    #include <signal.h>
     #include <sys/wait.h>
     #include <unistd.h>
 #endif
@@ -1043,9 +1044,6 @@ namespace SpiralTests
             // What opening the project does, and for finished files that no registry names, what the next save does.
             RemoveLocalImportLeftovers(reopened, steps[stop] == "registry"
                 ? LocalImportLeftovers::Unnamed : LocalImportLeftovers::Interrupted);
-#if !defined(_WIN32)
-            if (steps[stop] != "registry") // see the shortcut in LocalImports.cpp
-#endif
             passed &= Check(ReadFolder(root) == before, "after a kill nothing is left behind" + label);
             const GltfImportResult retried = GltfImporter::Import(source, reopened);
             passed &= Check(retried.Succeeded && ModelSize(reopened, first.MeshAsset) == 3.0f, "the import works the next time" + label);
@@ -1066,10 +1064,6 @@ namespace SpiralTests
     // Two Editors with one project: what one of them shows stays on disk while it runs.
     bool TestSavingRemovesOnlyImportsNobodyUses()
     {
-#if !defined(_WIN32)
-        SpiralTests::ReportSkipped("unnamed imports are removed only on Windows");
-        return true;
-#else
         ScopedFixture fixture;
         if (!Check(fixture.IsReady() && fixture.EnterAsWorkingDirectory(), "fixture root is available"))
             return false;
@@ -1089,13 +1083,40 @@ namespace SpiralTests
             passed &= Check(ModelSize(other, first.MeshAsset) == 1.0f && ResolvedTextures(other) == 1,
                 "a replaced import stays complete while another Editor shows it");
         }
+#if !defined(_WIN32)
+        // Another process holds it, then dies without releasing anything.
+        int ready[2] {};
+        if (!Check(::pipe(ready) == 0, "a pipe for the other process"))
+            return false;
+        const pid_t pid = ::fork();
+        if (pid == 0)
+        {
+            const std::vector<NativeFile> held = HoldLocalImports(other);
+            const char byte = held.empty() ? 'n' : 'y';
+            if (::write(ready[1], &byte, 1) == 1)
+                for (;;)
+                    ::pause();
+            ::_exit(1);
+        }
+        ::close(ready[1]);
+        char byte = 0;
+        passed &= Check(pid > 0 && ::read(ready[0], &byte, 1) == 1 && byte == 'y', "another process holds the import");
+        ::close(ready[0]);
+        RemoveLocalImportLeftovers(saved, LocalImportLeftovers::Unnamed);
+        passed &= Check(ModelSize(other, first.MeshAsset) == 1.0f && ResolvedTextures(other) == 1,
+            "a replaced import stays complete while another process holds it");
+        if (pid > 0)
+        {
+            ::kill(pid, SIGKILL);
+            ::waitpid(pid, nullptr, 0);
+        }
+#endif
         RemoveLocalImportLeftovers(saved, LocalImportLeftovers::Unnamed);
         passed &= Check(!std::filesystem::exists(first.CookedPath.parent_path().parent_path())
             && ModelSize(saved, first.MeshAsset) == 3.0f && ResolvedTextures(saved) == 1
             && ReadText(fixture.Path("Assets/imports/notes/mine.txt")) == "the user's",
             "then it is removed; the import in use and the user's own files stay");
         return passed;
-#endif
     }
 
     bool TestMeshAndTextureArtifactsRejectDeclaredCountsTheFileCannotSupply()

@@ -78,7 +78,7 @@ namespace Engine
         }
 
         // A name this module gives; anything else in the folder is the user's.
-        [[maybe_unused]] bool IsImportId(std::string_view name)
+        bool IsImportId(std::string_view name)
         {
             return name.size() >= kIdLength && (name.size() == kIdLength || name[kIdLength] == '-')
                 && std::all_of(name.begin(), name.begin() + kIdLength, [](char character)
@@ -217,22 +217,10 @@ namespace Engine
             const std::string name = PathToUtf8(folder.filename());
             if (name.starts_with(kStagingPrefix))
                 fs::remove_all(folder, error);
-#if defined(_WIN32)
-            // shortcut: elsewhere nothing stops a rename of a folder that another Editor holds, so
-            // unnamed folders stay there; remove them when NativeFile gains a shared lock.
             else if (what == LocalImportLeftovers::Unnamed && IsImportId(name)
                 && !named.contains(std::string(kImportsFolder) + '/' + name))
-            {
-                // The rename fails while anyone holds the folder or reads a file in it, so nothing is
-                // ever half removed under a reader.
-                const fs::path staging = imports / RandomStagingName();
-                fs::rename(folder, staging, error);
-                if (!error)
-                    fs::remove_all(staging, error);
-            }
-#endif
+                RemoveDirectoryUnlessHeld(folder, imports / RandomStagingName());
         }
-        (void)what;
     }
 
     std::vector<NativeFile> HoldLocalImports(const AssetRegistry& registry)
@@ -243,7 +231,7 @@ namespace Engine
                 roots.insert(asset.CookedRoot);
         std::vector<NativeFile> holds;
         for (const std::string& root : roots)
-            if (NativeFile hold = OpenDirectoryPath(registry.GetCookedArtifactBasePath() / root, false, NativeShare::Pinned);
+            if (NativeFile hold = HoldDirectory(registry.GetCookedArtifactBasePath() / root);
                 hold.IsOpen())
                 holds.push_back(std::move(hold));
         return holds;
