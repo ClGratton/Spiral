@@ -30,6 +30,8 @@ namespace Engine
     {
         constexpr std::string_view kDefaultSceneTextureSourcePath =
             "Engine/Generated/PrototypeSurface.rgba8";
+        constexpr std::string_view kDefaultSurfaceTextureSourcePath =
+            "Engine/Generated/DefaultSurface.rgba8";
         constexpr u32 kTextureArtifactVersion = 2;
         constexpr u64 kBytesPerRgba8Pixel = 4;
         constexpr u32 kMaxTextureDimension = 16384;
@@ -368,6 +370,29 @@ namespace Engine
         return kDefaultSceneTextureSourcePath;
     }
 
+    namespace
+    {
+        bool CookGeneratedBaseColor(AssetRegistry& registry, std::string_view sourcePath, u32 extent,
+            std::vector<u8> pixels, AssetHandle& outAsset, std::string& outError)
+        {
+            NormalizedTextureSource source;
+            source.SourcePath = std::string(sourcePath);
+            source.Role = TextureRole::BaseColor;
+            source.ColorSpace = TextureColorSpace::Srgb;
+            source.Width = extent;
+            source.Height = extent;
+            source.Mips = { std::move(pixels) };
+            source.MipPolicy = TextureMipPolicy::CompleteMissing;
+            TextureArtifact artifact;
+            if (!TextureImporter::CookNormalizedRgba8(
+                source, registry, TextureTargetProfile::RGBAFallback, artifact, outError))
+                return false;
+            outAsset = artifact.Asset;
+            outError.clear();
+            return true;
+        }
+    }
+
     bool EnsureDefaultSceneTextureArtifact(
         AssetRegistry& registry, AssetHandle& outAsset, std::string& outError)
     {
@@ -394,21 +419,58 @@ namespace Engine
             }
         }
 
-        NormalizedTextureSource source;
-        source.SourcePath = std::string(kDefaultSceneTextureSourcePath);
-        source.Role = TextureRole::BaseColor;
-        source.ColorSpace = TextureColorSpace::Srgb;
-        source.Width = extent;
-        source.Height = extent;
-        source.Mips = { std::move(pixels) };
-        source.MipPolicy = TextureMipPolicy::CompleteMissing;
-        TextureArtifact artifact;
-        if (!TextureImporter::CookNormalizedRgba8(
-            source, registry, TextureTargetProfile::RGBAFallback, artifact, outError))
-            return false;
-        outAsset = artifact.Asset;
-        outError.clear();
-        return true;
+        return CookGeneratedBaseColor(registry, kDefaultSceneTextureSourcePath, extent, std::move(pixels), outAsset, outError);
+    }
+
+    std::string_view GetDefaultSurfaceTextureSourcePath()
+    {
+        return kDefaultSurfaceTextureSourcePath;
+    }
+
+    bool EnsureDefaultSurfaceTextureArtifact(
+        AssetRegistry& registry, AssetHandle& outAsset, std::string& outError)
+    {
+        constexpr u32 extent = 512;
+        // Integer lattice noise that wraps at the tile border, so every platform cooks the same bytes.
+        const auto lattice = [](u32 x, u32 y, u32 seed)
+        {
+            u32 value = x * 0x9e3779b9u ^ y * 0x85ebca6bu ^ seed * 0xc2b2ae35u;
+            value ^= value >> 15u;
+            value *= 0x2c1b3c6du;
+            value ^= value >> 12u;
+            return static_cast<int>(value & 255u);
+        };
+        const auto noise = [&lattice](u32 x, u32 y, u32 cells)
+        {
+            const u32 step = extent / cells;
+            const u32 x0 = x / step, y0 = y / step;
+            const u32 x1 = (x0 + 1u) % cells, y1 = (y0 + 1u) % cells;
+            const int fx = static_cast<int>(x % step), fy = static_cast<int>(y % step);
+            const int size = static_cast<int>(step);
+            const int top = lattice(x0, y0, cells) * (size - fx) + lattice(x1, y0, cells) * fx;
+            const int bottom = lattice(x0, y1, cells) * (size - fx) + lattice(x1, y1, cells) * fx;
+            return (top * (size - fy) + bottom * fy) / (size * size) - 128;
+        };
+        std::vector<u8> pixels(static_cast<size_t>(extent) * extent * 4u);
+        for (u32 y = 0; y < extent; ++y)
+        {
+            for (u32 x = 0; x < extent; ++x)
+            {
+                int value = 205 + (noise(x, y, 8) * 8 + noise(x, y, 32) * 7
+                    + noise(x, y, 128) * 7 + noise(x, y, 512) * 9) / 128;
+                const u32 edge = std::min({ x, y, extent - 1u - x, extent - 1u - y });
+                if (edge < 2u)
+                    value -= 70;
+                else if (edge < 4u)
+                    value -= 18;
+                const size_t offset = (static_cast<size_t>(y) * extent + x) * 4u;
+                pixels[offset] = static_cast<u8>(value);
+                pixels[offset + 1] = static_cast<u8>(value - 1);
+                pixels[offset + 2] = static_cast<u8>(value - 4);
+                pixels[offset + 3] = 255;
+            }
+        }
+        return CookGeneratedBaseColor(registry, kDefaultSurfaceTextureSourcePath, extent, std::move(pixels), outAsset, outError);
     }
 
     std::filesystem::path GetCookedTextureArtifactPath(AssetHandle asset, TextureTargetProfile target)

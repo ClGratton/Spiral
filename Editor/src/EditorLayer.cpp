@@ -1,5 +1,7 @@
 #include "EditorLayer.h"
 
+#include "DefaultScene.h"
+
 #include "Engine/Events/KeyEvent.h"
 #include "Engine/Events/MouseEvent.h"
 #include "Engine/Assets/FabProjectState.h"
@@ -7063,6 +7065,21 @@ bool EditorLayer::LoadProject()
         m_ConsoleLines.emplace_back("Project load failed: default scene mesh artifact");
         return false;
     }
+    // Generated content is cooked outside the project, so a project that uses it
+    // recreates it here; older projects do not register it and are left alone.
+    Engine::AssetHandle generatedAsset = Engine::kInvalidAssetHandle;
+    std::string generatedError;
+    if ((loadedRegistry.FindAssetByPath(Engine::AssetType::Mesh, Engine::GetDefaultFloorMeshSourcePath())
+                != Engine::kInvalidAssetHandle
+            && !Engine::EnsureDefaultFloorMeshArtifact(loadedRegistry, generatedAsset, generatedError))
+        || (loadedRegistry.FindAssetByPath(Engine::AssetType::Texture, Engine::GetDefaultSurfaceTextureSourcePath())
+                != Engine::kInvalidAssetHandle
+            && !Engine::EnsureDefaultSurfaceTextureArtifact(loadedRegistry, generatedAsset, generatedError)))
+    {
+        Engine::Log::Error("Could not prepare the generated default scene content: ", generatedError);
+        m_ConsoleLines.emplace_back("Project load failed: generated default scene content");
+        return false;
+    }
     const bool defaultTextureWasMissing = loadedRegistry.FindAssetByPath(
         Engine::AssetType::Texture, Engine::GetDefaultSceneTextureSourcePath())
         == Engine::kInvalidAssetHandle;
@@ -7247,99 +7264,33 @@ void EditorLayer::EnsureDefaultSceneEntities()
         Engine::AssetType::Material,
         prototypeMaterialPath.string(),
         "Prototype Default");
-    if (!m_MaterialLibrary.Get(prototypeMaterialAsset))
+    Engine::AssetHandle surfaceTextureAsset = Engine::kInvalidAssetHandle;
+    if (!Engine::EnsureDefaultSurfaceTextureArtifact(m_AssetRegistry, surfaceTextureAsset, prototypeTextureError))
+        throw std::runtime_error("could not publish the default surface texture artifact: " + prototypeTextureError);
+    Engine::AssetHandle floorMeshAsset = Engine::kInvalidAssetHandle;
+    if (!Engine::EnsureDefaultFloorMeshArtifact(m_AssetRegistry, floorMeshAsset, prototypeMeshError))
+        throw std::runtime_error("could not publish the default floor mesh artifact: " + prototypeMeshError);
+    const std::filesystem::path floorMaterialPath = prototypeMaterialPath.parent_path() / "DefaultFloor.spiralmat";
+    const Engine::AssetHandle floorMaterialAsset = m_AssetRegistry.RegisterAsset(
+        Engine::AssetType::Material, floorMaterialPath.string(), "Default Floor");
+    const auto ensureMaterial = [this](Engine::AssetHandle asset, const std::filesystem::path& path,
+        const Engine::MaterialAsset& initial)
     {
-        const std::filesystem::path materialPath = ResolveProjectPath(prototypeMaterialPath.string(), true);
-        if (!m_MaterialLibrary.Load(prototypeMaterialAsset, materialPath))
-        {
-            Engine::MaterialAsset prototypeMaterial;
-            prototypeMaterial.Name = "Prototype Default";
-            prototypeMaterial.BaseColor = { 0.72f, 0.78f, 0.92f };
-            prototypeMaterial.Roughness = 0.45f;
-            m_MaterialLibrary.Set(prototypeMaterialAsset, prototypeMaterial);
-            SaveMaterialAsset(prototypeMaterialAsset);
-        }
-    }
-    if (Engine::MaterialAsset* prototypeMaterial = m_MaterialLibrary.Get(prototypeMaterialAsset);
-        prototypeMaterial && prototypeMaterial->Textures.BaseColor == Engine::kInvalidAssetHandle)
-    {
-        prototypeMaterial->Textures.BaseColor = prototypeTextureAsset;
-        prototypeMaterial->Samplers.BaseColor = Engine::MaterialTextureSampler::LinearWrap;
-        if (!SaveMaterialAsset(prototypeMaterialAsset))
-            throw std::runtime_error("could not save the default scene material texture binding");
-    }
+        if (m_MaterialLibrary.Get(asset) || m_MaterialLibrary.Load(asset, ResolveProjectPath(path.string(), true)))
+            return;
+        m_MaterialLibrary.Set(asset, initial);
+        if (!SaveMaterialAsset(asset))
+            throw std::runtime_error("could not save the default scene material " + initial.Name);
+    };
+    ensureMaterial(prototypeMaterialAsset, prototypeMaterialPath, DefaultScene::CubeMaterial(surfaceTextureAsset));
+    ensureMaterial(floorMaterialAsset, floorMaterialPath, DefaultScene::FloorMaterial(surfaceTextureAsset));
 
-    // Tracked by id: a scene that already has the entity (restored, renamed, duplicated
-    // by the user) keeps it, and nothing here looks an entity up by its editable name.
-    if (!m_ActiveScene.IsEntityValid(m_PrototypeMeshEntity))
-        m_PrototypeMeshEntity = {};
-    const bool createdPrototypeMesh = !m_PrototypeMeshEntity;
-    if (!m_PrototypeMeshEntity)
-        m_PrototypeMeshEntity = m_ActiveScene.CreateEntity("Prototype Mesh");
-    if (createdPrototypeMesh)
-    {
-        if (Engine::TransformComponent* transform =
-            m_ActiveScene.TryGetTransform(m_PrototypeMeshEntity))
-            transform->RotationDegrees = { -18.0f, 28.0f, 0.0f };
-    }
-    if (Engine::MeshRendererComponent* meshRenderer = m_ActiveScene.TryGetMeshRendererComponent(m_PrototypeMeshEntity))
-    {
-        meshRenderer->MeshAsset = prototypeMeshAsset;
-        meshRenderer->MaterialAsset = prototypeMaterialAsset;
-        if (meshRenderer->MeshName.empty())
-            meshRenderer->MeshName = "Prototype Cube";
-    }
-    else
-    {
-        Engine::MeshRendererComponent defaultMeshRenderer;
-        defaultMeshRenderer.MeshAsset = prototypeMeshAsset;
-        defaultMeshRenderer.MaterialAsset = prototypeMaterialAsset;
-        defaultMeshRenderer.MeshName = "Prototype Cube";
-        m_ActiveScene.AddMeshRendererComponent(m_PrototypeMeshEntity, defaultMeshRenderer);
-    }
-
-    // A brand-new scene (no prototype, no sun yet) also gets a floor to receive the shadow.
-    if (createdPrototypeMesh && !m_ActiveScene.IsEntityValid(m_DirectionalLightEntity))
-    {
-        const Engine::Entity floor = m_ActiveScene.CreateEntity("Floor");
-        if (Engine::TransformComponent* transform = m_ActiveScene.TryGetTransform(floor))
-            transform->Scale = { 8.0f, 0.1f, 8.0f };
-        m_ActiveScene.SetEntityWorldPosition(floor, { 0.0, -1.18, 0.0 });
-        Engine::MeshRendererComponent floorRenderer;
-        floorRenderer.MeshAsset = prototypeMeshAsset;
-        // A plain, untextured matte grey, so the shadow reads clearly.
-        const std::filesystem::path floorMaterialPath = prototypeMaterialPath.parent_path() / "DefaultFloor.spiralmat";
-        floorRenderer.MaterialAsset = m_AssetRegistry.RegisterAsset(
-            Engine::AssetType::Material, floorMaterialPath.string(), "Default Floor");
-        if (!m_MaterialLibrary.Get(floorRenderer.MaterialAsset)
-            && !m_MaterialLibrary.Load(floorRenderer.MaterialAsset, ResolveProjectPath(floorMaterialPath.string(), true)))
-        {
-            Engine::MaterialAsset floorMaterial;
-            floorMaterial.Name = "Default Floor";
-            floorMaterial.BaseColor = { 0.5f, 0.5f, 0.48f };
-            floorMaterial.Roughness = 0.8f;
-            m_MaterialLibrary.Set(floorRenderer.MaterialAsset, floorMaterial);
-            SaveMaterialAsset(floorRenderer.MaterialAsset);
-        }
-        floorRenderer.MeshName = "Floor";
-        m_ActiveScene.AddMeshRendererComponent(floor, floorRenderer);
-    }
-
-    if (!m_ActiveScene.IsEntityValid(m_DirectionalLightEntity))
-        m_DirectionalLightEntity = m_ActiveScene.CreateEntity("Directional Light");
-    if (!m_ActiveScene.TryGetLightComponent(m_DirectionalLightEntity))
-    {
-        Engine::LightComponent light;
-        light.Type = Engine::LightType::Directional;
-        light.Color = { 1.0f, 0.96f, 0.86f };
-        light.PhotometricValue = 30000.0;
-        m_ActiveScene.AddLightComponent(m_DirectionalLightEntity, light);
-        if (Engine::TransformComponent* transform = m_ActiveScene.TryGetTransform(m_DirectionalLightEntity))
-            transform->RotationDegrees = { 45.0f, -65.0f, 0.0f };
-    }
-
-    if (!m_ActiveScene.IsEntityValid(m_PlayerStartEntity))
-        m_PlayerStartEntity = m_ActiveScene.CreateEntity("Player Start");
+    // Every caller has just created an empty scene.
+    const DefaultScene::Entities entities = DefaultScene::Populate(m_ActiveScene,
+        { prototypeMeshAsset, prototypeMaterialAsset, floorMeshAsset, floorMaterialAsset });
+    m_PrototypeMeshEntity = entities.PrototypeMesh;
+    m_DirectionalLightEntity = entities.DirectionalLight;
+    m_PlayerStartEntity = entities.PlayerStart;
 
     if (!m_SelectedEntity)
         m_SelectedEntity = m_PrototypeMeshEntity;

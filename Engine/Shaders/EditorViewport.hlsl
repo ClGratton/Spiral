@@ -381,7 +381,8 @@ bool ValidateSceneShadowState()
     return abs(ShadowParameters.x - expectedInverseResolution) <= 0.0000001f;
 }
 
-float EvaluatePrimaryDirectionalShadow(float4 shadowPosition, float3 N, float3 L)
+float EvaluatePrimaryDirectionalShadow(float4 shadowPosition, float2 filterTexels,
+    float3 N, float3 L)
 {
     if (ShadowState.x == 0u)
         return 1.0f;
@@ -393,17 +394,27 @@ float EvaluatePrimaryDirectionalShadow(float4 shadowPosition, float3 N, float3 L
     if (projected.z < 0.0f || projected.z > 1.0f
         || any(uv < 0.0f) || any(uv > 1.0f))
         return 1.0f;
-    const float bias = ShadowParameters.y
-        + ShadowParameters.z * (1.0f - saturate(dot(N, L)));
+    const float bias = (ShadowParameters.y
+        + ShadowParameters.z * (1.0f - saturate(dot(N, L))))
+        * max(filterTexels.x, filterTexels.y);
     const float receiverDepth = projected.z - bias;
+    // 3x3 PCF with bilinearly weighted comparisons: the nine comparisons share
+    // 4x4 texels, whose per-axis weights are (1-f, 1, 1, f). Unweighted
+    // comparisons quantize visibility to ninths and show the texel grid. Where
+    // texels are smaller than pixels the taps spread out to cover the pixel.
+    const float2 texel = uv * (float)ShadowState.z - 0.5f;
+    const float2 f = texel - floor(texel);
+    const float4 weightX = float4(1.0f - f.x, 1.0f, 1.0f, f.x);
+    const float4 weightY = float4(1.0f - f.y, 1.0f, 1.0f, f.y);
     float visibility = 0.0f;
-    [unroll] for (int y = -1; y <= 1; ++y)
+    [unroll] for (int y = 0; y < 4; ++y)
     {
-        [unroll] for (int x = -1; x <= 1; ++x)
+        [unroll] for (int x = 0; x < 4; ++x)
         {
-            const float sampledDepth = SceneShadowDepth.SampleLevel(
-                SceneShadowSampler, uv + float2(x, y) * ShadowParameters.x, 0.0f);
-            visibility += receiverDepth <= sampledDepth ? 1.0f : 0.0f;
+            const float2 offset = (float2(x, y) - 1.0f - f) * filterTexels;
+            const float sampledDepth = SceneShadowDepth.SampleLevel(SceneShadowSampler,
+                uv + offset * ShadowParameters.x, 0.0f);
+            visibility += receiverDepth <= sampledDepth ? weightX[x] * weightY[y] : 0.0f;
         }
     }
     return visibility / 9.0f;
@@ -412,7 +423,7 @@ float EvaluatePrimaryDirectionalShadow(float4 shadowPosition, float3 N, float3 L
 
 #if GE_SCENE_LIGHT_PAYLOAD
 bool EvaluateSceneLightRecord(uint lightIndex, bool requireDirectional,
-    float3 viewPosition, float4 shadowPosition,
+    float3 viewPosition, float4 shadowPosition, float2 shadowFilterTexels,
     float3 surfaceBaseColor, float metallic,
     float perceptualRoughness, float3 N, float3 V, inout float3 direct)
 {
@@ -452,7 +463,7 @@ bool EvaluateSceneLightRecord(uint lightIndex, bool requireDirectional,
             if (meta.w != 1u)
                 return false;
             shadowVisibility = EvaluatePrimaryDirectionalShadow(
-                shadowPosition, N, L);
+                shadowPosition, shadowFilterTexels, N, L);
         }
 #endif
         const float3 contribution = EvaluateDirectBrdf(surfaceBaseColor, metallic,
@@ -591,12 +602,16 @@ float4 PSMain(VSOutput input) : SV_Target0
     const float3 N = NormalizeOrFallback(input.ViewNormal, float3(0.0f, 0.0f, -1.0f));
     const float3 V = NormalizeOrFallback(-input.ViewPosition, N);
 #if GE_SCENE_LIGHT_PAYLOAD
+    // Shadow texels per tap: three quarters of the pixel's footprint, at least one.
+    // Taken here because derivatives are undefined inside the light loops.
+    const float2 shadowFilterTexels = clamp(fwidth(input.ShadowPosition.xy)
+        * (0.375f * (float)ShadowState.z), 1.0f, 6.0f);
     float3 direct = 0.0f.xxx;
     [loop] for (uint i = 0u; i < lightHeader.DirectionalCount; ++i)
     {
         const uint index = LoadPackedScalar(lightHeader.DirectionalOffset, i);
         if (index >= lightHeader.LightCount || !EvaluateSceneLightRecord(index,
-            true, input.ViewPosition, input.ShadowPosition, surfaceBaseColor, metallic,
+            true, input.ViewPosition, input.ShadowPosition, shadowFilterTexels, surfaceBaseColor, metallic,
             perceptualRoughness, N, V, direct))
             return StoreSceneLinearHdr(float3(4.0f, 0.0f, 4.0f), 1.0f, preExposure);
     }
@@ -626,7 +641,7 @@ float4 PSMain(VSOutput input) : SV_Target0
     {
         const uint index = LoadPackedScalar(lightHeader.LocalOffset, cursor);
         if (index >= lightHeader.LightCount || !EvaluateSceneLightRecord(index,
-            false, input.ViewPosition, input.ShadowPosition, surfaceBaseColor, metallic,
+            false, input.ViewPosition, input.ShadowPosition, shadowFilterTexels, surfaceBaseColor, metallic,
             perceptualRoughness, N, V, direct))
             return StoreSceneLinearHdr(float3(4.0f, 0.0f, 4.0f), 1.0f, preExposure);
     }

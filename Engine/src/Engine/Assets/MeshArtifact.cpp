@@ -75,6 +75,7 @@ namespace Engine
         static_assert(sizeof(MeshArtifactVertex) == kMeshArtifactVertexStrideBytes);
 
         constexpr std::string_view kDefaultSceneMeshSourcePath = "Engine/Generated/PrototypeCube.mesh";
+        constexpr std::string_view kDefaultFloorMeshSourcePath = "Engine/Generated/DefaultFloor.mesh";
     }
 
     std::filesystem::path GetCookedMeshArtifactPath(AssetHandle asset)
@@ -245,32 +246,76 @@ namespace Engine
         return true;
     }
 
-    bool StoreDefaultSceneMeshArtifact(AssetHandle asset, std::string& outError)
+    namespace
     {
-        MeshArtifact artifact;
-        return CreateDefaultSceneMeshArtifact(asset, artifact, outError)
-            && StoreMeshArtifact(GetCookedMeshArtifactPath(asset), artifact, outError);
+        bool CreateDefaultFloorMeshArtifact(AssetHandle asset, MeshArtifact& outArtifact, std::string& outError)
+        {
+            constexpr float extent = 2000.0f;
+            constexpr float repeats = extent / 2.0f;
+            MeshArtifact candidate;
+            candidate.Asset = asset;
+            candidate.SourcePath = std::string(kDefaultFloorMeshSourcePath);
+            candidate.Vertices.resize(4);
+            for (size_t index = 0; index < 4; ++index)
+            {
+                MeshArtifactVertex& vertex = candidate.Vertices[index];
+                const float x = index == 0 || index == 1 ? -1.0f : 1.0f;
+                const float z = index == 1 || index == 2 ? 1.0f : -1.0f;
+                vertex.Position[0] = x * extent;
+                vertex.Position[2] = z * extent;
+                vertex.Normal[1] = 1.0f;
+                std::fill(std::begin(vertex.Color), std::end(vertex.Color), 1.0f);
+                vertex.UV[0] = x * repeats;
+                vertex.UV[1] = -z * repeats;
+            }
+            candidate.Indices = { 0, 1, 2, 0, 2, 3 };
+            candidate.Primitives = {{ 0, 0, 0, sizeof(MeshArtifactVertex) * candidate.Vertices.size(), 0, sizeof(u32) * candidate.Indices.size() }};
+            if (!ValidateMeshArtifact(candidate, outError))
+                return false;
+            outArtifact = std::move(candidate);
+            return true;
+        }
+
+        bool EnsureGeneratedMeshArtifact(AssetRegistry& registry, std::string_view sourcePath, const char* name,
+            bool (*create)(AssetHandle, MeshArtifact&, std::string&), AssetHandle& outAsset, std::string& outError)
+        {
+            const AssetHandle existing = registry.FindAssetByPath(AssetType::Mesh, sourcePath);
+            const bool newlyRegistered = existing == kInvalidAssetHandle;
+            const AssetHandle candidate = newlyRegistered
+                ? registry.RegisterAsset(AssetType::Mesh, std::string(sourcePath), name)
+                : existing;
+            MeshArtifact artifact;
+            if (candidate == kInvalidAssetHandle || !create(candidate, artifact, outError)
+                || !StoreMeshArtifact(GetCookedMeshArtifactPath(candidate), artifact, outError))
+            {
+                if (newlyRegistered && candidate != kInvalidAssetHandle)
+                    registry.RemoveAsset(candidate);
+                if (candidate == kInvalidAssetHandle && outError.empty())
+                    outError = "could not register the generated mesh " + std::string(sourcePath);
+                return false;
+            }
+
+            outAsset = candidate;
+            outError.clear();
+            return true;
+        }
+    }
+
+    std::string_view GetDefaultFloorMeshSourcePath()
+    {
+        return kDefaultFloorMeshSourcePath;
     }
 
     bool EnsureDefaultSceneMeshArtifact(AssetRegistry& registry, AssetHandle& outAsset, std::string& outError)
     {
-        const AssetHandle existing = registry.FindAssetByPath(AssetType::Mesh, kDefaultSceneMeshSourcePath);
-        const bool newlyRegistered = existing == kInvalidAssetHandle;
-        const AssetHandle candidate = newlyRegistered
-            ? registry.RegisterAsset(AssetType::Mesh, std::string(kDefaultSceneMeshSourcePath), "Prototype Cube")
-            : existing;
-        if (candidate == kInvalidAssetHandle || !StoreDefaultSceneMeshArtifact(candidate, outError))
-        {
-            if (newlyRegistered && candidate != kInvalidAssetHandle)
-                registry.RemoveAsset(candidate);
-            if (candidate == kInvalidAssetHandle && outError.empty())
-                outError = "could not register the default scene mesh";
-            return false;
-        }
+        return EnsureGeneratedMeshArtifact(registry, kDefaultSceneMeshSourcePath, "Prototype Cube",
+            CreateDefaultSceneMeshArtifact, outAsset, outError);
+    }
 
-        outAsset = candidate;
-        outError.clear();
-        return true;
+    bool EnsureDefaultFloorMeshArtifact(AssetRegistry& registry, AssetHandle& outAsset, std::string& outError)
+    {
+        return EnsureGeneratedMeshArtifact(registry, kDefaultFloorMeshSourcePath, "Default Floor",
+            CreateDefaultFloorMeshArtifact, outAsset, outError);
     }
 
     bool ValidateMeshArtifact(const MeshArtifact& artifact, std::string& outError)

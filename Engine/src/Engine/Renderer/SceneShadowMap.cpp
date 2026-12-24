@@ -210,6 +210,11 @@ namespace Engine
             std::numeric_limits<float>::max(), std::numeric_limits<float>::max() };
         Math::Vec3 maximum { -std::numeric_limits<float>::max(),
             -std::numeric_limits<float>::max(), -std::numeric_limits<float>::max() };
+        // Only what lies under a caster along the light can be shadowed, so casters
+        // alone set the width and height; receivers extend the depth range.
+        std::vector<bool> casts(frame.Instances.size(), false);
+        for (const SceneShadowCaster& caster : candidate.Casters)
+            casts[caster.InstanceIndex] = true;
         for (size_t index = 0; index < frame.Instances.size(); ++index)
         {
             for (const Math::Vec3& corner : Corners(objectBounds[index]))
@@ -219,12 +224,14 @@ namespace Engine
                 const Math::Vec3 lightSpace = TransformPoint(relative, lightBasis);
                 if (!Finite(lightSpace))
                     return fail("shadow preparation overflowed transformed receiver bounds");
+                minimum.Z = std::min(minimum.Z, lightSpace.Z);
+                maximum.Z = std::max(maximum.Z, lightSpace.Z);
+                if (!casts[index])
+                    continue;
                 minimum.X = std::min(minimum.X, lightSpace.X);
                 minimum.Y = std::min(minimum.Y, lightSpace.Y);
-                minimum.Z = std::min(minimum.Z, lightSpace.Z);
                 maximum.X = std::max(maximum.X, lightSpace.X);
                 maximum.Y = std::max(maximum.Y, lightSpace.Y);
-                maximum.Z = std::max(maximum.Z, lightSpace.Z);
             }
         }
 
@@ -268,10 +275,11 @@ namespace Engine
         candidate.WorldUnitsPerTexel = worldUnitsPerTexel;
         // The bias has to cover the depth slope across the 3x3 filter, so it is
         // measured in texels of this map's depth range; a fixed value striped
-        // large receivers with acne.
+        // large receivers with acne. The lower limit only covers float rounding:
+        // a larger one detaches shadows when a big receiver stretches the range.
         const float texelDepth = worldUnitsPerTexel / (farPlane - nearPlane);
-        candidate.ConstantDepthBias = std::max(2.0f * texelDepth, 0.00025f);
-        candidate.SlopeDepthBias = candidate.ConstantDepthBias * 2.0f;
+        candidate.ConstantDepthBias = std::max(2.0f * texelDepth, 0.000001f);
+        candidate.SlopeDepthBias = candidate.ConstantDepthBias * 4.0f;
         candidate.Enabled = Finite(candidate.CameraRelativeToShadowClip);
         if (!candidate.Enabled)
             return fail("shadow preparation produced a nonfinite light matrix");

@@ -73,8 +73,10 @@ namespace Engine
     // runtime mesh format or a renderer-side fallback.
     std::string_view GetDefaultSceneMeshSourcePath();
     bool CreateDefaultSceneMeshArtifact(AssetHandle asset, MeshArtifact& outArtifact, std::string& outError);
-    bool StoreDefaultSceneMeshArtifact(AssetHandle asset, std::string& outError);
     bool EnsureDefaultSceneMeshArtifact(AssetRegistry& registry, AssetHandle& outAsset, std::string& outError);
+    // Ground of a new scene: one upward 4 km square at y=0 whose UVs repeat every two metres.
+    std::string_view GetDefaultFloorMeshSourcePath();
+    bool EnsureDefaultFloorMeshArtifact(AssetRegistry& registry, AssetHandle& outAsset, std::string& outError);
     // Fills an all-zero normal field per primitive from its triangle winding.
     // Authored finite unit normals are preserved within the admitted artifact
     // tolerance; mixed, non-finite, non-unit, or degenerate primitive data

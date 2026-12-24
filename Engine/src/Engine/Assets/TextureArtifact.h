@@ -114,6 +114,10 @@ namespace Engine
     // The default Editor scene uses one deterministic, full-mip sRGB surface
     // through the normal registry/artifact path. It is not a renderer fallback.
     std::string_view GetDefaultSceneTextureSourcePath();
+    // Tileable light concrete with a thin joint along the tile border; new scenes tint it per material.
+    std::string_view GetDefaultSurfaceTextureSourcePath();
+    bool EnsureDefaultSurfaceTextureArtifact(
+        AssetRegistry& registry, AssetHandle& outAsset, std::string& outError);
     bool EnsureDefaultSceneTextureArtifact(
         AssetRegistry& registry, AssetHandle& outAsset, std::string& outError);
 

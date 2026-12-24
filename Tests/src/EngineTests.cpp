@@ -81,6 +81,7 @@
 #include "PickingMathTests.h"
 #include "PanelVisibilityTests.h"
 #include "ScenePrerequisiteTests.h"
+#include "DefaultScene.h"
 #include "BrowserPanelTests.h"
 #include "FabSafeguardTests.h"
 #include "BrowserSigninPolicyTests.h"
@@ -7464,6 +7465,144 @@ namespace
                 "a scene without a shadow-enabled directional publishes explicit disabled frame and shader constants");
     }
 
+    // One 1 m caster at casterPosition over a 2 km ground at y=0 that casts nothing.
+    bool PrepareShadowOverLargeGround(const Engine::Math::Vec3& casterPosition, bool groundPresent,
+        bool casterCasts, Engine::SceneShadowMapFrame& outShadow)
+    {
+        using namespace Engine;
+        SceneRasterFrame frame;
+        frame.HasValidView = true;
+        SceneMaterialRow opaque;
+        opaque.IsError = false;
+        opaque.Material.AlphaMode = MaterialAlphaMode::Opaque;
+        frame.MaterialRows = { opaque };
+        SceneRasterInstance caster;
+        caster.MaterialId = 0;
+        caster.CastsShadows = casterCasts;
+        caster.CameraRelativeModel = Math::Translation(casterPosition);
+        frame.Instances = { caster };
+        std::vector<SceneObjectBounds> bounds { { { -0.5f, -0.5f, -0.5f }, { 0.5f, 0.5f, 0.5f } } };
+        if (groundPresent)
+        {
+            SceneRasterInstance ground;
+            ground.MaterialId = 0;
+            ground.CastsShadows = false;
+            ground.CameraRelativeModel = Math::Mat4::Identity();
+            frame.Instances.push_back(ground);
+            bounds.push_back({ { -1000.0f, 0.0f, -1000.0f }, { 1000.0f, 0.0f, 1000.0f } });
+        }
+        ClusteredLightRecord light;
+        light.SourceEntity = 7;
+        light.Type = LightType::Directional;
+        light.WorldDirection = { 0.6f, -0.8f, 0.0f };
+        light.CastsShadows = true;
+        frame.LightGrid.Lights = { light };
+        frame.LightGrid.GlobalLightIndices = { 0 };
+        std::string error;
+        return TryPrepareSceneShadowMap(frame, bounds, kSceneShadowMapResolution, outShadow, error);
+    }
+
+    bool TestSceneShadowMapFitsCastersAndReachesEveryReceiver()
+    {
+        using namespace Engine;
+        const auto project = [](const SceneShadowMapFrame& shadow, const Math::Vec3& point)
+        {
+            const float* m = shadow.CameraRelativeToShadowClip.Values;
+            return Math::Vec3 {
+                point.X * m[0] + point.Y * m[4] + point.Z * m[8] + m[12],
+                point.X * m[1] + point.Y * m[5] + point.Z * m[9] + m[13],
+                point.X * m[2] + point.Y * m[6] + point.Z * m[10] + m[14] };
+        };
+        SceneShadowMapFrame alone, grounded, high, moved, empty;
+        const bool prepared = PrepareShadowOverLargeGround({ 0.0f, 0.5f, 0.0f }, false, true, alone)
+            && PrepareShadowOverLargeGround({ 0.0f, 0.5f, 0.0f }, true, true, grounded)
+            && PrepareShadowOverLargeGround({ 0.0f, 80.0f, 0.0f }, true, true, high)
+            && PrepareShadowOverLargeGround({ 0.37f, 0.5f, -0.21f }, true, true, moved)
+            && alone.Enabled && grounded.Enabled && high.Enabled && moved.Enabled;
+        const bool sameDetail = prepared && grounded.WorldUnitsPerTexel == alone.WorldUnitsPerTexel
+            && grounded.WorldUnitsPerTexel < 0.005f;
+        // Depth covers the far corners of the ground on both sides of the light.
+        const Math::Vec3 west = project(grounded, { -1000.0f, 0.0f, 0.0f });
+        const Math::Vec3 east = project(grounded, { 1000.0f, 0.0f, 0.0f });
+        const bool depthCovers = prepared && west.Z > 0.0f && west.Z < 1.0f && east.Z > 0.0f && east.Z < 1.0f;
+        // From 80 m up, a (0.6, -0.8, 0) light throws the shadow 60 m sideways.
+        const Math::Vec3 casterClip = project(high, { 0.0f, 80.0f, 0.0f });
+        const Math::Vec3 shadowClip = project(high, { 60.0f, 0.0f, 0.0f });
+        const bool distantShadowFound = prepared && std::abs(shadowClip.X) < 1.0f && std::abs(shadowClip.Y) < 1.0f
+            && std::abs(shadowClip.X - casterClip.X) < 0.001f && std::abs(shadowClip.Y - casterClip.Y) < 0.001f
+            && shadowClip.Z > casterClip.Z + high.SlopeDepthBias && shadowClip.Z < 1.0f;
+        // The same world point keeps its place inside a texel when the caster moves.
+        const auto fraction = [&](const SceneShadowMapFrame& shadow, bool vertical)
+        {
+            const Math::Vec3 clip = project(shadow, { 0.0f, 0.0f, 0.0f });
+            const double texel = (static_cast<double>(vertical ? clip.Y : clip.X) * 0.5 + 0.5) * shadow.Resolution;
+            return texel - std::floor(texel);
+        };
+        const auto wrapped = [](double a, double b)
+        { const double d = std::abs(a - b); return std::min(d, 1.0 - d); };
+        const bool stable = prepared && moved.WorldUnitsPerTexel == grounded.WorldUnitsPerTexel
+            && wrapped(fraction(moved, false), fraction(grounded, false)) < 0.02
+            && wrapped(fraction(moved, true), fraction(grounded, true)) < 0.02;
+        // A long depth range must not turn the bias into a visible gap.
+        const float depthRange = 1.0f / std::hypot(grounded.CameraRelativeToShadowClip.Values[2],
+            grounded.CameraRelativeToShadowClip.Values[6], grounded.CameraRelativeToShadowClip.Values[10]);
+        const bool attached = prepared && grounded.ConstantDepthBias * depthRange < 0.02f;
+        const bool noCasters = PrepareShadowOverLargeGround({ 0.0f, 0.5f, 0.0f }, true, false, empty)
+            && !empty.Enabled && empty.Casters.empty();
+        return Expect(sameDetail, "a ground that casts nothing does not cost shadow detail")
+            && Expect(depthCovers, "the shadow depth range reaches both ends of a large receiver")
+            && Expect(distantShadowFound, "a shadow far from its caster falls inside the map, behind the caster")
+            && Expect(stable, "a moving caster keeps the texel size and the world-fixed texel grid")
+            && Expect(attached, "the depth bias stays under two centimetres on a kilometre-long range")
+            && Expect(noCasters, "receivers without a caster publish a valid disabled shadow");
+    }
+
+    bool TestNewSceneHasLitGroundAndRoomForAnImport()
+    {
+        using namespace Engine;
+        AssetRegistry registry;
+        DefaultScene::Assets assets { 0, 11, 0, 12 };
+        AssetHandle surface = kInvalidAssetHandle;
+        std::string error;
+        const bool cooked = EnsureDefaultSceneMeshArtifact(registry, assets.CubeMesh, error)
+            && EnsureDefaultFloorMeshArtifact(registry, assets.FloorMesh, error)
+            && EnsureDefaultSurfaceTextureArtifact(registry, surface, error);
+        MeshArtifactBounds cube, floorBounds;
+        const bool bounded = cooked && ResolveMeshArtifactBounds(registry, assets.CubeMesh, cube, error)
+            && ResolveMeshArtifactBounds(registry, assets.FloorMesh, floorBounds, error);
+        for (AssetHandle mesh : { assets.CubeMesh, assets.FloorMesh })
+        {
+            std::error_code ignored;
+            std::filesystem::remove(GetCookedMeshArtifactPath(mesh), ignored);
+        }
+
+        Scene scene;
+        const DefaultScene::Entities entities = DefaultScene::Populate(scene, assets);
+        const MeshRendererComponent* floor = scene.TryGetMeshRendererComponent(entities.Floor);
+        const LightComponent* sun = scene.TryGetLightComponent(entities.DirectionalLight);
+        Math::DVec3 floorPosition, cubePosition;
+        const bool placed = scene.TryGetEntityApproximateWorldPosition(entities.Floor, floorPosition)
+            && scene.TryGetEntityApproximateWorldPosition(entities.PrototypeMesh, cubePosition);
+        const bool ground = bounded && placed && floor && floor->Visible && !floor->CastsShadows
+            && floor->MeshAsset == assets.FloorMesh && floor->MaterialAsset == assets.FloorMaterial
+            && floorPosition.Y == 0.0 && floorBounds.Max[1] == 0.0f
+            // The far plane of a wide viewport reaches past its own distance at the edges.
+            && floorBounds.Max[0] >= 2.0f * scene.GetMainCamera().Projection.FarClip;
+        const bool lit = sun && sun->Type == LightType::Directional && sun->CastsShadows
+            && sun->PhotometricValue > 0.0
+            && scene.TryGetTransform(entities.DirectionalLight)->RotationDegrees.X > 0.0f;
+        // The cube rests on the ground and even its corners stay off the origin.
+        const bool room = bounded && placed && cubePosition.Y + cube.Min[1] == 0.0
+            && std::hypot(cubePosition.X, cubePosition.Z) > 0.75 * std::sqrt(2.0);
+        const bool materials = DefaultScene::FloorMaterial(surface).Textures.BaseColor == surface
+            && DefaultScene::CubeMaterial(surface).Textures.BaseColor == surface
+            && surface != kInvalidAssetHandle;
+        return Expect(ground, "a new scene has a visible ground at y=0 that reaches past the far clip and casts nothing")
+            && Expect(lit, "a new scene has a shadow-casting sun above the horizon")
+            && Expect(room, "the default cube stands on the ground and leaves the origin free")
+            && Expect(materials, "the default materials use the generated surface texture");
+    }
+
     bool TestBasicPbrCpuReferenceUsesAcceptedConvention()
     {
         using Vec = std::array<double, 3>;
@@ -13932,6 +14071,8 @@ int main(int argc, char** argv)
         FAST_TEST("Scene debug overlay depth is perspective correct and occlusion tolerance holds", TestSceneDebugOverlayDepthIsPerspectiveCorrectAndOcclusionToleranceHolds),
         FAST_TEST("Scene sky atmosphere preparation is deterministic and bounded", TestSceneSkyAtmospherePreparationIsDeterministicAndBounded),
         FAST_TEST("Scene shadow map preparation is stabilized and classifies caster modes", TestSceneShadowMapPreparationIsStableAndExplicit),
+        FAST_TEST("Scene shadow map fits casters and reaches every receiver", TestSceneShadowMapFitsCastersAndReachesEveryReceiver),
+        FAST_TEST("New scene has lit ground and room for an import", TestNewSceneHasLitGroundAndRoomForAnImport),
         FAST_TEST("Basic PBR CPU reference uses accepted convention", TestBasicPbrCpuReferenceUsesAcceptedConvention),
         FAST_TEST("Clustered light grid builds bounded deterministic assignments", TestClusteredLightGridBuildsBoundedDeterministicAssignments),
         FAST_TEST("Scene light payload packs complete typed records transactionally", TestSceneLightPayloadPacksTransactionally),

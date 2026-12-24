@@ -32,6 +32,8 @@ project "EngineTests"
         -- Project-state snapshot for undo: equality, estimate, camera-edit test (Engine types only).
         "../Editor/src/EditorHistoryState.cpp",
         "../Editor/src/FabEditorAdoption.cpp",
+        -- Content of a new scene (Engine types only).
+        "../Editor/src/DefaultScene.cpp",
         -- Pure Editor-private viewport picking and framing math (Engine::Math only).
         "../Editor/src/Viewport/PickingMath.cpp",
         -- Pure Editor-private gizmo session (tool/space/snap state, commands, pointer
