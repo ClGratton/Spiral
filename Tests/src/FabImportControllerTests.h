@@ -8,6 +8,7 @@ namespace SpiralTests
     bool TestFabImportControllerRejectsHostilePackagesWithoutChangingTheProject();
     bool TestFabImportControllerValidatesAndBindsProvenance();
     bool TestFabImportControllerCancelsAtEveryHookAndInjectsCommitFailures();
+    bool TestFabImportControllerCommitsEveryMaterialAtOnce();
     bool TestFabImportControllerRejectsStaleBasesAndAssignmentMismatches();
     bool TestFabImportControllerStateMachineMatchesModel();
 }

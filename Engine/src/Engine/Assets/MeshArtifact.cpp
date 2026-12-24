@@ -22,7 +22,10 @@ namespace Engine
 {
     namespace
     {
-        constexpr u32 kMeshArtifactVersion = 3;
+        // Version 4 adds a material slot to each primitive. A mesh that only uses slot 0 is
+        // still written as version 3, so its bytes and every receipt hash of them stay the same.
+        constexpr u32 kMeshArtifactVersion = 4;
+        constexpr u32 kMeshArtifactTangentVersion = 3;
         constexpr u64 kVersion1VertexStrideBytes = 32;
         constexpr u64 kVersion2VertexStrideBytes = 44;
         constexpr u64 kMeshArtifactVertexStrideBytes = 60;
@@ -620,6 +623,11 @@ namespace Engine
             }
         for (const MeshArtifactPrimitive& primitive : artifact.Primitives)
         {
+            if (primitive.MaterialSlot >= kMaxMeshMaterialSlots)
+            {
+                outError = "mesh artifact material slot is outside the supported range";
+                return false;
+            }
             const u64 totalVertexBytes = artifact.Vertices.size() * kMeshArtifactVertexStrideBytes;
             const u64 totalIndexBytes = artifact.Indices.size() * kMeshArtifactIndexStrideBytes;
             if (primitive.VertexByteSize == 0 || primitive.IndexByteSize == 0
@@ -650,6 +658,14 @@ namespace Engine
         outError.clear();
         return true;
     }
+    }
+
+    u32 GetMeshMaterialSlotCount(const MeshArtifact& artifact)
+    {
+        u32 count = 1;
+        for (const MeshArtifactPrimitive& primitive : artifact.Primitives)
+            count = std::max(count, primitive.MaterialSlot + 1);
+        return count;
     }
 
     bool ComputeMeshArtifactBounds(const MeshArtifact& artifact, MeshArtifactBounds& outBounds, std::string& outError)
@@ -746,7 +762,8 @@ namespace Engine
         std::ostringstream output;
         output.imbue(std::locale::classic());
         output << std::setprecision(std::numeric_limits<float>::max_digits10);
-        output << "SpiralMeshArtifact " << kMeshArtifactVersion << '\n';
+        const bool severalMaterials = GetMeshMaterialSlotCount(artifact) > 1;
+        output << "SpiralMeshArtifact " << (severalMaterials ? kMeshArtifactVersion : kMeshArtifactTangentVersion) << '\n';
         output << "Source " << std::quoted(artifact.SourcePath) << '\n';
         output << "MeshAsset " << artifact.Asset << '\n';
         output << "VertexLayout PositionNormalColorUVTangent32F\n";
@@ -757,9 +774,14 @@ namespace Engine
         output << "IndexCount " << artifact.Indices.size() << '\n';
         output << "PrimitiveCount " << artifact.Primitives.size() << '\n';
         for (const MeshArtifactPrimitive& primitive : artifact.Primitives)
+        {
             output << "Primitive " << primitive.SourceMeshIndex << ' ' << primitive.SourcePrimitiveIndex << ' '
                 << primitive.VertexByteOffset << ' ' << primitive.VertexByteSize << ' '
-                << primitive.IndexByteOffset << ' ' << primitive.IndexByteSize << '\n';
+                << primitive.IndexByteOffset << ' ' << primitive.IndexByteSize;
+            if (severalMaterials)
+                output << ' ' << primitive.MaterialSlot;
+            output << '\n';
+        }
         output << "Vertices\n";
         for (const MeshArtifactVertex& vertex : artifact.Vertices)
         {
@@ -842,12 +864,13 @@ namespace Engine
         candidate.Primitives.resize(static_cast<size_t>(primitiveCount));
         for (MeshArtifactPrimitive& primitive : candidate.Primitives)
             if (!ReadExpected(input, "Primitive") || !(input >> primitive.SourceMeshIndex >> primitive.SourcePrimitiveIndex
-                >> primitive.VertexByteOffset >> primitive.VertexByteSize >> primitive.IndexByteOffset >> primitive.IndexByteSize))
+                >> primitive.VertexByteOffset >> primitive.VertexByteSize >> primitive.IndexByteOffset >> primitive.IndexByteSize)
+                || (version >= 4 && !(input >> primitive.MaterialSlot)))
             {
                 outError = "cooked mesh artifact primitive range is malformed";
                 return false;
             }
-        if (version < kMeshArtifactVersion)
+        if (version < kMeshArtifactTangentVersion)
         {
             for (MeshArtifactPrimitive& primitive : candidate.Primitives)
             {
@@ -906,7 +929,7 @@ namespace Engine
         if (!ReadExpected(input, "End")
             || (version == 1 && !EnsureMeshArtifactGeometricNormals(candidate, outError))
             // Older artifacts stay untouched on disk; their tangents exist only in memory.
-            || (version < kMeshArtifactVersion && !EnsureMeshArtifactTangents(candidate, outError))
+            || (version < kMeshArtifactTangentVersion && !EnsureMeshArtifactTangents(candidate, outError))
             || !ValidateMeshArtifact(candidate, outError))
             return false;
 

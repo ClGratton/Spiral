@@ -1,5 +1,6 @@
 # Runs Scripts/TestEditorFabImport.sh on Windows (headless, in a temporary directory), then reopens the
-# project its panel import saved on D3D12, in an unfocused off-screen window, and captures the viewport.
+# projects its panel imports saved (one material, then several) in an unfocused off-screen window, and
+# captures the viewport.
 param(
     [string]$Editor = "",
     [string]$Bash = "$env:ProgramFiles/Git/bin/bash.exe",
@@ -19,10 +20,11 @@ foreach ($Required in @($Editor, $Bash)) {
 $Output = Join-Path $Root $OutputDirectory
 New-Item -ItemType Directory -Force $Output | Out-Null
 $Capture = Join-Path $Root "output/captures/editor-viewport.bmp"
-$Image = Join-Path $Output "imported-model-d3d12.png"
-foreach ($Path in @($Capture, $Image)) {
-    if (Test-Path $Path) { Remove-Item -LiteralPath $Path }
-}
+$Reopens = @(
+    @{ Name = "imported-model-d3d12"; Project = "uiproject"; Arguments = @() },
+    @{ Name = "several-materials-d3d12"; Project = "severalproject"; Arguments = @() },
+    @{ Name = "several-materials-vulkan"; Project = "severalproject"; Arguments = @("--renderer-vulkan") }
+)
 
 $SavedLocalAppData = $env:LOCALAPPDATA
 $SavedKeep = $env:SPIRAL_KEEP_SMOKE_ARTIFACTS
@@ -41,19 +43,26 @@ try {
     }
 
     $env:LOCALAPPDATA = (Join-Path $SmokeRoot "cache").Replace("/", "\")
-    $Project = Join-Path $SmokeRoot "uiproject/ui.spiralproject"
-    $Reopen = Invoke-BoundedProcess -FilePath $Editor -Label "Imported project on D3D12" -TimeoutSeconds 120 `
-        -Arguments @("--capture-viewport", "--smoke-test", "--project-save-smoke", "--project=$Project")
-    $Reopen.Output | Out-File -Encoding utf8 (Join-Path $Output "reopen-d3d12.log")
-    if ($Reopen.TimedOut -or $Reopen.ExitCode -ne 0 -or !(Test-Path $Capture)) {
-        throw "The imported project did not reopen and capture on D3D12; see $Output/reopen-d3d12.log"
-    }
     Add-Type -AssemblyName System.Drawing
-    $Bitmap = [System.Drawing.Bitmap]::new($Capture)
-    try { $Bitmap.Save($Image, [System.Drawing.Imaging.ImageFormat]::Png) } finally { $Bitmap.Dispose() }
+    foreach ($Case in $Reopens) {
+        $Image = Join-Path $Output "$($Case.Name).png"
+        foreach ($Path in @($Capture, $Image)) {
+            if (Test-Path $Path) { Remove-Item -LiteralPath $Path }
+        }
+        $Project = Join-Path $SmokeRoot "$($Case.Project)/ui.spiralproject"
+        # The first frames are drawn before the panels have their size, so the capture waits.
+        $Reopen = Invoke-BoundedProcess -FilePath $Editor -Label $Case.Name -TimeoutSeconds 120 `
+            -Arguments (@("--capture-viewport", "--capture-viewport-frame=20", "--smoke-test", "--project-save-smoke", "--project=$Project") + $Case.Arguments)
+        $Reopen.Output | Out-File -Encoding utf8 (Join-Path $Output "$($Case.Name).log")
+        if ($Reopen.TimedOut -or $Reopen.ExitCode -ne 0 -or !(Test-Path $Capture)) {
+            throw "The imported project did not reopen and capture; see $Output/$($Case.Name).log"
+        }
+        $Bitmap = [System.Drawing.Bitmap]::new($Capture)
+        try { $Bitmap.Save($Image, [System.Drawing.Imaging.ImageFormat]::Png) } finally { $Bitmap.Dispose() }
+    }
 
     Remove-Item -LiteralPath $SmokeRoot -Recurse -Force
-    Write-Host "Fab import smoke passed; capture: $Image"
+    Write-Host "Fab import smoke passed; captures: $Output"
 } finally {
     $env:LOCALAPPDATA = $SavedLocalAppData
     $env:SPIRAL_KEEP_SMOKE_ARTIFACTS = $SavedKeep

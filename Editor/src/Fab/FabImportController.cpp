@@ -611,7 +611,14 @@ namespace Fab
             summary.VertexCount = prepared.VertexCount;
             summary.TriangleCount = prepared.TriangleCount;
             summary.PrimitiveInstanceCount = prepared.PrimitiveInstanceCount;
-            summary.MaterialName = prepared.Material.Name;
+            constexpr size_t kNamedMaterials = 8;
+            if (prepared.Materials.size() > 1)
+                summary.MaterialName = std::to_string(prepared.Materials.size()) + " materials: ";
+            for (size_t slot = 0; slot < std::min(prepared.Materials.size(), kNamedMaterials); ++slot)
+                summary.MaterialName += (slot == 0 ? "" : ", ") + prepared.Materials[slot].Name;
+            if (prepared.Materials.size() > kNamedMaterials)
+                summary.MaterialName += ", ...";
+            summary.MaterialNote = Engine::DescribeBlendDrawnOpaque(prepared.Materials);
             for (const Engine::TextureArtifact& texture : prepared.Textures)
                 summary.Textures.push_back({ Engine::ToString(texture.Role),
                     texture.Mips.empty() ? 0u : texture.Mips.front().Width,
@@ -1034,6 +1041,9 @@ namespace Fab
 
         const Engine::AssetHandle meshHandle = job.Prepared.Assets[0].Handle;
         const Engine::AssetHandle materialHandle = job.Prepared.Assets[1].Handle;
+        std::vector<Engine::AssetHandle> extraMaterialHandles;
+        for (size_t slot = 1; slot < job.Prepared.Materials.size(); ++slot)
+            extraMaterialHandles.push_back(job.Prepared.Assets[1 + slot].Handle);
 
         std::string sceneBytes = context.SceneBytes;
         bool assignmentApplied = false;
@@ -1055,6 +1065,7 @@ namespace Fab
                 return Reject("the assignment target no longer holds the expected mesh and material");
             meshRenderer->MeshAsset = meshHandle;
             meshRenderer->MaterialAsset = materialHandle;
+            meshRenderer->ExtraMaterialAssets = extraMaterialHandles;
             if (!scene.SaveToFile(output))
                 return Reject("the assigned Scene could not be serialized");
             sceneBytes = ReadFileBytes(output);
@@ -1067,10 +1078,11 @@ namespace Fab
         auto result = std::make_unique<FabImportCommitResult>();
         result->Decision = candidate.Decision.Kind;
         result->Receipt = candidate.Receipt;
-        result->Material = candidate.Material;
+        result->Materials = candidate.Materials;
         result->MeshAsset = meshHandle;
         result->MaterialHandle = materialHandle;
-        for (size_t index = 2; index < job.Prepared.Assets.size(); ++index)
+        result->ExtraMaterialHandles = extraMaterialHandles;
+        for (size_t index = 1 + job.Prepared.Materials.size(); index < job.Prepared.Assets.size(); ++index)
             result->TextureAssets.push_back(job.Prepared.Assets[index].Handle);
         m_Status.HasDecision = true;
         m_Status.Decision = candidate.Decision.Kind;

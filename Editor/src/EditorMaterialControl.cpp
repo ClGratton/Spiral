@@ -860,7 +860,11 @@ namespace
             stream << label << ' ' << meshRenderer.MeshAsset << ' ' << meshRenderer.MaterialAsset << ' '
                    << std::quoted(meshRenderer.MeshName) << ' '
                    << (meshRenderer.Visible ? "yes" : "no") << ' '
-                   << (meshRenderer.CastsShadows ? "yes" : "no") << '\n';
+                   << (meshRenderer.CastsShadows ? "yes" : "no");
+            // Materials of the mesh's further parts, only when it has some.
+            for (const Engine::AssetHandle material : meshRenderer.ExtraMaterialAssets)
+                stream << ' ' << material;
+            stream << '\n';
         };
         const auto writeColorPipeline = [](std::ostringstream& stream,
             std::string_view label, const Engine::RendererColorPipelineSettings& settings)

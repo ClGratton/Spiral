@@ -20,6 +20,7 @@ namespace Engine
         // Artifact indices are stored in the combined vertex-buffer domain.
         // DrawIndexed therefore uses this explicit zero base vertex.
         int BaseVertex = 0;
+        u32 MaterialSlot = 0;
     };
 
     // This bundle is intentionally Ref-owned so an accepted RenderGraph frame

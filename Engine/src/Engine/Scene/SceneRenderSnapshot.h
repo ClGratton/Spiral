@@ -26,6 +26,8 @@ namespace Engine
         AssetHandle MeshAsset = kInvalidAssetHandle;
         AssetHandle MaterialAsset = kInvalidAssetHandle;
         bool CastsShadows = true;
+        // Material slots 1, 2, ... as in MeshRendererComponent.
+        std::vector<AssetHandle> ExtraMaterialAssets;
     };
 
     struct SceneRenderLight

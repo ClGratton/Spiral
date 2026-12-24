@@ -320,7 +320,10 @@ private:
     std::optional<Fab::FabAssignmentTarget> GetFabAssignmentCandidate() const;
     void ResetFabProjectState(const Engine::FabProjectState& loaded, std::string manifestSha256);
     bool RefreshManifestDigest();
-    Engine::AssetHandle FindFabMaterialForMesh(Engine::AssetHandle mesh) const;
+    // The materials imported with this mesh, by material slot; empty when it came with none.
+    std::vector<Engine::AssetHandle> FindImportedMaterials(Engine::AssetHandle mesh) const;
+    Engine::u32 GetMeshMaterialSlots(Engine::AssetHandle mesh) const;
+    std::filesystem::path GetImportedMaterialPath(Engine::AssetHandle mesh, const std::filesystem::path& source, size_t slot) const;
     Engine::Entity PlaceMeshAssetInScene(Engine::AssetHandle mesh, std::string& error,
         EditorHistory::HistorySource source = EditorHistory::HistorySource::User);
     bool OnFabAssetDrop(Engine::AssetHandle handle);
@@ -392,6 +395,7 @@ private:
     bool m_ResetDockLayout = true;
     bool m_CaptureViewportRequested = false;
     bool m_CaptureViewportComplete = false;
+    Engine::u64 m_CaptureViewportFrame = 2;
     bool m_RendererCapabilitySmokeRequested = false;
     bool m_RendererCapabilitySmokeComplete = false;
     bool m_SaveSceneSmokeRequested = false;

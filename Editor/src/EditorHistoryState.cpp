@@ -16,7 +16,7 @@
 static_assert(sizeof(Engine::CameraComponent) == 28, "CameraComponent changed: update EditorHistoryStatesEqual");
 static_assert(sizeof(Engine::LightComponent) == 48, "LightComponent changed: update EditorHistoryStatesEqual");
 static_assert(sizeof(Engine::SceneEnvironmentComponent) == 32, "SceneEnvironmentComponent changed: update EditorHistoryStatesEqual");
-static_assert(sizeof(Engine::MeshRendererComponent) == 56, "MeshRendererComponent changed: update EditorHistoryStatesEqual");
+static_assert(sizeof(Engine::MeshRendererComponent) == 80, "MeshRendererComponent changed: update EditorHistoryStatesEqual");
 static_assert(sizeof(Engine::TransformComponent) == 72, "TransformComponent changed: update EditorHistoryStatesEqual");
 static_assert(sizeof(Engine::AssetMetadata) == 120, "AssetMetadata changed: update EditorHistoryStatesEqual");
 static_assert(sizeof(Engine::MaterialAsset) == 184, "MaterialAsset changed: update EditorHistoryStatesEqual");
@@ -73,7 +73,7 @@ namespace
     {
         return left.MeshAsset == right.MeshAsset && left.MaterialAsset == right.MaterialAsset
             && left.MeshName == right.MeshName && left.Visible == right.Visible
-            && left.CastsShadows == right.CastsShadows;
+            && left.CastsShadows == right.CastsShadows && left.ExtraMaterialAssets == right.ExtraMaterialAssets;
     }
 
     template <class Component, class Compare>
@@ -176,7 +176,8 @@ Engine::u64 EstimateEditorHistoryStateBytes(const EditorHistoryState& state)
     {
         bytes += EstimateStringHeapBytes(entity.Name);
         if (entity.MeshRenderer)
-            bytes += EstimateStringHeapBytes(entity.MeshRenderer->MeshName);
+            bytes += EstimateStringHeapBytes(entity.MeshRenderer->MeshName)
+                + static_cast<Engine::u64>(entity.MeshRenderer->ExtraMaterialAssets.capacity()) * sizeof(Engine::AssetHandle);
     }
     const std::vector<Engine::AssetMetadata>& assets = state.AssetRegistry.GetAssets();
     bytes += static_cast<Engine::u64>(assets.capacity()) * sizeof(Engine::AssetMetadata);

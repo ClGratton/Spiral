@@ -8,6 +8,7 @@
 #include <limits>
 #include <string>
 #include <string_view>
+#include <vector>
 
 namespace Engine
 {
@@ -304,5 +305,8 @@ namespace Engine
         std::string MeshName;
         bool Visible = true;
         bool CastsShadows = true;
+        // Materials of mesh material slots 1, 2, ...; MaterialAsset is slot 0 and also dresses
+        // every slot this list does not reach.
+        std::vector<AssetHandle> ExtraMaterialAssets;
     };
 }

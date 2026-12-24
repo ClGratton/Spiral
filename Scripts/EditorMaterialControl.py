@@ -708,7 +708,9 @@ def _parse_receipt(text: str, request_id: str, session_id: str,
         ("HistoryCommands", 6), ("HistoryAnnouncement", 1), ("HistoryNotice", 1),
         ("HistoryRows", None),
     ]
-    values = {key: _parse_tokens(line, key, count)
+    # A mesh renderer line continues with one material per further mesh part.
+    values = {key: _parse_tokens(line, key, max(count, len(shlex.split(line)) - 1)
+                                 if key in ("BeforeMeshRenderer", "AfterMeshRenderer") else count)
               for line, (key, count) in zip(lines[1:], keys, strict=True)}
     if (values["RequestId"][0] != request_id
             or values["SessionId"][0] != session_id
@@ -761,7 +763,9 @@ def _parse_receipt(text: str, request_id: str, session_id: str,
                 _parse_integer(tokens[1], f"{label} material asset", 0,
                                (1 << 64) - 1),
                 tokens[2], _parse_bool(tokens[3], f"{label} visible"),
-                _parse_bool(tokens[4], f"{label} casts-shadows")]
+                _parse_bool(tokens[4], f"{label} casts-shadows"),
+                *(_parse_integer(token, f"{label} material asset", 0, (1 << 64) - 1)
+                  for token in tokens[5:])]
 
     def parse_debug_visualization(tokens: list[str], label: str) -> list[object]:
         if tokens[0] not in ("Lit", "MaterialId", "GeometricNormal", "ShadowCaster"):

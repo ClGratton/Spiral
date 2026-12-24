@@ -19,8 +19,10 @@
 #include <fstream>
 #include <functional>
 #include <iomanip>
+#include <map>
 #include <memory>
 #include <system_error>
+#include <tuple>
 #include <utility>
 
 namespace Engine
@@ -295,32 +297,55 @@ namespace Engine
             return true;
         }
 
-        // Fills result.Material from the only material the file's primitives use.
-        void ImportMaterial(const cgltf_data& document, const std::filesystem::path& sourcePath,
-            AssetRegistry& registry, GltfImportResult& result)
+        // Numbers the materials in the order the mesh first uses them and records each
+        // primitive's slot. `sources` stays empty when the file assigns no material; otherwise a
+        // null entry is the glTF default material.
+        bool AssignMaterialSlots(const cgltf_data& document, MeshArtifact& artifact,
+            std::vector<const cgltf_material*>& sources, std::string& error)
         {
-            const cgltf_material* source = nullptr;
-            bool several = false;
-            bool first = true;
-            for (cgltf_size mesh = 0; mesh < document.meshes_count; ++mesh)
-                for (cgltf_size primitive = 0; primitive < document.meshes[mesh].primitives_count; ++primitive)
+            for (MeshArtifactPrimitive& primitive : artifact.Primitives)
+            {
+                const cgltf_material* source =
+                    document.meshes[primitive.SourceMeshIndex].primitives[primitive.SourcePrimitiveIndex].material;
+                const auto known = std::find(sources.begin(), sources.end(), source);
+                primitive.MaterialSlot = static_cast<u32>(known - sources.begin());
+                if (known != sources.end())
+                    continue;
+                if (sources.size() >= kMaxMeshMaterialSlots)
                 {
-                    const cgltf_material* used = document.meshes[mesh].primitives[primitive].material;
-                    several = several || (!first && used != source);
-                    source = first ? used : source;
-                    first = false;
+                    error = "the model uses more than " + std::to_string(kMaxMeshMaterialSlots) + " materials";
+                    return false;
                 }
-            if (several)
-                result.MaterialNote = "the file uses several materials and a mesh has one; none was imported";
-            if (several || !source)
-                return;
+                sources.push_back(source);
+            }
+            if (sources.size() == 1 && !sources.front())
+                sources.clear();
+            return true;
+        }
 
+        // Image, role and which channels the importer rewrote: equal keys cook equal textures.
+        using CookedTextures = std::map<std::tuple<const cgltf_image*, TextureRole, bool>, AssetHandle>;
+
+        // Appends the material of the next slot to result.Materials.
+        void ImportMaterial(const cgltf_material* source, bool several, const std::filesystem::path& sourcePath,
+            AssetRegistry& registry, CookedTextures& cookedTextures, GltfImportResult& result)
+        {
+            const size_t slotIndex = result.Materials.size();
             MaterialAsset material;
-            material.Name = source->name && source->name[0] ? source->name : sourcePath.stem().string();
+            if (!source)
+            {
+                // The material glTF gives a primitive that names none.
+                material.Name = "Default";
+                material.BaseColor = { 1.0f, 1.0f, 1.0f };
+                material.Metallic = 1.0f;
+                material.Roughness = 1.0f;
+                result.Materials.push_back(std::move(material));
+                return;
+            }
+            material.Name = source->name && source->name[0] ? source->name
+                : sourcePath.stem().string() + (slotIndex == 0 ? "" : " " + std::to_string(slotIndex + 1));
             material.TwoSided = source->double_sided != 0;
-            material.AlphaMode = source->alpha_mode == cgltf_alpha_mode_mask ? MaterialAlphaMode::Mask
-                : source->alpha_mode == cgltf_alpha_mode_blend ? MaterialAlphaMode::Blend : MaterialAlphaMode::Opaque;
-            material.AlphaCutoff = source->alpha_cutoff;
+            ReadGltfAlpha(*source, material);
             const cgltf_pbr_metallic_roughness& pbr = source->pbr_metallic_roughness;
             material.BaseColor = { pbr.base_color_factor[0], pbr.base_color_factor[1], pbr.base_color_factor[2] };
             material.Metallic = pbr.metallic_factor;
@@ -332,6 +357,9 @@ namespace Engine
             if (source->occlusion_texture.texture)
                 material.OcclusionStrength = source->occlusion_texture.scale;
             material.ClampValues();
+            const std::string owner = several ? " of \"" + material.Name + "\"" : "";
+            const std::string textureFolder = result.SourcePath + "/"
+                + (slotIndex == 0 ? "" : "material-" + std::to_string(slotIndex) + "/");
 
             const auto readImage = [&](const cgltf_image& image, DecodedCommonImage& decoded, std::string& error)
             {
@@ -378,16 +406,19 @@ namespace Engine
                 std::string error;
                 DecodedCommonImage image;
                 TextureArtifact artifact;
+                const auto cooked = cookedTextures.find({ view.texture->image, role, static_cast<bool>(editPixel) });
                 if (view.texcoord != 0 || view.has_transform)
                     error = "it uses a second UV set or a texture transform";
                 else if (!view.texture->image)
                     error = "it has no PNG or JPEG image";
+                else if (cooked != cookedTextures.end())
+                    artifact.Asset = cooked->second;
                 else if (readImage(*view.texture->image, image, error))
                 {
                     for (size_t offset = 0; editPixel && offset < image.Rgba8.size(); offset += 4)
                         editPixel(image.Rgba8.data() + offset);
                     NormalizedTextureSource texture;
-                    texture.SourcePath = result.SourcePath + "/" + name + ".rgba8";
+                    texture.SourcePath = textureFolder + name + ".rgba8";
                     texture.Role = role;
                     texture.ColorSpace = colorSpace;
                     texture.Width = image.Width;
@@ -395,11 +426,13 @@ namespace Engine
                     texture.Mips.push_back(std::move(image.Rgba8));
                     texture.MipPolicy = TextureMipPolicy::CompleteMissing;
                     TextureImporter::CookNormalizedRgba8(texture, registry, TextureTargetProfile::RGBAFallback, artifact, error);
+                    if (artifact.Asset != kInvalidAssetHandle)
+                        cookedTextures[{ view.texture->image, role, static_cast<bool>(editPixel) }] = artifact.Asset;
                 }
                 if (artifact.Asset == kInvalidAssetHandle)
                 {
                     result.MaterialNote += std::string(result.MaterialNote.empty() ? "" : "; ") + "the " + name
-                        + " texture was not imported: " + error;
+                        + " texture" + owner + " was not imported: " + error;
                     return;
                 }
                 material.GetTexture(slot) = artifact.Asset;
@@ -432,8 +465,8 @@ namespace Engine
                     "orm", [](u8* pixel) { pixel[1] = pixel[2] = 255; });
             if (metallicRoughness.texture && occlusion.texture && !packed)
                 result.MaterialNote += std::string(result.MaterialNote.empty() ? "" : "; ")
-                    + "the separate occlusion texture was not imported";
-            result.Material = std::move(material);
+                    + "the separate occlusion texture" + owner + " was not imported";
+            result.Materials.push_back(std::move(material));
         }
     }
 
@@ -547,6 +580,9 @@ namespace Engine
         if (!EnsureMeshArtifactGeometricNormals(artifact, result.Error)
             || (!artifact.Vertices.empty() && !EnsureMeshArtifactTangents(artifact, result.Error)))
             return result;
+        std::vector<const cgltf_material*> materialSources;
+        if (!AssignMaterialSlots(*document, artifact, materialSources, result.Error))
+            return result;
 
         const std::string assetName = result.Meshes.size() == 1
             ? result.Meshes.front().Name
@@ -570,7 +606,11 @@ namespace Engine
             return result;
         }
 
-        ImportMaterial(*document, resolvedPath, registry, result);
+        CookedTextures cookedTextures;
+        for (const cgltf_material* source : materialSources)
+            ImportMaterial(source, materialSources.size() > 1, resolvedPath, registry, cookedTextures, result);
+        if (const std::string blended = DescribeBlendDrawnOpaque(result.Materials); !blended.empty())
+            result.MaterialNote += (result.MaterialNote.empty() ? "" : "; ") + blended;
         result.Succeeded = true;
         return result;
     }

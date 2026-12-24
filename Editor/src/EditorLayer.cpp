@@ -480,6 +480,8 @@ void EditorLayer::OnAttach()
     m_FramePacingInitialCameraPosition = m_CameraPosition;
     m_FramePacingInitialCameraRotation = m_CameraRotation;
     m_CaptureViewportRequested = Engine::Application::Get().GetSpecification().CommandLineArgs.HasFlag("--capture-viewport");
+    if (const std::string_view captureFrame = args.GetOptionValue("--capture-viewport-frame"); !captureFrame.empty())
+        m_CaptureViewportFrame = static_cast<Engine::u64>(std::clamp(std::atoi(std::string(captureFrame).c_str()), 2, 600));
     m_SaveSceneSmokeRequested = Engine::Application::Get().GetSpecification().CommandLineArgs.HasFlag("--save-scene-smoke");
     m_AssetWatchSmokeRequested = Engine::Application::Get().GetSpecification().CommandLineArgs.HasFlag("--asset-watch-smoke");
     m_GltfImportSmokeRequested = Engine::Application::Get().GetSpecification().CommandLineArgs.HasFlag("--gltf-import-smoke");
@@ -1774,7 +1776,9 @@ EditorMaterialControlTransaction EditorLayer::ExecuteEditorMaterialControlReques
     for (const Engine::SceneEntity& candidate : m_ActiveScene.GetEntities())
     {
         if (candidate.MeshRenderer
-            && candidate.MeshRenderer->MaterialAsset == request.MaterialHandle)
+            && (candidate.MeshRenderer->MaterialAsset == request.MaterialHandle
+                || std::find(candidate.MeshRenderer->ExtraMaterialAssets.begin(), candidate.MeshRenderer->ExtraMaterialAssets.end(),
+                    request.MaterialHandle) != candidate.MeshRenderer->ExtraMaterialAssets.end()))
         {
             ++receipt.AffectedEntityCount;
             if (candidate.EntityHandle.Id != request.EntityId
@@ -3105,7 +3109,7 @@ void EditorLayer::OnUiRender()
     EndOfFrameEditGestureFlush();
     PersistPanelVisibilityIfChanged();
 
-    if (m_CaptureViewportRequested && !m_CaptureViewportComplete && m_FrameCounter >= 2)
+    if (m_CaptureViewportRequested && !m_CaptureViewportComplete && m_FrameCounter >= m_CaptureViewportFrame)
     {
         const bool captured = Engine::Renderer::CaptureViewportToFile(m_CaptureViewportPath);
         m_CaptureViewportComplete = true;
@@ -4136,13 +4140,47 @@ void EditorLayer::DrawInspectorPanel()
             return applyMeshRenderer();
         });
         trackedEdit(EditProperty::MeshRendererMeshAsset,
-            DrawAssetHandleControl("Mesh Asset", meshRenderer.MeshAsset, m_AssetRegistry, Engine::AssetType::Mesh),
-            applyMeshRenderer);
-        trackedEdit(EditProperty::MeshRendererMaterialAsset,
-            DrawAssetHandleControl("Material Asset", meshRenderer.MaterialAsset, m_AssetRegistry, Engine::AssetType::Material),
-            applyMeshRenderer);
-        if (ImGui::CollapsingHeader("Material Properties"))
-            DrawMaterialAssetControls(selectedEntity->MeshRenderer->MaterialAsset);
+            DrawAssetHandleControl("Mesh Asset", meshRenderer.MeshAsset, m_AssetRegistry, Engine::AssetType::Mesh), [&]()
+        {
+            // A list of materials only fits the mesh it was made for.
+            meshRenderer.ExtraMaterialAssets.clear();
+            const std::vector<Engine::AssetHandle> own = FindImportedMaterials(meshRenderer.MeshAsset);
+            if (own.size() > 1)
+            {
+                meshRenderer.MaterialAsset = own.front();
+                meshRenderer.ExtraMaterialAssets.assign(own.begin() + 1, own.end());
+            }
+            return applyMeshRenderer();
+        });
+        const Engine::u32 materialSlots = GetMeshMaterialSlots(meshRenderer.MeshAsset);
+        if (materialSlots == 1)
+        {
+            trackedEdit(EditProperty::MeshRendererMaterialAsset,
+                DrawAssetHandleControl("Material Asset", meshRenderer.MaterialAsset, m_AssetRegistry, Engine::AssetType::Material),
+                applyMeshRenderer);
+            if (ImGui::CollapsingHeader("Material Properties"))
+                DrawMaterialAssetControls(selectedEntity->MeshRenderer->MaterialAsset);
+        }
+        for (Engine::u32 slot = 0; materialSlots > 1 && slot < materialSlots; ++slot)
+        {
+            ImGui::PushID(static_cast<int>(slot));
+            Engine::AssetHandle material = slot != 0 && slot <= meshRenderer.ExtraMaterialAssets.size()
+                ? meshRenderer.ExtraMaterialAssets[slot - 1] : meshRenderer.MaterialAsset;
+            const std::string label = "Material " + std::to_string(slot + 1);
+            trackedEdit(EditProperty::MeshRendererMaterialAsset,
+                DrawAssetHandleControl(label.c_str(), material, m_AssetRegistry, Engine::AssetType::Material), [&]()
+            {
+                // List every part first, so changing one never changes another that shared slot 0.
+                if (meshRenderer.ExtraMaterialAssets.size() < materialSlots - 1)
+                    meshRenderer.ExtraMaterialAssets.resize(materialSlots - 1, meshRenderer.MaterialAsset);
+                (slot == 0 ? meshRenderer.MaterialAsset : meshRenderer.ExtraMaterialAssets[slot - 1]) = material;
+                return applyMeshRenderer();
+            });
+            const Engine::MaterialAsset* named = m_MaterialLibrary.Get(material);
+            if (ImGui::CollapsingHeader(((named ? named->Name : label) + "###MaterialProperties").c_str()))
+                DrawMaterialAssetControls(material);
+            ImGui::PopID();
+        }
         discreteEdit(EditProperty::MeshRendererVisible, ImGui::Checkbox("Visible", &meshRenderer.Visible), applyMeshRenderer);
         discreteEdit(EditProperty::MeshRendererCastsShadows,
             ImGui::Checkbox("Casts Shadows", &meshRenderer.CastsShadows), applyMeshRenderer);
@@ -4389,6 +4427,8 @@ bool EditorLayer::DrawMaterialAssetControls(Engine::AssetHandle handle)
         ImGui::EndCombo();
     }
     discreteEdit(EditProperty::MaterialAlphaMode, alphaModeChanged);
+    if (material.AlphaMode == Engine::MaterialAlphaMode::Blend)
+        ImGui::TextDisabled("Transparency is not supported yet: drawn opaque for now");
 
     discreteEdit(EditProperty::MaterialTwoSided, ImGui::Checkbox("Two Sided", &material.TwoSided));
     trackedEdit(EditProperty::MaterialBaseColor, ImGui::ColorEdit3("Base Color", &material.BaseColor.X));
@@ -6192,18 +6232,17 @@ bool EditorLayer::ImportGltfAsset(const std::filesystem::path& sourcePath)
         return false;
     }
 
-    if (m_LastGltfImport.Material)
+    for (size_t slot = 0; slot < m_LastGltfImport.Materials.size(); ++slot)
     {
-        // The mesh handle keeps two models with the same file name apart. A material that is
-        // already there may hold the user's edits, so a re-import leaves it alone.
-        const std::filesystem::path materialPath = std::filesystem::path(m_AssetRegistryPath).parent_path()
-            / (sourcePath.stem().string() + "-" + std::to_string(m_LastGltfImport.MeshAsset) + ".spiralmat");
+        // A material that is already there may hold the user's edits, so a re-import leaves it alone.
+        const Engine::MaterialAsset& imported = m_LastGltfImport.Materials[slot];
+        const std::filesystem::path materialPath = GetImportedMaterialPath(m_LastGltfImport.MeshAsset, sourcePath, slot);
         const Engine::AssetHandle materialAsset = m_AssetRegistry.RegisterAsset(
-            Engine::AssetType::Material, materialPath.generic_string(), m_LastGltfImport.Material->Name);
+            Engine::AssetType::Material, materialPath.generic_string(), imported.Name);
         if (m_MaterialLibrary.Get(materialAsset)
             || m_MaterialLibrary.Load(materialAsset, ResolveProjectPath(materialPath.string(), true)))
             m_ConsoleLines.emplace_back("Kept the existing material: " + materialPath.generic_string());
-        else if (!m_MaterialLibrary.Set(materialAsset, *m_LastGltfImport.Material) || !SaveMaterialAsset(materialAsset))
+        else if (!m_MaterialLibrary.Set(materialAsset, imported) || !SaveMaterialAsset(materialAsset))
             m_LastGltfImport.MaterialNote = "the material could not be saved to " + materialPath.generic_string();
     }
     if (!m_LastGltfImport.MaterialNote.empty())
