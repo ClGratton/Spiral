@@ -38,7 +38,6 @@ namespace Engine
     {
     public:
         static ShaderSourceFile LoadSource(std::string_view relativePath, std::string_view debugName = {});
-        static bool ReloadSourceIfChanged(ShaderSourceFile& sourceFile);
         static bool HasSourceChanged(const ShaderSourceFile& sourceFile);
         static const char* ToString(ShaderSourceStatus status);
         static const char* DefaultTargetProfile(RHI::ShaderStage stage);

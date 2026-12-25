@@ -1724,11 +1724,17 @@ namespace Engine
             if (!ShaderLibrary::HasSourceChanged(m_ShaderSource))
                 return;
 
-            if (ShaderLibrary::ReloadSourceIfChanged(m_ShaderSource))
+            // As at the start: the sky functions stand before the text of the file.
+            ShaderSourceFile changed = LoadSkyShaderSource(ViewportShaderPath(), "Editor Viewport");
+            if (changed.Status != ShaderSourceStatus::Loaded)
             {
-                Log::Info("Shader source changed: ", m_ShaderSource.ResolvedPath.string(), "; requesting asynchronous portable rebuild");
-                RequestPipelineCompilation();
+                m_ShaderSource.Status = changed.Status;
+                return;
             }
+            changed.Revision = m_ShaderSource.Revision + 1;
+            m_ShaderSource = std::move(changed);
+            Log::Info("Shader source changed: ", m_ShaderSource.ResolvedPath.string(), "; requesting asynchronous portable rebuild");
+            RequestPipelineCompilation();
         }
 
         RHI::Device* m_RHIDevice = nullptr;

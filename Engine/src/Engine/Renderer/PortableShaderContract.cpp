@@ -349,7 +349,7 @@ namespace Engine
     {
         if (!package.Diagnostics.empty())
         {
-            error = "shader package contains diagnostics";
+            error = "shader package contains diagnostics: " + package.Diagnostics.front().Message;
             return false;
         }
         if (package.Key != CacheKey(request))
