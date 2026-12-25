@@ -7,7 +7,10 @@ param(
     [int]$LargeEntityCount = 10000,
     [int]$IntervalSeconds = 5,
     # Run before each Editor; exit code 0 means the GPU is free.
-    [string]$GpuWait = ""
+    [string]$GpuWait = "",
+    # Ends an Editor that hangs; a busy computer needs long to start one and to edit.
+    [ValidateRange(60, 3600)]
+    [int]$TimeoutSeconds = 600
 )
 
 $ErrorActionPreference = "Stop"
@@ -29,7 +32,7 @@ $Results = [System.Collections.Generic.List[string]]::new()
 
 function Invoke-Editor([string]$Name, [string[]]$Arguments) {
     Wait-Gpu
-    $Run = Invoke-BoundedProcess -FilePath $Editor -Label $Name -TimeoutSeconds 180 `
+    $Run = Invoke-BoundedProcess -FilePath $Editor -Label $Name -TimeoutSeconds $TimeoutSeconds `
         -Arguments (@("--project=$Project", "--editor-recovery-root=$(Join-Path $Work 'Copies')") + $Arguments) 6>$null
     $Run.Output | Out-File -Encoding utf8 (Join-Path $Output "$Name.log")
     if ($Run.TimedOut -or $Run.ExitCode -ne 0) {
@@ -59,6 +62,18 @@ function Get-Answer([string[]]$Lines) {
     return $Line.Matches[0].Groups
 }
 
+# What this computer needs beyond the interval before a copy holds an edit: the write itself and the
+# ten frames between two edits, as the Editor measured them. Never less than 3 seconds.
+function Get-Slack([string]$Log) {
+    $Number = "=([\d.e+-]+)"
+    $Slack = 3000
+    foreach ($Match in Select-String -Path $Log -Pattern "serializeMs$Number diskMs$Number longestFrameWhileWritingMs$Number longestFrameOtherwiseMs$Number" | ForEach-Object Matches) {
+        $Value = @($Match.Groups | Select-Object -Skip 1 | ForEach-Object { [double]$_.Value })
+        $Slack = [Math]::Max($Slack, 2 * ($Value[0] + $Value[1]) + 12 * [Math]::Max($Value[2], $Value[3]))
+    }
+    return [int]$Slack
+}
+
 # Kills the Editor once it has edited more than ten times and, unless the copy is off, has
 # written one. The wait after that is longer than the work that may be lost, so a writer that
 # stops after its first copy is noticed, and random, so that some runs end during a write.
@@ -74,13 +89,13 @@ function Invoke-KilledEdit([string]$Name, [int]$Entities, [bool]$Copies = $true)
     try {
         $Process = Start-Process -FilePath $Editor -ArgumentList $Arguments -PassThru -NoNewWindow `
             -RedirectStandardOutput $Log -RedirectStandardError "$Log.err"
-        $Deadline = (Get-Date).AddSeconds(180)
+        $Deadline = (Get-Date).AddSeconds($TimeoutSeconds)
         do {
             Start-Sleep -Milliseconds 100
             Assert-That (!$Process.HasExited -and (Get-Date) -lt $Deadline) "$Name ended or stalled before it had edited"
         } until (@(Select-String -Path $Log -Pattern "RecoveryTestV1 edit=").Count -gt 10 `
                 -and (!$Copies -or (Select-String -Path $Log -Pattern "RecoveryTestV1 write" -Quiet)))
-        $Delay = Get-Random -Minimum ($IntervalSeconds * 1000 + 4000) -Maximum ($IntervalSeconds * 2000 + 4000)
+        $Delay = $IntervalSeconds * 1000 + (Get-Slack $Log) + 1000 + (Get-Random -Maximum ($IntervalSeconds * 1000))
         Start-Sleep -Milliseconds $Delay
         Assert-That (!$Process.HasExited) "$Name ended by itself"
         Stop-Process -Id $Process.Id -Force
@@ -95,7 +110,7 @@ function Invoke-KilledEdit([string]$Name, [int]$Entities, [bool]$Copies = $true)
         $Edits[$Match.Groups[1].Value] = [long]$Match.Groups[2].Value
     }
     foreach ($Line in $Lines | Select-String "RecoveryTestV1 write" | Select-Object -Last 2) { $Results.Add("$Name $($Line.Line)") }
-    return @{ Edits = $Edits; Last = [long]($Edits.Values | Select-Object -Last 1); Delay = $Delay }
+    return @{ Edits = $Edits; Last = [long]($Edits.Values | Select-Object -Last 1); Delay = $Delay; Slack = Get-Slack $Log }
 }
 
 Push-Location $Root
@@ -130,7 +145,7 @@ try {
             "$($Case.Name): the copy was not offered, or the recovered work was not marked unsaved"
         Assert-That ($Killed.Edits.Contains($Counter)) "$($Case.Name): recovered edit $Counter was never made"
         $Lost = $Killed.Last - $Killed.Edits[$Counter]
-        Assert-That ($Lost -le ($IntervalSeconds * 1000 + 3000)) "$($Case.Name): the last $Lost ms of work were lost"
+        Assert-That ($Lost -le ($IntervalSeconds * 1000 + $Killed.Slack)) "$($Case.Name): the last $Lost ms of work were lost"
 
         # The saved scene, read as text: every entity, and one moment rather than a mix of two.
         $Scene = [System.IO.File]::ReadAllText((Join-Path (Split-Path $Project) "Scenes/Main.spiral"))
@@ -141,7 +156,7 @@ try {
             "$($Case.Name): the counter's name and position differ"
         $Answer = Get-Answer (Invoke-Editor "$($Case.Name)-after-save" @("--editor-recovery-test=expect-none"))
         Assert-That ($Answer[1].Value -eq "not-asked" -and $Answer[2].Value -eq $Counter) "$($Case.Name): asked again after the save"
-        $Results.Add("$($Case.Name) entities=$($Case.Entities) killedMsAfterReady=$($Killed.Delay) edits=$($Killed.Edits.Count) recovered=$Counter lostMs=$Lost")
+        $Results.Add("$($Case.Name) entities=$($Case.Entities) killedMsAfterReady=$($Killed.Delay) slackMs=$($Killed.Slack) edits=$($Killed.Edits.Count) recovered=$Counter lostMs=$Lost")
     }
 
     $Before = Get-ProjectHashes

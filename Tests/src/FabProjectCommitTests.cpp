@@ -1,4 +1,5 @@
 #include "FabProjectCommitTests.h"
+#include "ThreadCpuTime.h"
 #include "TestSupport.h"
 
 #include "Engine/Assets/AssetRegistry.h"
@@ -1891,7 +1892,7 @@ namespace SpiralTests
             auto validator = std::make_unique<FabEditor::ProjectValidator>();
             std::string error;
             check(validator->Start(location, error, std::move(hook)), label + ": starts: " + error);
-            const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(20);
+            const auto deadline = std::chrono::steady_clock::now() + SpiralTests::kHangGuard;
             while (validator->GetState() == State::Running && std::chrono::steady_clock::now() < deadline)
             {
                 validator->Poll();

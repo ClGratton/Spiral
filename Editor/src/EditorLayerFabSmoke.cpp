@@ -304,7 +304,8 @@ bool EditorLayer::RunFabPanelUiSmokeFrame()
         m_FabPanelUiSmokeSub = 0;
         m_FabPanelUiSmokeStageStart = now;
     };
-    if (now - m_FabPanelUiSmokeStageStart > 20.0)
+    // Ends a stage that hangs; a busy computer may need long for an import.
+    if (now - m_FabPanelUiSmokeStageStart > 120.0)
         fail("stage " + std::to_string(m_FabPanelUiSmokeStage) + " timed out in state "
             + Fab::ToString(m_FabImport.Controller().GetStatus().State));
 

@@ -1,4 +1,5 @@
 #include "LogSinkTests.h"
+#include "ThreadCpuTime.h"
 
 #include "TestSupport/GeneratedTest.h"
 
@@ -106,7 +107,7 @@ namespace SpiralTests
             }
         }
 
-        bool WaitFor(const std::atomic<bool>& flag, std::chrono::milliseconds limit = std::chrono::seconds(10))
+        bool WaitFor(const std::atomic<bool>& flag, std::chrono::milliseconds limit = SpiralTests::kHangGuard)
         {
             const auto deadline = std::chrono::steady_clock::now() + limit;
             while (!flag.load())
@@ -646,12 +647,15 @@ namespace SpiralTests
             });
             std::thread writer([] { Log::Info("blocked"); });
             check(WaitFor(entered), "the sink callback started");
+            std::atomic<bool> removing { false };
             std::thread remover([&]
             {
+                removing.store(true);
                 Log::RemoveSink(id);
                 removeSawFinishedCallback.store(callbackFinished.load());
                 removeReturned.store(true);
             });
+            check(WaitFor(removing), "the remover started");
             std::this_thread::sleep_for(std::chrono::milliseconds(50));
             check(!removeReturned.load(), "RemoveSink did not return while the callback was still running");
             release.store(true);

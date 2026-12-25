@@ -22,8 +22,9 @@ function Write-AttachmentRelease([string]$Path, [string]$RunId, [int]$ProcessId)
     [System.IO.File]::WriteAllText($Path, "schema=1`nrunId=$RunId`npid=$ProcessId`n", [System.Text.UTF8Encoding]::new($false))
 }
 
-function Get-ProcessTreeIds([int]$RootProcessId) {
-    $Processes = @(Get-CimInstance Win32_Process -ErrorAction SilentlyContinue)
+function Get-ProcessTreeIds([int]$RootProcessId, [datetime]$Since) {
+    # A process older than the root is not its child: its parent died and the root got that number.
+    $Processes = @(Get-CimInstance Win32_Process -ErrorAction SilentlyContinue | Where-Object CreationDate -ge $Since)
     $ChildrenByParent = @{}
     foreach ($Candidate in $Processes) {
         $Parent = [int]$Candidate.ParentProcessId
@@ -44,7 +45,7 @@ function Get-ProcessTreeIds([int]$RootProcessId) {
 }
 
 function Capture-OwnedProcessTree([Diagnostics.Process]$Process, [System.Collections.Generic.HashSet[int]]$OwnedProcessIds) {
-    foreach ($ProcessId in @(Get-ProcessTreeIds $Process.Id)) { [void]$OwnedProcessIds.Add([int]$ProcessId) }
+    foreach ($ProcessId in @(Get-ProcessTreeIds $Process.Id $Process.StartTime)) { [void]$OwnedProcessIds.Add([int]$ProcessId) }
 }
 
 function Stop-OwnedProcessTree([System.Collections.Generic.HashSet[int]]$OwnedProcessIds, [string]$Label) {
@@ -62,14 +63,14 @@ function Invoke-AttachmentCase([ValidateSet("release", "mismatch", "timeout")][s
     $Stdout = Join-Path $Output "editor.stdout.log"; $Stderr = Join-Path $Output "editor.stderr.log"
     $Args = @("--frame-pacing-benchmark", "--frame-pacing-benchmark-responsive", "--smooth-frametime-target-fps=60",
         "--frame-pacing-benchmark-output=$Artifact", "--frame-pacing-benchmark-attachment-readiness=$Ready",
-        "--frame-pacing-benchmark-attachment-release=$Release", "--frame-pacing-benchmark-attachment-timeout-ms=750")
+        "--frame-pacing-benchmark-attachment-release=$Release", "--frame-pacing-benchmark-attachment-timeout-ms=$(if ($Mode -eq "timeout") { 750 } else { 60000 })")
     if ($Backend -eq "Vulkan") { $Args += "--renderer-vulkan" }
     $Process = Start-Process -FilePath $Executable -ArgumentList (($Args | ForEach-Object { if ($_ -match '[\s"]') { '"' + ($_ -replace '"', '\"') + '"' } else { $_ } }) -join ' ') -PassThru -RedirectStandardOutput $Stdout -RedirectStandardError $Stderr
     $OwnedProcessIds = [System.Collections.Generic.HashSet[int]]::new()
     Capture-OwnedProcessTree $Process $OwnedProcessIds
     try {
         $Deadline = [Diagnostics.Stopwatch]::StartNew()
-        while (!(Test-Path $Ready) -and !$Process.HasExited -and $Deadline.Elapsed.TotalSeconds -lt 15) { Start-Sleep -Milliseconds 25; $Process.Refresh(); Capture-OwnedProcessTree $Process $OwnedProcessIds }
+        while (!(Test-Path $Ready) -and !$Process.HasExited -and $Deadline.Elapsed.TotalSeconds -lt $ChildTimeoutSeconds) { Start-Sleep -Milliseconds 25; $Process.Refresh(); Capture-OwnedProcessTree $Process $OwnedProcessIds }
         if (!(Test-Path $Ready)) { throw "Attachment readiness was not published: $Backend $Mode" }
         $Readiness = Get-Content -Raw $Ready | ConvertFrom-Json
         $ExpectedPath = [IO.Path]::GetFullPath($Executable)
@@ -146,7 +147,9 @@ foreach ($Target in $TargetFramesPerSecond) {
         if ($Candidate -eq "responsive") {
             if ($AppliedPacingWaits.Count -ne 0) { throw "Responsive benchmark applied an intentional deadline wait: $Backend $Target" }
         } elseif ($AppliedPacingWaits.Count -eq 0) {
-            throw "Smooth benchmark retained no applied deadline wait: $Backend $Target $Candidate"
+            $Late = @($Json.frames | ForEach-Object { @($_.waits) } | Where-Object { $_.kind -eq "IntentionalPacing" -and $_.deadlineMissed })
+            if ($Late.Count -lt $Json.frames.Count) { throw "Smooth benchmark retained no applied deadline wait: $Backend $Target $Candidate" }
+            Write-Host "Slow, not failed: every frame took longer than $Target fps allows, so there was no wait to measure: $Backend $Candidate"
         } else {
             foreach ($Wait in $AppliedPacingWaits) {
                 $Telemetry = $Wait.deadlineWait

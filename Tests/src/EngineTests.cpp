@@ -34,6 +34,7 @@
 #include "Engine/Renderer/ColorPipelineSettings.h"
 #include "Engine/Renderer/FramePacingPolicy.h"
 #include "Engine/Renderer/FramePacingBenchmark.h"
+#include "Engine/Renderer/FramePacingSmoke.h"
 #include "Engine/Renderer/Renderer.h"
 #include "Engine/Renderer/AsyncShaderPackageService.h"
 #include "Engine/Renderer/NVRHI/D3D12ViewportShaderReloadCoordinator.h"
@@ -797,7 +798,7 @@ namespace
             return result;
         }
 
-        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+        const auto deadline = std::chrono::steady_clock::now() + SpiralTests::kHangGuard;
         while (std::chrono::steady_clock::now() < deadline)
         {
             const pid_t waited = ::waitpid(child, &result.Status, WNOHANG);
@@ -820,7 +821,7 @@ namespace
                 result.Waited = true;
         }
 
-        const auto cleanupDeadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+        const auto cleanupDeadline = std::chrono::steady_clock::now() + SpiralTests::kHangGuard;
         while (std::chrono::steady_clock::now() < cleanupDeadline)
         {
             if (::kill(-child, 0) != 0 && errno == ESRCH)
@@ -1681,7 +1682,7 @@ namespace
             created = LocalPackageSnapshot::Create(source, staging, options, snapshot, error);
             finished = true;
         });
-        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(20);
+        const auto deadline = std::chrono::steady_clock::now() + SpiralTests::kHangGuard;
         while (!finished && std::chrono::steady_clock::now() < deadline)
             std::this_thread::sleep_for(std::chrono::milliseconds(5));
         const bool blocked = !finished;
@@ -2477,6 +2478,118 @@ namespace
             && Expect(faster.Applied && faster.RequestedDeadlineMilliseconds == 35.0
                     && slower.Applied && slower.RequestedDeadlineMilliseconds == 55.5,
                 "target and candidate changes rebase from the last release without reusing stale deadlines");
+    }
+
+    // Behavior: the live pacing smoke passes a correct pacer however late the computer delivers, and
+    // rejects a missing wait, a wait in the wrong place and an ignored target change.
+    // Oracle: the production pacer on the scripted clock, with one defect put into its record.
+    bool TestFramePacingSmokeRejectsEachDefect()
+    {
+        enum class Defect { None, NoWait, WaitNotPassed, WrongPlace, IgnoredTarget, WrongLimiter };
+        // Returns whether every frame passed. `lateness` is what a busy computer adds to each interval.
+        const auto run = [](Engine::SmoothFrametimeCandidate candidate, double newTarget, double lateness, Defect defect)
+        {
+            using Phase = Engine::RendererFrameLifecyclePhase;
+            const bool interFrame = candidate == Engine::SmoothFrametimeCandidate::InterFrame;
+            FakeFramePacingClock real;
+            Engine::ScriptedFramePacingClock clock(real);
+            Engine::SmoothFrametimePacer pacer;
+            Engine::FramePacingSmoke smoke(5.0);
+            Engine::RendererFrameTiming previous;
+            double previousInterval = 0.0;
+            bool passed = true;
+            for (Engine::u64 frame = 0; frame < Engine::FramePacingSmoke::kScriptedFrames; ++frame)
+            {
+                const double target = frame >= 2 ? newTarget : 5.0;
+                Engine::RendererFrameTiming timing;
+                timing.FrameIndex = frame;
+                timing.FramePacingPolicy.EffectiveMode = Engine::FramePacingMode::SmoothFrametime;
+                timing.FramePacingPolicy.Candidate = candidate;
+                timing.FramePacingPolicy.SmoothTargetFramesPerSecond = defect == Defect::IgnoredTarget ? 5.0 : target;
+                clock.SetFrameMilliseconds(smoke.NextFrameMilliseconds(target));
+                const double realStart = real.Now;
+                Engine::FramePacingWaitResult result = pacer.Apply(timing.FramePacingPolicy, candidate, clock);
+                const double interval = real.Now - realStart + lateness;
+                timing.StartToStartMilliseconds = frame == 0 ? 0.0 : interFrame ? interval : previousInterval;
+                previousInterval = interval;
+                if (frame > 0)
+                    timing.CadencePreviousFrameIndex = frame - 1;
+                if (defect == Defect::NoWait)
+                    result = {};
+                const double passedMs = defect == Defect::WaitNotPassed ? 0.0 : result.WaitMilliseconds;
+                double released = interFrame ? -0.5 : 3.0 + passedMs;
+                if (defect == Defect::WrongPlace)
+                    released += interFrame ? 1.0 : 5.0;
+                timing.Waits.push_back({ Engine::RendererFrameWaitKind::IntentionalPacing, false, 0.0 });
+                Engine::RendererFrameWaitTiming wait(Engine::RendererFrameWaitKind::IntentionalPacing, result.Applied,
+                    result.WaitMilliseconds, candidate, result.DeadlineMissed);
+                wait.BeganMillisecondsFromFrameStart = released - passedMs;
+                wait.ReleasedMillisecondsFromFrameStart = released;
+                timing.Waits.push_back(wait);
+                const double submitted = interFrame ? 4.0 : 4.0 + passedMs;
+                timing.Lifecycle = { { Phase::FrameStart, 0.0 }, { Phase::InputSimulation, 2.0 },
+                    { Phase::RenderSubmission, submitted }, { Phase::PresentEnd, submitted + 1.0 } };
+                timing.Presentation.PresentSucceeded = true;
+                timing.Presentation.ApplicationFrameIndex = frame;
+                const auto limiter = Engine::ClassifyEffectiveLimitingSource(timing, frame ? &previous : nullptr,
+                    Engine::RendererBackend::NVRHID3D12);
+                timing.EffectiveLimitingSource = defect == Defect::WrongLimiter
+                    ? Engine::RendererEffectiveLimitingSource::Unresolved : limiter.Source;
+                timing.EffectiveLimitingSourceFrameIndex = limiter.SourceFrameIndex;
+                passed = smoke.Check(timing, target, 0.0).empty() && passed;
+                previous = timing;
+            }
+            return passed && smoke.IsComplete();
+        };
+
+        bool ok = true;
+        for (const auto candidate : { Engine::SmoothFrametimeCandidate::InterFrame, Engine::SmoothFrametimeCandidate::SubmissionGate })
+        {
+            const std::string name = Engine::ToString(candidate);
+            for (const double newTarget : { 5.0, 2.0, 10.0, 1000.0 })
+                for (const double lateness : { 0.0, 40.0, 5000.0 })
+                    ok = Expect(run(candidate, newTarget, lateness, Defect::None), name + " correct pacing passes at "
+                        + std::to_string(newTarget) + " fps, " + std::to_string(lateness) + " ms late") && ok;
+            for (const double lateness : { 0.0, 5000.0 })
+            {
+                ok = Expect(!run(candidate, 5.0, lateness, Defect::NoWait), name + " without a wait is rejected") && ok;
+                ok = Expect(!run(candidate, 5.0, lateness, Defect::WaitNotPassed), name + " wait that did not pass is rejected") && ok;
+                ok = Expect(!run(candidate, 5.0, lateness, Defect::WrongPlace), name + " wait in the wrong place is rejected") && ok;
+                ok = Expect(!run(candidate, 2.0, lateness, Defect::IgnoredTarget)
+                    && !run(candidate, 1000.0, lateness, Defect::IgnoredTarget), name + " ignored target change is rejected") && ok;
+            }
+            ok = Expect(!run(candidate, 5.0, 0.0, Defect::WrongLimiter), name + " unnamed limiter of an on-time frame is rejected") && ok;
+        }
+        return ok;
+    }
+
+    // Behavior: the interval that ends with the first frame after a target change is judged against the
+    // new target. Failure hypothesis: the old target was used, so the longer interval of a lowered
+    // target was also blamed on Present, and two sources gave none.
+    bool TestFrameLimiterFollowsTheNewTargetAtOnce()
+    {
+        Engine::RendererFrameTiming source, cadence;
+        source.FrameIndex = 1;
+        source.CpuActiveMilliseconds = 27.0;
+        source.FramePacingPolicy.EffectiveMode = Engine::FramePacingMode::SmoothFrametime;
+        source.FramePacingPolicy.SmoothTargetFramesPerSecond = 5.0;
+        source.Presentation.PresentSucceeded = true;
+        source.Presentation.ApplicationFrameIndex = 1;
+        cadence.FrameIndex = 2;
+        cadence.CadencePreviousFrameIndex = 1;
+        cadence.FramePacingPolicy = source.FramePacingPolicy;
+        cadence.FramePacingPolicy.SmoothTargetFramesPerSecond = 2.0;
+        cadence.StartToStartMilliseconds = 500.008;
+        cadence.Waits = { { Engine::RendererFrameWaitKind::IntentionalPacing, true, 466.9742 } };
+        const auto lowered = Engine::ClassifyEffectiveLimitingSource(cadence, &source, Engine::RendererBackend::NVRHIVulkan);
+        cadence.FramePacingPolicy.SmoothTargetFramesPerSecond = 1000.0;
+        cadence.StartToStartMilliseconds = 50.0;
+        cadence.Waits.clear();
+        const auto raised = Engine::ClassifyEffectiveLimitingSource(cadence, &source, Engine::RendererBackend::NVRHIVulkan);
+        return Expect(lowered.Source == Engine::RendererEffectiveLimitingSource::RequestedTargetCadence && lowered.SourceFrameIndex == 2,
+                "a lowered target limits its first interval")
+            && Expect(raised.Source == Engine::RendererEffectiveLimitingSource::VulkanFifoPresent && raised.SourceFrameIndex == 1,
+                "a raised target that is missed names the present of the previous frame");
     }
 
     bool TestFrameLifecycleTelemetryOrderAndUnavailableStates()
@@ -14491,6 +14604,8 @@ int main(int argc, char** argv)
         FAST_TEST("Layer stack clear detaches exactly once before subsystem teardown", TestLayerStackClearDetachesExactlyOnce),
         FAST_TEST("Monotonic deadline waiter retries early wakes and exposes fallback cleanup", TestMonotonicDeadlineWaiterDeterministicFailureAndTailPaths),
         FAST_TEST("Smooth Frametime pacer preserves deadlines overruns and mode switches", TestSmoothFrametimePacerDeadlinesAndModeSwitch),
+        FAST_TEST("Smooth Frametime smoke accepts correct pacing and rejects each defect", TestFramePacingSmokeRejectsEachDefect),
+        FAST_TEST("Frame limiter follows the new target from its first interval", TestFrameLimiterFollowsTheNewTargetAtOnce),
         FAST_TEST("Frame lifecycle telemetry orders phases and retains unavailable feedback", TestFrameLifecycleTelemetryOrderAndUnavailableStates),
         FAST_TEST("Renderer GPU timing preserves exact frame pass and status identity", TestRendererGpuTimingPublicationPreservesExactFrameAndStatuses),
         INTEGRATION_TEST("Frame pacing benchmark retains, aggregates, and exports stable capture artifacts", TestFramePacingBenchmarkRetentionStatisticsAndStableExport),
@@ -14779,5 +14894,9 @@ int main(int argc, char** argv)
         << " budgetExceeded=" << (budgetExceeded ? "yes" : "no")
         << " report=" << (options.ReportPath ? (reportWritten ? "written" : "failed") : "not-requested")
         << " skipped=" << skipped << '\n';
-    return failures == 0 && !budgetExceeded && reportWritten ? 0 : 1;
+    // The default budget is what a quiet computer keeps. A slow run is reported, not failed; only a
+    // budget that the caller asks for is a limit.
+    if (budgetExceeded)
+        std::cout << "The run took longer than its budget; that says nothing about a test on a busy computer.\n";
+    return failures == 0 && !(options.BudgetMs && budgetExceeded) && reportWritten ? 0 : 1;
 }

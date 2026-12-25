@@ -323,13 +323,15 @@ namespace Engine
             const FramePacingWaitResult pacing = Renderer::ApplySmoothFrametimeCandidate(SmoothFrametimeCandidate::SubmissionGate);
             const bool submissionGateActive = Renderer::GetLastFrameTiming().FramePacingPolicy.EffectiveMode == FramePacingMode::SmoothFrametime
                 && Renderer::GetLastFrameTiming().FramePacingPolicy.Candidate == SmoothFrametimeCandidate::SubmissionGate;
-            // Nothing runs between the pacer's release and the native submit;
+            // Nothing but a clock read runs between the pacer's release and the native submit;
             // the marker below is written once the submit has returned.
+            const auto submitBegan = std::chrono::steady_clock::now();
             const VkResult submitResult = VULKAN_HPP_DEFAULT_DISPATCHER.vkQueueSubmit(m_GraphicsQueue, 1, &submitInfo, frame.Fence);
             if (submissionGateActive)
             {
                 Log::Info("SmoothFrametimeNativeV1 backend=Vulkan candidate=SubmissionGate control=pre-vkQueueSubmit ",
                     "waitMs=", pacing.WaitMilliseconds, " missed=", pacing.DeadlineMissed ? "yes" : "no",
+                    " releaseToSubmitMs=", std::chrono::duration<double, std::milli>(submitBegan - pacing.Released).count(),
                     " frame=", Renderer::GetLastFrameTiming().FrameIndex);
             }
             if (submitResult != VK_SUCCESS)

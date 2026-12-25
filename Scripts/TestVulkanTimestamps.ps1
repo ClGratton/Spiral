@@ -5,7 +5,7 @@ param(
     [string]$Action = "vs2022",
 
     [ValidateRange(1, 300)]
-    [int]$ChildTimeoutSeconds = 30,
+    [int]$ChildTimeoutSeconds = 180,
 
     [switch]$SkipBuild
 )

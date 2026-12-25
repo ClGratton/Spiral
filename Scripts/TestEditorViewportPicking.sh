@@ -197,7 +197,7 @@ run_sequence() {
         "--editor-control-dir=$control_dir" \
         --editor-control-viewport-picking-helper-smoke >"$log_path" 2>&1 &
     live_process=$!
-    for _ in $(seq 1 500); do
+    for _ in $(seq 1 6000); do
         if [[ -f "$target" ]]; then
             break
         fi

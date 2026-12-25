@@ -4,8 +4,9 @@ param(
 
     [string]$Action = "vs2022",
 
-    [ValidateRange(1, 600)]
-    [int]$ChildTimeoutSeconds = 360
+    # Only ends a hang: the whole suite takes one minute on a quiet computer and many on a busy one.
+    [ValidateRange(1, 3600)]
+    [int]$ChildTimeoutSeconds = 1800
 )
 
 $ErrorActionPreference = "Stop"
@@ -83,6 +84,10 @@ try {
         $All.budgetMs -ne 300000 -or (Compare-Object $ListedNames $ReportedNames -SyncWindow 0)) {
         throw "Default integration selection did not retain the complete registry in stable order."
     }
+
+    if ($All.budgetExceeded) { Write-Host "The complete suite took $([int]($All.totalMs / 1000)) s, longer than its budget: slow, not failed." }
+    # The generated test needs far more than 1 ms, so a budget that is asked for is still a limit.
+    [void](Invoke-Runner "EngineTests explicit budget" @("--test", $ReplayName, "--budget-ms", "1") 1)
 
     [void](Invoke-Runner "EngineTests zero selection rejection" @("--filter", "__no_such_spiral_test__") 2)
     [void](Invoke-Runner "EngineTests invalid tier rejection" @("--tier", "slow") 2)

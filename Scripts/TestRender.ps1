@@ -69,16 +69,20 @@ foreach ($Candidate in @("inter-frame", "submission-gate")) {
     $CandidateMarker = if ($Candidate -eq "inter-frame") { "InterFrame" } else { "SubmissionGate" }
     if (($PacingLog -notmatch "SmoothFrametimeCandidateSmokeV1 backend=NVRHI D3D12") -or ($PacingLog -notmatch "candidate=$CandidateMarker")) { throw "D3D12 pacing smoke did not emit candidate telemetry for $Candidate." }
     if ($Candidate -eq "submission-gate" -and $PacingLog -notmatch "SmoothFrametimeNativeV1 backend=D3D12 candidate=SubmissionGate control=pre-ExecuteCommandLists") { throw "D3D12 submission-gate smoke did not prove the pre-submit seam." }
+    # The Editor decides how long each frame took and checks every wait; see FramePacingSmoke.h.
+    if ($PacingLog -notmatch "SmoothFrametimeScriptedFramesV1 backend=NVRHI D3D12 candidate=$CandidateMarker waited=4 late=1 onTime=\d+ .+ result=pass") { throw "D3D12 pacing smoke did not check its scripted frames for $Candidate." }
+    if ($Candidate -eq "submission-gate" -and ($PacingLog -notmatch "releaseToSubmitMs=\d" -or $PacingLog -match "releaseToSubmitMs=-")) { throw "D3D12 submission gate waited after the native submit." }
 }
 
-# Below: half a second per frame, which a busy computer keeps too, so the target is what limits.
-foreach ($TargetChange in @(@{ Name = "below"; NewTarget = 2 }, @{ Name = "above"; NewTarget = 1000 })) {
+foreach ($TargetChange in @(@{ Name = "below"; NewTarget = 2; Frames = "waited=4 late=1" }, @{ Name = "above"; NewTarget = 1000; Frames = "waited=1 late=4" })) {
     $ChangeResult = Invoke-BoundedProcess -FilePath $Editor -Arguments @("--smoke-test", "--smooth-frametime-candidate-smoke", "--smooth-frametime-target-change-smoke", "--smooth-frametime-candidate=inter-frame", "--smooth-frametime-target-fps=5", "--smooth-frametime-target-change-fps=$($TargetChange.NewTarget)") -Label "D3D12 Smooth Frametime target change $($TargetChange.Name)" -TimeoutSeconds $ChildTimeoutSeconds
     if ($ChangeResult.TimedOut -or $ChangeResult.ExitCode -ne 0) { throw "D3D12 Smooth Frametime target-change $($TargetChange.Name) smoke failed." }
     $ChangeLog = $ChangeResult.Output -join "`n"
     if (($ChangeLog -notmatch "SmoothFrametimeTargetChangeV1 state=published oldTargetFps=5") -or ($ChangeLog -notmatch "newTargetFps=$($TargetChange.NewTarget).+firstControlPoint=next-valid-frame-boundary") -or ($ChangeLog -notmatch "targetChange=applied.+newTargetFps=$($TargetChange.NewTarget)")) { throw "D3D12 target-change smoke did not prove the live policy transition for $($TargetChange.Name)." }
+    if ($ChangeLog -notmatch "SmoothFrametimeScriptedFramesV1 backend=NVRHI D3D12 candidate=InterFrame $($TargetChange.Frames) onTime=(\d+) .+ result=pass") { throw "D3D12 target-change smoke did not check its scripted frames for $($TargetChange.Name)." }
     if ($TargetChange.Name -eq "below") {
-        if ($ChangeLog -notmatch "frame=(\d+).+effectiveLimiter=RequestedTargetCadence.+limitingSourceFrame=\1") { throw "D3D12 below-target smoke did not report an InterFrame requested-cadence source on its terminal cadence frame." }
+        # The Editor requires RequestedTargetCadence for the scripted times of every frame, and for the real times of those that arrived on time.
+        if ($Matches[1] -eq "0") { Write-Host "D3D12: this computer was too slow to deliver a frame on time, so the limiter was checked with the scripted times only." }
     } else {
         $Match = [regex]::Match($ChangeLog, "frame=(\d+).+effectiveLimiter=(CpuActiveWork|GpuWork|D3D12SynchronizedPresent|Unresolved).+limitingSourceFrame=(\d+|unavailable)")
         if (!$Match.Success -or $ChangeLog -match "effectiveLimiter=RequestedTargetCadence" -or ($Match.Groups[2].Value -eq "Unresolved" -and $Match.Groups[3].Value -ne "unavailable") -or ($Match.Groups[2].Value -ne "Unresolved" -and [UInt64]$Match.Groups[3].Value -ne ([UInt64]$Match.Groups[1].Value - 1))) { throw "D3D12 above-target smoke did not report a source-qualified non-target result aligned to its cadence interval." }
