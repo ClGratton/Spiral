@@ -31,8 +31,6 @@ Engine::Application* Engine::CreateApplication(ApplicationCommandLineArgs args)
     specification.Window.Width = 1600;
     specification.Window.Height = 900;
     specification.Window.Headless = args.HasFlag("--headless");
-    if (args.HasFlag("--renderer-vulkan") || args.HasFlag("--vulkan-render-smoke"))
-        specification.Window.GraphicsAPI = WindowGraphicsAPI::None;
     // Captures and GPU timings at a chosen resolution, for example --window-size=3310x1727.
     const std::string windowSize(args.GetOptionValue("--window-size"));
     if (unsigned width = 0, height = 0; std::sscanf(windowSize.c_str(), "%ux%u", &width, &height) == 2

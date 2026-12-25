@@ -140,7 +140,7 @@ namespace Engine
         WindowGraphicsAPI graphicsAPI = m_Specification.GraphicsAPI;
         if (graphicsAPI == WindowGraphicsAPI::Default)
         {
-#if defined(GE_HAS_NVRHI_D3D12)
+#if defined(GE_HAS_NVRHI_D3D12) || defined(GE_HAS_NVRHI_VULKAN)
             graphicsAPI = WindowGraphicsAPI::None;
 #else
             graphicsAPI = WindowGraphicsAPI::OpenGL;

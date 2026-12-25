@@ -31,6 +31,7 @@ namespace Engine::RHI
 
 namespace Engine
 {
+    struct ApplicationCommandLineArgs;
     class ArtifactResolverSnapshot;
     class AssetRegistry;
     class FramePacingBenchmarkCapture;
@@ -450,6 +451,8 @@ namespace Engine
         // Diagnostic only (waits for device idle): renders `drawData` into a private
         // target and returns RGBA8 pixels. Vulkan only.
         static bool CaptureUiDrawDataOffscreen(ImDrawData* drawData, u32 width, u32 height, std::vector<u8>& outRgba);
+        // The one place that picks the native API of a first start, for a build with these APIs.
+        static RHI::Backend ChooseNativeApi(const ApplicationCommandLineArgs& args, bool hasD3D12, bool hasVulkan);
         // After a start that threw, once the failed Application is gone: true when the next
         // start uses the other native API. That happens once, only for a person's launch, and
         // never when the command line names an API (RENDERER_CAPABILITY_CONTRACT.md).

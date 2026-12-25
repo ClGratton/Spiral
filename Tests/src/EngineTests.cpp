@@ -14020,6 +14020,37 @@ static bool TestProcessHasItsOwnTempFolder()
     return (std::filesystem::temp_directory_path() / "file").parent_path().filename() == Spiral::Tests::PrivateTempFolder::Name();
 }
 
+// The API of a start, for builds this machine cannot make. Rows: build, argument, expected.
+static bool TestNativeApiChoice()
+{
+    constexpr auto D3D12 = Engine::RHI::Backend::NVRHID3D12;
+    constexpr auto Vulkan = Engine::RHI::Backend::NVRHIVulkan;
+    const struct { bool HasD3D12; bool HasVulkan; const char* Argument; Engine::RHI::Backend Expected; } rows[] = {
+        { true, true, "--project=Game", D3D12 },
+        { true, true, "--renderer-vulkan", Vulkan },
+        { true, true, "--vulkan-render-smoke", Vulkan },
+        { true, true, "--renderer-d3d12", D3D12 },
+        { true, true, "--renderer-fallback-smoke=Vulkan", Vulkan },
+        { true, true, "--renderer-fallback-smoke=D3D12", D3D12 },
+        { true, false, "--project=Game", D3D12 },
+        { true, false, "--renderer-fallback-smoke=Vulkan", D3D12 },
+        { true, false, "--renderer-vulkan", Vulkan },
+        { false, true, "--project=Game", Vulkan },
+        { false, true, "--smoke-test", Vulkan },
+        { false, true, "--renderer-fallback-smoke=D3D12", Vulkan },
+        { false, true, "--renderer-d3d12", D3D12 },
+    };
+    for (const auto& row : rows)
+    {
+        char program[] = "Editor";
+        std::string text = row.Argument;
+        char* values[] = { program, text.data() };
+        if (Engine::Renderer::ChooseNativeApi({ 2, values }, row.HasD3D12, row.HasVulkan) != row.Expected)
+            return false;
+    }
+    return true;
+}
+
 static bool TestBackgroundWindowDecision()
 {
     using Engine::ResolveBackgroundWindow;
@@ -14136,6 +14167,7 @@ int main(int argc, char** argv)
         FAST_TEST("Scene shader never queries a root descriptor size", TestSceneShaderDoesNotQueryRootDescriptorSize),
         FAST_TEST("Background window decision honours the on-screen override", TestBackgroundWindowDecision),
         FAST_TEST("Only a launch by a person counts as attended", TestAttendedLaunchDecision),
+        FAST_TEST("A start without a named backend uses an API the build has", TestNativeApiChoice),
         FAST_TEST("Every test process has a temp folder of its own", TestProcessHasItsOwnTempFolder),
         FAST_TEST("Core SHA-256 matches independent vectors and streaming boundaries", TestCoreSha256VectorsAndStreaming),
         FAST_TEST("External HTTPS navigation accepts only the declared host", TestExternalHttpsUrlPolicy),

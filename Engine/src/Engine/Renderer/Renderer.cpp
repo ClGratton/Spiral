@@ -265,17 +265,17 @@ namespace Engine
         // Which native API this start uses, and whether a failure may try the other one.
         RHI::Backend ChooseStartApi(const ApplicationCommandLineArgs& args)
         {
-            const bool vulkan = args.HasFlag("--renderer-vulkan") || args.HasFlag("--vulkan-render-smoke");
             // Takes the place of a person whose first API is the given one.
             const std::string_view smoke = args.GetOptionValue("--renderer-fallback-smoke");
             if (!smoke.empty() && smoke != "D3D12" && smoke != "Vulkan")
                 throw std::runtime_error("--renderer-fallback-smoke requires D3D12 or Vulkan");
-            const bool named = vulkan || args.HasFlag("--renderer-d3d12");
+            const bool named = args.HasFlag("--renderer-vulkan") || args.HasFlag("--vulkan-render-smoke")
+                || args.HasFlag("--renderer-d3d12");
             s_MayFallBack = !named && !s_StartFallback && HasNVRHID3D12() && HasNVRHIVulkan()
                 && (Application::IsAttended() || !smoke.empty());
             if (s_StartFallback)
                 return s_StartFallback->Running;
-            return vulkan || (!named && smoke == "Vulkan") ? RHI::Backend::NVRHIVulkan : RHI::Backend::NVRHID3D12;
+            return Renderer::ChooseNativeApi(args, HasNVRHID3D12(), HasNVRHIVulkan());
         }
 
         // When the second API fails too, its reason alone would hide the first one.
@@ -656,6 +656,17 @@ namespace Engine
         }
         s_StartingApi.reset();
         return true;
+    }
+
+    RHI::Backend Renderer::ChooseNativeApi(const ApplicationCommandLineArgs& args, bool hasD3D12, bool hasVulkan)
+    {
+        // A named API stays, also when the build lacks it: its start then says so and fails.
+        if (args.HasFlag("--renderer-vulkan") || args.HasFlag("--vulkan-render-smoke"))
+            return RHI::Backend::NVRHIVulkan;
+        if (args.HasFlag("--renderer-d3d12"))
+            return RHI::Backend::NVRHID3D12;
+        const bool vulkanFirst = !hasD3D12 || args.GetOptionValue("--renderer-fallback-smoke") == "Vulkan";
+        return vulkanFirst && hasVulkan ? RHI::Backend::NVRHIVulkan : RHI::Backend::NVRHID3D12;
     }
 
     bool Renderer::FallBackAfterFailedStart(std::string_view reason)

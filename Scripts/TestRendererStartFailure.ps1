@@ -4,7 +4,8 @@
 # --renderer-fallback-smoke=<API> then takes the place of a person whose first API is the
 # given one: the other API must take over once, with nothing left of the first, and when
 # both fail the person must get the message window. Its text and the decision to show it
-# are logged; the window itself is never opened here.
+# are logged by the smoke, which opens none. The last case starts each program as a person
+# does, on a desktop of its own that nobody sees, and reads the real window there.
 param(
     [ValidateSet("Debug", "Release", "Dist")]
     [string]$Configuration = "Debug",
@@ -184,6 +185,32 @@ try {
                 if ($Problem) { $Failures.Add("$Label $Problem") }
             }
         }
+    }
+    # The real message window. A person's launch: none of the marks of an agent shell or of
+    # a script, and no smoke flag. Everything it shows stays on the other desktop.
+    Add-Type -Path (Join-Path $PSScriptRoot "HiddenDesktopRun.cs")
+    $Marks = @("CLAUDECODE", "CODEX_THREAD_ID", "GE_BACKGROUND_WINDOW")
+    $Saved = @{}
+    foreach ($Mark in $Marks) { if (Test-Path "Env:$Mark") { $Saved[$Mark] = (Get-Item "Env:$Mark").Value; Remove-Item "Env:$Mark" } }
+    try {
+        foreach ($Program in @("Editor", "Sandbox")) {
+            $Log = Join-Path $LogDirectory "start-failure-window-$Program.log"
+            if (Test-Path $Log) { Remove-Item -LiteralPath $Log }
+            $Command = '"{0}" /d /s /c ""{1}" --renderer-fail-at=device > "{2}" 2>&1"' -f $env:ComSpec, (Join-Path $Bin "$Program/$Program.exe"), $Log
+            $Result = [HiddenDesktopRun]::Run($Command, $ChildTimeoutSeconds * 1000)
+            $Last = [string]@(Get-Content $Log)[-1]
+            $Text = $Result.Text -replace "`r", ""
+            $Expected = "Spiral $Program could not start.`n`n" + ($Last -replace "^.*Stopped: ")
+            $Problem = if ($Result.TimedOut) { "timed out" }
+                elseif ($Result.Title -cne "Spiral $Program") { "the window's title is '$($Result.Title)'" }
+                elseif ($Text -cne $Expected -or $Text -notmatch "failed on purpose at: device") { "the window's text is '$Text'" }
+                elseif ($Result.ExitCode -ne 1) { "exit code $($Result.ExitCode), expected 1" }
+                elseif ($Result.WindowsOnOwnDesktop) { "a window reached the caller's desktop" }
+            Write-Host "RendererStartFailureV1 program=$Program case=message-window exit=$($Result.ExitCode) title=$($Result.Title) result=$(if ($Problem) { "fail ($Problem)" } else { 'pass' }) text=$($Text -replace "`n", '|')"
+            if ($Problem) { $Failures.Add("$Program message window $Problem") }
+        }
+    } finally {
+        foreach ($Mark in $Saved.Keys) { Set-Item "Env:$Mark" $Saved[$Mark] }
     }
 } finally {
     Remove-Item Env:SPIRAL_START_COMMAND -ErrorAction SilentlyContinue

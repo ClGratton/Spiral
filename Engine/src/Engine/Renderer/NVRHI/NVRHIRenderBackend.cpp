@@ -65,9 +65,10 @@ namespace Engine
         };
 
         // --renderer-fail-at=device|check|presentation breaks that step of the start on
-        // purpose, with "throw-" before the step by an exception instead of a logged reason, after it did its real work, and crash or presentation-crash makes a real
-        // one, so Scripts/TestRendererStartFailure.ps1 can prove how the engine stops. A comma
-        // separates steps, and "device@Vulkan" breaks the step for that API only.
+        // purpose, so Scripts/TestRendererStartFailure.ps1 can prove how the engine stops.
+        // "throw-" before a step breaks it by an exception instead of a logged reason, after
+        // the step did its real work. crash and presentation-crash make a real crash.
+        // A comma separates steps, and "device@Vulkan" breaks the step for that API only.
         bool FailsOnPurpose(std::string_view step, RHI::Backend api)
         {
             const std::string steps = "," + std::string(Application::Get().GetSpecification().CommandLineArgs.GetOptionValue("--renderer-fail-at")) + ",";
@@ -359,17 +360,11 @@ namespace Engine
             return !FailsOnPurpose("check", m_RequestedBackend);
         }
 
-#if defined(GE_HAS_NVRHI_D3D12)
-        return false;
-#else
-        // Only a build without D3D12 goes on without a device.
-        if (args.HasFlag("--renderer-adapter-strict"))
-            return false;
-
-        Log::Warn("NVRHI D3D12 device is unavailable; using NVRHI common probe backend");
-        m_RendererBackend = RendererBackend::NVRHICommon;
-        return m_AdapterInfo.Available;
+#if !defined(GE_HAS_NVRHI_D3D12)
+        // No scene without a device, so a start that got here says why and fails.
+        Log::Error("This build has no Direct3D 12 renderer");
 #endif
+        return false;
     }
 
     void NVRHIRenderBackend::Shutdown()
