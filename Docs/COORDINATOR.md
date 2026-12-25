@@ -20,6 +20,7 @@ Approved by the user (2026-12-24). The standard is the [Ambition](../PRODUCT.md#
 4. **Finished means finished.** Never keep a defect as a "known limit": a flaw or untested path in our own work is fixed in the same slice, or its fix starts in the same turn. Only a feature not built yet, or something this machine cannot run, may be listed as open, with what unblocks it. Look at the pictures and numbers yourself, and judge them against the Ambition, not against the brief.
 5. **Placeholders are called placeholders,** in the code, the documents, and to the user, each with its real replacement planned.
 6. **Say plainly** what works, what does not, and what changed.
+7. **Ideas come back without the user asking.** The order of work and the table of closed and waiting ideas are at the top of `PLAN.md`; when to read the table is in [ROADMAP_GOVERNANCE](ROADMAP_GOVERNANCE.md#closed-or-waiting).
 
 ## Using The Research
 
