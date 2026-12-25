@@ -11,6 +11,10 @@ param(
 )
 
 $ErrorActionPreference = "Stop"
+. (Join-Path $PSScriptRoot "IsolatedEditorState.ps1")
+$EditorStateRoot = (Resolve-Path (Join-Path $PSScriptRoot "..")).Path
+Save-EditorState $EditorStateRoot
+try {
 $Root = (Resolve-Path (Join-Path $PSScriptRoot "..")).Path
 . (Join-Path $PSScriptRoot "InvokeBoundedProcess.ps1")
 if (!$Editor) { $Editor = Join-Path $Root "bin/Debug-windows-x86_64/Editor/Editor.exe" }
@@ -148,3 +152,4 @@ try {
         if ($Folder -and (Test-Path $Folder)) { Remove-Item -LiteralPath $Folder -Recurse -Force }
     }
 }
+} finally { Restore-EditorState $EditorStateRoot }

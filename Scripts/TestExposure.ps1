@@ -14,6 +14,10 @@ param(
 )
 
 $ErrorActionPreference = "Stop"
+. (Join-Path $PSScriptRoot "IsolatedEditorState.ps1")
+$EditorStateRoot = (Resolve-Path (Join-Path $PSScriptRoot "..")).Path
+Save-EditorState $EditorStateRoot
+try {
 $Root = (Resolve-Path (Join-Path $PSScriptRoot "..")).Path
 . (Join-Path $PSScriptRoot "InvokeBoundedProcess.ps1")
 $Editor = Join-Path $Root "bin/$Configuration-windows-x86_64/Editor/Editor.exe"
@@ -110,3 +114,4 @@ try {
     [Environment]::CurrentDirectory = $PreviousDirectory
 }
 Write-Host "Automatic exposure tests passed."
+} finally { Restore-EditorState $EditorStateRoot }

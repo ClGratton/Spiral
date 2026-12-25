@@ -9,6 +9,10 @@ param(
 )
 
 $ErrorActionPreference = "Stop"
+. (Join-Path $PSScriptRoot "IsolatedEditorState.ps1")
+$EditorStateRoot = (Resolve-Path (Join-Path $PSScriptRoot "..")).Path
+Save-EditorState $EditorStateRoot
+try {
 $Root = Resolve-Path (Join-Path $PSScriptRoot "..")
 . (Join-Path $PSScriptRoot "InvokeBoundedProcess.ps1")
 $Executable = Join-Path $Root "bin\Debug-windows-x86_64\Editor\Editor.exe"
@@ -217,3 +221,4 @@ foreach ($Target in $TargetFramesPerSecond) {
     }
 }
 Write-Host "Frame pacing benchmark passed: $Backend"
+} finally { Restore-EditorState $EditorStateRoot }

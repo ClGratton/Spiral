@@ -4,6 +4,10 @@ param(
 )
 
 $ErrorActionPreference = "Stop"
+. (Join-Path $PSScriptRoot "IsolatedEditorState.ps1")
+$EditorStateRoot = (Resolve-Path (Join-Path $PSScriptRoot "..")).Path
+Save-EditorState $EditorStateRoot
+try {
 $Root = Resolve-Path (Join-Path $PSScriptRoot "..")
 $Editor = Join-Path $Root "bin/$Configuration-windows-x86_64/Editor/Editor.exe"
 if (!(Test-Path -LiteralPath $Editor)) { throw "Editor executable not found: $Editor" }
@@ -63,3 +67,4 @@ finally {
     if (Test-Path -LiteralPath $copy) { [IO.File]::WriteAllText($copy, $original) }
     if ($process -and !$process.HasExited) { Stop-Process -Id $process.Id -Force; $process.WaitForExit() }
 }
+} finally { Restore-EditorState $EditorStateRoot }

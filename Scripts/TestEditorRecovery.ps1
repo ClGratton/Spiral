@@ -11,6 +11,10 @@ param(
 )
 
 $ErrorActionPreference = "Stop"
+. (Join-Path $PSScriptRoot "IsolatedEditorState.ps1")
+$EditorStateRoot = (Resolve-Path (Join-Path $PSScriptRoot "..")).Path
+Save-EditorState $EditorStateRoot
+try {
 $Root = (Resolve-Path (Join-Path $PSScriptRoot "..")).Path
 . (Join-Path $PSScriptRoot "InvokeBoundedProcess.ps1")
 if (!$Editor) { $Editor = Join-Path $Root "bin/Debug-windows-x86_64/Editor/Editor.exe" }
@@ -21,7 +25,6 @@ New-Item -ItemType Directory -Force $Output | Out-Null
 $Work = Join-Path $Output "work-$PID"
 $Project = Join-Path $Work "Game/Game.spiralproject"
 $Settings = Join-Path $Root "output/editor/engine-settings.spiralsettings"
-$SavedSettings = if (Test-Path $Settings) { [System.IO.File]::ReadAllBytes($Settings) } else { $null }
 $Results = [System.Collections.Generic.List[string]]::new()
 
 function Invoke-Editor([string]$Name, [string[]]$Arguments) {
@@ -155,7 +158,6 @@ try {
     Remove-Item -LiteralPath $Work -Recurse -Force
     Write-Host "EditorRecoveryTestV1 killed=5 recovered=3 declined=1 off=lost result=pass"
 } finally {
-    if ($null -ne $SavedSettings) { [System.IO.File]::WriteAllBytes($Settings, $SavedSettings) }
-    elseif (Test-Path $Settings) { Remove-Item -LiteralPath $Settings }
     Pop-Location
 }
+} finally { Restore-EditorState $EditorStateRoot }

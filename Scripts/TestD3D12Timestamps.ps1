@@ -11,6 +11,10 @@ param(
 )
 
 $ErrorActionPreference = "Stop"
+. (Join-Path $PSScriptRoot "IsolatedEditorState.ps1")
+$EditorStateRoot = (Resolve-Path (Join-Path $PSScriptRoot "..")).Path
+Save-EditorState $EditorStateRoot
+try {
 
 $Root = Resolve-Path (Join-Path $PSScriptRoot "..")
 . (Join-Path $PSScriptRoot "InvokeBoundedProcess.ps1")
@@ -45,3 +49,4 @@ if ($Output -notmatch 'RHITimestampQuerySmokeV1 backend=D3D12, allocation=pass, 
 }
 
 Write-Host "D3D12 timestamp query smoke passed: $Configuration ($Action)"
+} finally { Restore-EditorState $EditorStateRoot }

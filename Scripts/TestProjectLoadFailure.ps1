@@ -10,6 +10,10 @@ param(
 )
 
 $ErrorActionPreference = "Stop"
+. (Join-Path $PSScriptRoot "IsolatedEditorState.ps1")
+$EditorStateRoot = (Resolve-Path (Join-Path $PSScriptRoot "..")).Path
+Save-EditorState $EditorStateRoot
+try {
 
 $Root = Resolve-Path (Join-Path $PSScriptRoot "..")
 . (Join-Path $PSScriptRoot "InvokeBoundedProcess.ps1")
@@ -64,3 +68,4 @@ if ($Failures) { throw "A damaged project did not stop the run: $($Failures -joi
 $Control = Invoke-Case @() "Repaired project"
 if ($Control.TimedOut -or $Control.ExitCode -ne 0) { throw "The repaired project did not load." }
 Write-Host "ProjectLoadFailureV1 project=stopped scene=stopped material=stopped attended=window-kept-files-untouched repaired=pass result=pass"
+} finally { Restore-EditorState $EditorStateRoot }
