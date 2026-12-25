@@ -45,8 +45,6 @@ foreach ($Path in @($ResolvedCapturePath) + $SceneOriginCapturePaths) {
     }
 }
 
-& (Join-Path $PSScriptRoot "TestProjectLoadFailure.ps1") -Configuration $Configuration -ChildTimeoutSeconds $ChildTimeoutSeconds
-
 # A project created by this run, so its settings are the current defaults and not
 # those of a default project left behind by an earlier version.
 $NewProjectRoot = Join-Path $Root "output/projects/d3d12-smoke"
@@ -452,4 +450,6 @@ Write-Host "Scene origin captures passed: A/C identical, B centroid shift=$('{0:
     Restore-EditorState $Root
 }
 
+# These two set the Editor state aside themselves, so they start after it is back.
+& (Join-Path $PSScriptRoot "TestProjectLoadFailure.ps1") -Configuration $Configuration -ChildTimeoutSeconds $ChildTimeoutSeconds
 & (Join-Path $PSScriptRoot "TestRendererStartFailure.ps1") -Configuration $Configuration -Action $Action -Backend D3D12 -ChildTimeoutSeconds $ChildTimeoutSeconds
