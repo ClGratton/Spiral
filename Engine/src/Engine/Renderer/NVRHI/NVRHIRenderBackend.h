@@ -38,6 +38,7 @@ namespace Engine
         void RenderUiPlatformWindows();
         UiViewportDiagnostics GetUiViewportDiagnostics() const;
         bool CaptureUiDrawDataOffscreen(ImDrawData* drawData, u32 width, u32 height, std::vector<u8>& outRgba);
+        bool ReadbackViewportColor(RHI::TextureReadback& outReadback);
         bool PrepareViewportTexture(u32 width, u32 height);
         u64 GetViewportTextureId() const;
         void MarkViewportTextureQueued(u64 textureId);
@@ -80,6 +81,8 @@ namespace Engine
         const RendererPresentationPolicyDiagnostics* GetPresentationPolicyDiagnostics() const;
 
     private:
+        bool InitializeDevice();
+
         enum class UiTextureSmokeStage : u8
         {
             Disabled,

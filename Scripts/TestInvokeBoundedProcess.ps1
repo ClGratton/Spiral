@@ -11,12 +11,13 @@ if ($Successful.TimedOut -or $Successful.ExitCode -ne 0 -or
     throw "Bounded-process success self-test did not preserve output or exit code."
 }
 
-$HangCommand = "`$child = Start-Process -FilePath '$PowerShell' -ArgumentList '-NoProfile', '-Command', 'Start-Sleep -Seconds 30' -PassThru; Write-Output ('child-pid=' + `$child.Id); while (`$true) { Start-Sleep -Seconds 1 }"
-$TimedOut = Invoke-BoundedProcess -FilePath $PowerShell -Arguments @("-NoProfile", "-Command", $HangCommand) -Label "bounded-process-self-test-timeout" -TimeoutSeconds 2
+# cmd prints before the limit even on a busy computer, where a second PowerShell may still be starting.
+$Seen = [System.Collections.Generic.List[string]]::new()
+$TimedOut = Invoke-BoundedProcess -FilePath $env:ComSpec -Arguments @("/c", "echo child-started& ping -n 300 127.0.0.1 >nul") -Label "bounded-process-self-test-timeout" -TimeoutSeconds 5 -OnLine { param($Line, $Child) $Seen.Add("$($Child.Id) $Line") }
 if (!$TimedOut.TimedOut) {
     throw "Bounded-process timeout self-test did not time out."
 }
-if ($TimedOut.Output -notmatch '^child-pid=') {
+if (!($TimedOut.Output -match '^child-started') -or $Seen.Count -ne 1 -or $Seen[0] -ne "$($TimedOut.ProcessId) child-started") {
     throw "Bounded-process timeout self-test did not capture the child-process diagnostic output."
 }
 

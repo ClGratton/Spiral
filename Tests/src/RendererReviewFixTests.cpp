@@ -627,11 +627,12 @@ namespace SpiralTests
         Platform::MonotonicDeadlineWaiter waiter;
         const auto start = std::chrono::steady_clock::now();
         const Platform::DeadlineWaitTelemetry telemetry = waiter.WaitUntil(start + std::chrono::milliseconds(120));
+        const bool lasted = std::chrono::steady_clock::now() - start >= std::chrono::milliseconds(120);
         stop = true;
         spinner.join();
         std::cout << "DeadlineWaiterCpuAccounting wallMs=" << telemetry.WallTimeMilliseconds
             << " waitingThreadCpuMs=" << telemetry.CpuTimeMilliseconds << " competingSpinnerIterations=" << spinCount.load() << '\n';
-        return Check(telemetry.WallTimeMilliseconds >= 100.0, "the wait must last about its deadline")
+        return Check(lasted, "the wait must last until its deadline")
             && Check(telemetry.CpuTimeMilliseconds < 50.0,
                 "a sleeping wait must not be charged the CPU burned by another thread");
     }

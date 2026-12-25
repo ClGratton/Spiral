@@ -1,6 +1,9 @@
 #include "Engine/Assets/MaterialAsset.h"
 
 #include "Engine/Core/AtomicFile.h"
+#include "Engine/Core/FloatText.h"
+#include "Engine/Core/Log.h"
+#include "Engine/Core/PathText.h"
 
 #include <algorithm>
 #include <array>
@@ -20,6 +23,8 @@ namespace Engine
     {
         constexpr int kLegacyMaterialAssetFormatVersion = 1;
         constexpr int kMaterialAssetFormatVersion = 2;
+        // Adds Opacity and Transmission; written only for a material that uses them.
+        constexpr int kSeeThroughMaterialAssetFormatVersion = 3;
 
         constexpr std::array<MaterialTextureSlot, 6> kMaterialTextureSlots {{
             MaterialTextureSlot::BaseColor,
@@ -187,14 +192,10 @@ namespace Engine
         return true;
     }
 
-    std::string DescribeBlendDrawnOpaque(const std::vector<MaterialAsset>& materials)
+    bool IsTransparentMaterial(const MaterialAsset& material)
     {
-        std::string names;
-        for (const MaterialAsset& material : materials)
-            if (material.AlphaMode == MaterialAlphaMode::Blend)
-                names += (names.empty() ? "\"" : ", \"") + material.Name + "\"";
-        return names.empty() ? names
-            : "transparency is not supported yet, so these materials are drawn opaque for now: " + names;
+        return material.AlphaMode == MaterialAlphaMode::Blend
+            || (material.ShadingModel == MaterialShadingModel::Standard && material.Transmission > 0.0f);
     }
 
     bool IsValidMaterialAssetValues(const MaterialAsset& material)
@@ -238,6 +239,8 @@ namespace Engine
             && finiteRange(material.OcclusionStrength, 0.0f, 1.0f)
             && emissiveValid
             && finiteRange(material.AlphaCutoff, 0.0f, 1.0f)
+            && finiteRange(material.Opacity, 0.0f, 1.0f)
+            && finiteRange(material.Transmission, 0.0f, 1.0f)
             && finiteRange(material.DiffuseFresnelIntensity, 0.0f, 256.0f)
             && finiteRange(material.RetroreflectionIntensity, 0.0f, 256.0f)
             && finiteRange(material.DiffuseFresnelFalloff, 0.0f, 1.0f)
@@ -322,6 +325,8 @@ namespace Engine
         EmissiveColor.Z = ClampNonNegative(EmissiveColor.Z, defaults.EmissiveColor.Z);
         EmissiveStrength = ClampNonNegative(EmissiveStrength, defaults.EmissiveStrength);
         AlphaCutoff = ClampFinite(AlphaCutoff, 0.0f, 1.0f, defaults.AlphaCutoff);
+        Opacity = ClampFinite(Opacity, 0.0f, 1.0f, defaults.Opacity);
+        Transmission = ClampFinite(Transmission, 0.0f, 1.0f, defaults.Transmission);
         DiffuseFresnelIntensity = ClampFinite(DiffuseFresnelIntensity, 0.0f, 256.0f, defaults.DiffuseFresnelIntensity);
         RetroreflectionIntensity = ClampFinite(RetroreflectionIntensity, 0.0f, 256.0f, defaults.RetroreflectionIntensity);
         DiffuseFresnelFalloff = ClampFinite(DiffuseFresnelFalloff, 0.0f, 1.0f, defaults.DiffuseFresnelFalloff);
@@ -329,13 +334,14 @@ namespace Engine
         SmoothTerminator = ClampFinite(SmoothTerminator, -1.0f, 1.0f, defaults.SmoothTerminator);
     }
 
-    bool MaterialAsset::SaveToFile(const std::filesystem::path& path) const
+    bool MaterialAsset::WriteText(std::string& outText) const
     {
         MaterialAsset material = *this;
         material.ClampValues();
         // Clamping repairs every numeric field; an invalid enumerator or sampler cannot be
-        // repaired and must not be written as a file LoadFromFile would reject.
-        if (!IsValidMaterialAssetValues(material))
+        // repaired and must not be written as a file LoadFromFile would reject. Neither can a line
+        // break in the name, which the line-framed format cannot hold.
+        if (!IsValidMaterialAssetValues(material) || material.Name.find('\n') != std::string::npos)
             return false;
 
         // The classic locale and max_digits10 make the text round trip bit-exactly, so exact-float
@@ -343,7 +349,8 @@ namespace Engine
         std::ostringstream output;
         output.imbue(std::locale::classic());
         output << std::setprecision(std::numeric_limits<float>::max_digits10);
-        output << "SpiralMaterial " << kMaterialAssetFormatVersion << '\n';
+        const bool seeThrough = material.Opacity != 1.0f || material.Transmission != 0.0f;
+        output << "SpiralMaterial " << (seeThrough ? kSeeThroughMaterialAssetFormatVersion : kMaterialAssetFormatVersion) << '\n';
         output << "Name " << std::quoted(material.Name) << '\n';
         output << "ShadingModel " << ToString(material.ShadingModel) << '\n';
         output << "AlphaMode " << ToString(material.AlphaMode) << '\n';
@@ -356,6 +363,8 @@ namespace Engine
         output << "EmissiveColor " << material.EmissiveColor.X << ' ' << material.EmissiveColor.Y << ' ' << material.EmissiveColor.Z << '\n';
         output << "EmissiveStrength " << material.EmissiveStrength << '\n';
         output << "AlphaCutoff " << material.AlphaCutoff << '\n';
+        if (seeThrough)
+            output << "Opacity " << material.Opacity << '\n' << "Transmission " << material.Transmission << '\n';
         output << "DiffuseFresnelIntensity " << material.DiffuseFresnelIntensity << '\n';
         output << "RetroreflectionIntensity " << material.RetroreflectionIntensity << '\n';
         output << "DiffuseFresnelFalloff " << material.DiffuseFresnelFalloff << '\n';
@@ -367,21 +376,39 @@ namespace Engine
         for (MaterialTextureSlot slot : kMaterialTextureSlots)
             output << "Sampler " << ToString(slot) << ' ' << ToString(material.GetSampler(slot)) << '\n';
 
+        outText = output.str();
+        return static_cast<bool>(output);
+    }
+
+    bool MaterialAsset::SaveToFile(const std::filesystem::path& path) const
+    {
+        std::string text;
         std::string writeError;
-        return static_cast<bool>(output) && WriteFileAtomically(path, output.str(), writeError);
+        if (!WriteText(text))
+            return false;
+        if (!WriteFileAtomically(path, text, writeError))
+        {
+            Log::Error("Could not atomically save material file: ", PathToUtf8(path), " (", writeError, ")");
+            return false;
+        }
+        return true;
     }
 
     bool MaterialAsset::LoadFromFile(const std::filesystem::path& path, MaterialAsset& outMaterial)
     {
-        std::ifstream input = OpenAtomicallyReplacedFile(path);
-        if (!input)
-            return false;
+        // Binary: the text mode of Windows ends the file at a 0x1A byte inside a name.
+        std::ifstream input = OpenAtomicallyReplacedFile(path, std::ios::in | std::ios::binary);
+        return input && ReadText(input, outMaterial);
+    }
 
+    bool MaterialAsset::ReadText(std::istream& input, MaterialAsset& outMaterial)
+    {
         std::string magic;
         int version = 0;
         if (!(input >> magic >> version) || magic != "SpiralMaterial"
             || (version != kLegacyMaterialAssetFormatVersion
-                && version != kMaterialAssetFormatVersion))
+                && version != kMaterialAssetFormatVersion
+                && version != kSeeThroughMaterialAssetFormatVersion))
             return false;
 
         MaterialAsset loaded;
@@ -390,11 +417,13 @@ namespace Engine
         std::getline(input, line);
         while (std::getline(input, line))
         {
+            if (line.ends_with('\r'))
+                line.pop_back();
             if (line.empty())
                 continue;
 
             std::istringstream stream(line);
-            stream.imbue(std::locale::classic());
+            stream.imbue(TextLocale());
             std::string key;
             stream >> key;
             if (key == "Name")
@@ -462,6 +491,11 @@ namespace Engine
                 if (!(stream >> loaded.AlphaCutoff))
                     return false;
             }
+            else if (version == kSeeThroughMaterialAssetFormatVersion && (key == "Opacity" || key == "Transmission"))
+            {
+                if (!(stream >> (key == "Opacity" ? loaded.Opacity : loaded.Transmission)))
+                    return false;
+            }
             else if (key == "DiffuseFresnelIntensity")
             {
                 if (!(stream >> loaded.DiffuseFresnelIntensity))
@@ -502,7 +536,7 @@ namespace Engine
             }
             else if (key == "Sampler")
             {
-                if (version != kMaterialAssetFormatVersion)
+                if (version == kLegacyMaterialAssetFormatVersion)
                     return false;
                 std::string slotName;
                 std::string samplerName;
@@ -524,7 +558,7 @@ namespace Engine
             }
         }
 
-        if (version == kMaterialAssetFormatVersion
+        if (version != kLegacyMaterialAssetFormatVersion
             && !std::all_of(samplerSeen.begin(), samplerSeen.end(), [](bool seen) { return seen; }))
             return false;
         loaded.ClampValues();

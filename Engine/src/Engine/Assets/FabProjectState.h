@@ -84,7 +84,17 @@ namespace Engine
         ProjectManifest Manifest;
         AssetRegistry Registry;
         FabReceiptCollection Receipts;
+        // Set when the manifest names the folder the project was made in and it now lies elsewhere.
+        // The manifest and registry above already name its present place.
+        std::string MovedFrom;
+        std::string MovedTo;
     };
+
+    // `path` below MovedFrom as it is below MovedTo, or unchanged.
+    std::string FollowMovedProject(const FabProjectState& state, std::string_view path);
+    // Moves the file paths of a registry. Imports still in the Editor's shared folder are found by
+    // their old path and wait until the project owns them.
+    void FollowMovedProject(const FabProjectState& state, AssetRegistry& registry);
 
     // Loads the manifest, its registry and (if named) receipt collection and
     // validates them. Every committed file must lie inside projectRoot without

@@ -48,6 +48,8 @@ namespace EditorHistory
             /* MaterialEmissiveColor */ { "Material", "Emissive Color" },
             /* MaterialEmissiveStrength */ { "Material", "Emissive Strength" },
             /* MaterialAlphaCutoff */ { "Material", "Alpha Cutoff" },
+            /* MaterialOpacity */ { "Material", "Opacity" },
+            /* MaterialTransmission */ { "Material", "Glass (Transmission)" },
             /* MaterialTextureBaseColor */ { "Material", "Base Color Texture" },
             /* MaterialTextureNormal */ { "Material", "Normal Texture" },
             /* MaterialTextureOrm */ { "Material", "Orm Texture" },
@@ -82,6 +84,9 @@ namespace EditorHistory
             /* RenderingShadows */ { "Rendering", "Shadows" },
             /* RenderingShadowResolution */ { "Rendering", "Shadow Resolution" },
             /* RenderingShadowFilter */ { "Rendering", "Shadow Edges" },
+            /* RenderingAmbientOcclusion */ { "Rendering", "Ambient Occlusion" },
+            /* RenderingAmbientOcclusionRadius */ { "Rendering", "Occlusion Radius" },
+            /* RenderingAmbientOcclusionStrength */ { "Rendering", "Occlusion Strength" },
         };
         static_assert(sizeof(kInfo) / sizeof(kInfo[0]) == static_cast<size_t>(EditProperty::Count),
             "every EditProperty needs a label row");

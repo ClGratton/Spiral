@@ -2,6 +2,7 @@
 
 #include "Engine/Assets/AssetRegistry.h"
 #include "Engine/Core/AtomicFile.h"
+#include "Engine/Core/FloatText.h"
 
 #include "mikktspace.h"
 
@@ -814,12 +815,13 @@ namespace Engine
 
     bool LoadMeshArtifact(const std::filesystem::path& path, MeshArtifact& outArtifact, std::string& outError)
     {
-        std::ifstream input(path);
+        std::ifstream input = OpenAtomicallyReplacedFile(path, std::ios::in | std::ios::binary);
         if (!input)
         {
             outError = "could not open cooked mesh artifact";
             return false;
         }
+        input.imbue(TextLocale());
 
         MeshArtifact candidate;
         u32 version = 0;
@@ -965,7 +967,8 @@ namespace Engine
         MeshArtifact candidate;
         if (!LoadMeshArtifact(artifactPath, candidate, outError))
             return false;
-        if (candidate.Asset != asset || candidate.SourcePath != metadata->SourcePath)
+        if (candidate.Asset != asset
+            || (candidate.SourcePath != metadata->SourcePath && !AssetRegistry::IsProjectOwnedImport(*metadata)))
         {
             outError = "cooked mesh artifact provenance does not match the registry";
             return false;

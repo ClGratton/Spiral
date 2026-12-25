@@ -346,6 +346,8 @@ namespace nvrhi::vulkan
 
         auto multisample = vk::PipelineMultisampleStateCreateInfo()
                             .setRasterizationSamples(vk::SampleCountFlagBits(fbinfo.sampleCount))
+                            .setSampleShadingEnable(rasterState.sampleShadingEnable)
+                            .setMinSampleShading(1.0f)
                             .setAlphaToCoverageEnable(blendState.alphaToCoverageEnable);
 
         auto depthStencil = vk::PipelineDepthStencilStateCreateInfo()

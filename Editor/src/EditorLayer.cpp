@@ -10,6 +10,8 @@
 #include "Engine/Assets/FabProjectState.h"
 #include "Engine/Assets/ProjectManifest.h"
 #include "Engine/Assets/TextureArtifact.h"
+#include "Engine/Core/AtomicFile.h"
+#include "Engine/Core/FloatText.h"
 #include "Engine/Core/PathText.h"
 #include "Engine/Core/Sha256.h"
 
@@ -21,10 +23,12 @@
 #include <cmath>
 #include <cstdio>
 #include <filesystem>
+#include <map>
 #include <fstream>
 #include <iomanip>
 #include <limits>
 #include <span>
+#include <locale>
 #include <sstream>
 #include <stdexcept>
 #include <system_error>
@@ -36,7 +40,7 @@ namespace
     constexpr int kKeyHome = 268;
     // Format 2 adds the FabBrowser line (the persisted half of the Fab browser kill switch).
     // Format 1 files (the preset line only) still load, with the Fab browser enabled.
-    constexpr int EditorSettingsFormatVersion = 2;
+    constexpr int EditorSettingsFormatVersion = 3;
 
     bool HasCommandLineOption(const Engine::ApplicationCommandLineArgs& args,
         std::string_view option)
@@ -56,6 +60,8 @@ namespace
         ViewportNavigationPreset ViewportNavigation = ViewportNavigationPreset::Fusion;
         // False hides and disables the embedded Fab browser panel (see FabDisclosure.h).
         bool FabBrowserEnabled = true;
+        // Time between recovery copies of unsaved work; 0 is off.
+        Engine::u32 RecoveryCopySeconds = 5;
     };
 
     struct AssetDragPayload
@@ -262,79 +268,32 @@ namespace
 
     bool WriteEditorSettings(const std::filesystem::path& path, const EditorSettings& settings)
     {
-        std::error_code error;
-        const std::filesystem::path parent = path.parent_path();
-        if (!parent.empty())
-            std::filesystem::create_directories(parent, error);
-        if (error)
-            return false;
-
-        const std::filesystem::path temporaryPath = path.string() + ".tmp";
-        const std::filesystem::path backupPath = path.string() + ".bak";
-        std::filesystem::remove(temporaryPath, error);
-        error.clear();
-        std::filesystem::remove(backupPath, error);
-        error.clear();
-
-        {
-            std::ofstream output(temporaryPath, std::ios::out | std::ios::trunc);
-            if (!output)
-                return false;
-            output << "SpiralEditorSettings " << EditorSettingsFormatVersion << '\n';
-            output << "ViewportNavigationPreset " << ToEditorSettingsNavigationPreset(settings.ViewportNavigation) << '\n';
-            output << "FabBrowser " << (settings.FabBrowserEnabled ? "Enabled" : "Disabled") << '\n';
-            output.flush();
-            if (!output)
-            {
-                output.close();
-                std::filesystem::remove(temporaryPath, error);
-                return false;
-            }
-        }
-
-        const bool hadExistingSettings = std::filesystem::exists(path, error);
-        if (error)
-        {
-            std::filesystem::remove(temporaryPath, error);
-            return false;
-        }
-        if (hadExistingSettings)
-        {
-            std::filesystem::rename(path, backupPath, error);
-            if (error)
-            {
-                std::filesystem::remove(temporaryPath, error);
-                return false;
-            }
-        }
-
-        std::filesystem::rename(temporaryPath, path, error);
-        if (!error)
-        {
-            if (hadExistingSettings)
-                std::filesystem::remove(backupPath, error);
+        std::ostringstream output;
+        output.imbue(Engine::TextLocale());
+        output << "SpiralEditorSettings " << EditorSettingsFormatVersion << '\n'
+            << "ViewportNavigationPreset " << ToEditorSettingsNavigationPreset(settings.ViewportNavigation) << '\n'
+            << "FabBrowser " << (settings.FabBrowserEnabled ? "Enabled" : "Disabled") << '\n'
+            << "RecoveryCopySeconds " << settings.RecoveryCopySeconds << '\n';
+        std::string error;
+        if (Engine::WriteFileAtomically(path, output.str(), error))
             return true;
-        }
-
-        std::error_code ignored;
-        std::filesystem::remove(temporaryPath, ignored);
-        if (hadExistingSettings)
-            std::filesystem::rename(backupPath, path, ignored);
+        Engine::Log::Error("Could not write editor settings ", Engine::PathToUtf8(path), ": ", error);
         return false;
     }
 
     bool ReadEditorSettings(const std::filesystem::path& path, EditorSettings& outSettings)
     {
-        std::ifstream input(path);
+        std::ifstream input = Engine::OpenAtomicallyReplacedFile(path);
         if (!input)
             return false;
+        input.imbue(Engine::TextLocale());
 
         std::string magic;
         int version = 0;
         std::string key;
         std::string preset;
         if (!(input >> magic >> version >> key >> preset)
-            || magic != "SpiralEditorSettings" || (version != 1 && version != EditorSettingsFormatVersion)
+            || magic != "SpiralEditorSettings" || version < 1 || version > EditorSettingsFormatVersion
             || key != "ViewportNavigationPreset" || !input)
         {
             return false;
@@ -353,6 +312,15 @@ namespace
                 settings.FabBrowserEnabled = false;
             else
                 return false;
+        }
+
+        if (version >= 3)
+        {
+            std::string recoveryKey;
+            int seconds = -1;
+            if (!(input >> recoveryKey >> seconds) || recoveryKey != "RecoveryCopySeconds" || seconds < 0 || seconds > 3600)
+                return false;
+            settings.RecoveryCopySeconds = static_cast<Engine::u32>(seconds);
         }
 
         std::string unexpected;
@@ -433,8 +401,10 @@ void EditorLayer::OnAttach()
             m_SceneDebugView = Engine::SceneDebugView::GeometricNormal;
         else if (debugView == "shadow-caster")
             m_SceneDebugView = Engine::SceneDebugView::ShadowCaster;
+        else if (debugView == "ambient-occlusion")
+            m_SceneDebugView = Engine::SceneDebugView::AmbientOcclusion;
         else
-            throw std::runtime_error("Invalid --scene-debug-view; expected material-id, geometric-normal or shadow-caster");
+            throw std::runtime_error("Invalid --scene-debug-view; expected material-id, geometric-normal, shadow-caster or ambient-occlusion");
         m_ShowSelectedBounds = false;
     }
     m_RendererCapabilitySmokeRequested = args.HasFlag("--renderer-capability-smoke");
@@ -464,9 +434,13 @@ void EditorLayer::OnAttach()
         throw std::runtime_error("Renderer capability diagnostics smoke requires a native renderer device");
     }
     RefreshProjectLocation();
+    InitializeRecovery(args);
+    m_AssetWatcher.SetPathResolver([this](std::string_view path) { return ResolveAssetSource(path); });
     if (!OpenCommandLineProject(args))
         OpenStartupProject();
     MarkProjectSaved();
+    OfferRecovery();
+    m_RecoveryTest = std::string(args.GetOptionValue("--editor-recovery-test"));
     // Capture aid: one unsaved change, so that closing this window shows the question.
     m_UnsavedPromptPreview = args.HasFlag("--editor-unsaved-preview");
     InitializeFabIntegration();
@@ -582,6 +556,12 @@ void EditorLayer::OnAttach()
     }
     if (m_ProjectSaveSmokeRequested && (!SaveProject() || !LoadProject()))
         throw std::runtime_error("Project save/reopen smoke failed");
+    if (const std::string_view copyName = args.GetOptionValue("--editor-save-as-smoke"); !copyName.empty())
+    {
+        std::string error;
+        if (!SaveProjectAs(std::string(copyName), m_ProjectRoot.parent_path(), error) || !LoadProject())
+            throw std::runtime_error("Save As smoke failed: " + error);
+    }
 
     const Engine::RendererBuildInfo& buildInfo = Engine::Renderer::GetBuildInfo();
     if (Engine::Renderer::GetActiveBackend() == Engine::RendererBackend::NVRHID3D12)
@@ -596,6 +576,10 @@ void EditorLayer::OnAttach()
 
 void EditorLayer::OnDetach()
 {
+    // Cancels a copy that is still running and removes it.
+    m_SaveAs.reset();
+    m_SaveAsListing.reset();
+    ShutdownRecovery();
     // The browser must close before ImGui and the renderer tear down.
     ShutdownFabIntegration();
     m_EditorMaterialControl.Close();
@@ -667,12 +651,26 @@ void EditorLayer::OnUpdate(Engine::Timestep timestep)
     RunEditorSettingsSmoke();
     RunViewportNavigationSmoke();
     RunViewportClickSmoke();
+    RunExposureCutSmoke();
     AdvanceSceneOriginRasterSmoke();
-    HandleAssetWatchEvents();
+    // While the project is copied, outside changes wait (SaveProjectAs copies one moment).
+    if (!m_SaveAs)
+        HandleAssetWatchEvents();
+    // Not with the other frame tests: this one also runs headless, where nothing is drawn.
+    if (m_RecoveryTest.starts_with("save-as:") && m_FrameCounter >= 5)
+    {
+        RunSaveAsTest(std::filesystem::path(m_RecoveryTest.substr(8)));
+        m_RecoveryTest.clear();
+        m_DiscardOnExit = true;
+        Engine::Application::Get().Close();
+    }
+    if (m_RecoveryTest.starts_with("saveas-") && m_FrameCounter >= 5)
+        RunSaveAsProcessTest();
     AdvanceFocusAnimation(timestep);
     UpdateViewportNavigation(timestep);
 
-    UpdateFabIntegration();
+    if (!m_SaveAs)
+        UpdateFabIntegration();
     m_EditorMaterialControl.EnsureProjectIdentity(m_ProjectPath);
     RunEditorFabControlSmokeBeforeDrain();
     RunEditorMaterialControlSmokeBeforeDrain();
@@ -680,11 +678,12 @@ void EditorLayer::OnUpdate(Engine::Timestep timestep)
     RunEditorMaterialControlDurabilitySmokeBeforeDrain();
     RunEditorMaterialControlRollbackFailureSmokeBeforeDrain();
     const Engine::u64 applicationFrame = Engine::Application::Get().GetFrameIndex();
-    m_EditorMaterialControl.Drain(applicationFrame,
-        [this](const EditorMaterialControlRequest& request, Engine::u64 frame)
-        {
-            return ExecuteEditorMaterialControlRequest(request, frame);
-        });
+    if (!m_SaveAs)
+        m_EditorMaterialControl.Drain(applicationFrame,
+            [this](const EditorMaterialControlRequest& request, Engine::u64 frame)
+            {
+                return ExecuteEditorMaterialControlRequest(request, frame);
+            });
     RunEditorFabControlSmokeAfterDrain();
     RunEditorMaterialControlSmokeAfterDrain();
     RunEditorMaterialControlLiveHelperSmokeAfterDrain();
@@ -3060,6 +3059,8 @@ void EditorLayer::PumpBackgroundServices()
 {
     m_FabBrowser.Pump();
     PollFabDownloads();
+    // Here so that a minimized Editor keeps its copy current as well.
+    UpdateRecovery();
 }
 
 void EditorLayer::OnBackgroundUpdate()
@@ -3068,6 +3069,7 @@ void EditorLayer::OnBackgroundUpdate()
     // is open, but pages and downloads keep running and completed downloads
     // still enter the import controller.
     PumpBackgroundServices();
+    PollSaveAs();
 }
 
 void EditorLayer::OnUiRender()
@@ -3103,11 +3105,15 @@ void EditorLayer::OnUiRender()
     DrawUnsavedChangesDialog();
     UpdateWindowTitle();
     DrawNewProjectDialog();
+    DrawRecoveryDialog();
+    DrawUnreadableProjectDialog();
+    DrawSaveAsDialog();
     DrawClearHistoryPopup();
     DrawFabIntegration();
     CommitAbandonedEnvironmentEdit();
     EndOfFrameEditGestureFlush();
     RunCloseSmokeFrame();
+    RunRecoveryTestFrame();
     PersistPanelVisibilityIfChanged();
 
     if (m_CaptureViewportRequested && !m_CaptureViewportComplete && m_FrameCounter >= m_CaptureViewportFrame)
@@ -3152,7 +3158,18 @@ void EditorLayer::OnEvent(Engine::Event& event)
     if ((event.GetEventType() == Engine::EventType::WindowClose
             || event.GetEventType() == Engine::EventType::SessionEndQuery) && ImGui::GetCurrentContext())
     {
+        // A copy in progress is cancelled first; the close goes on once it is gone.
+        if (m_SaveAs)
+        {
+            CancelSaveAs();
+            const bool closing = event.GetEventType() == Engine::EventType::WindowClose;
+            m_CloseAfterSaveAs = closing;
+            event.Handled = closing || HasUnsavedChanges();
+            return;
+        }
         CommitPendingEdits();
+        // The system may end the session whatever the answer is: copy at the next frame.
+        m_RecoveryNow = event.GetEventType() == Engine::EventType::SessionEndQuery;
         if (HasUnsavedChanges())
         {
             RequestProjectAction(ProjectAction::Exit);
@@ -3160,6 +3177,9 @@ void EditorLayer::OnEvent(Engine::Event& event)
         }
         return;
     }
+    // Nothing changes the project while it is being copied.
+    if (m_SaveAs)
+        return;
     if (m_FabBrowser.OnEvent(event))
     {
         event.Handled = true;
@@ -3406,6 +3426,50 @@ void EditorLayer::CaptureSceneOriginRasterSmoke()
     }
 }
 
+// A strip above the panels: it covers nothing, takes no focus, and stays until it is closed.
+void EditorLayer::DrawStartFallbackNotice()
+{
+    const Engine::RendererStartFallback* fallback = Engine::Renderer::GetStartFallback();
+    if (!fallback || m_StartFallbackNoticeClosed)
+        return;
+
+    const ImGuiStyle& style = ImGui::GetStyle();
+    const float closeWidth = ImGui::CalcTextSize("Close").x + style.FramePadding.x * 2.0f;
+    ImGui::PushStyleColor(ImGuiCol_ChildBg, style.Colors[ImGuiCol_PopupBg]);
+    ImGui::BeginChild("Graphics API notice", ImVec2(0.0f, 0.0f), ImGuiChildFlags_Borders | ImGuiChildFlags_AutoResizeY);
+    const float closeX = ImGui::GetContentRegionMax().x - closeWidth;
+    ImGui::BeginGroup();
+    ImGui::PushTextWrapPos(closeX - style.ItemSpacing.x);
+    ImGui::Text("%s could not start, so the Editor runs on %s.", fallback->FailedName, fallback->RunningName);
+    ImGui::Text("Reason: %s", fallback->Reason.c_str());
+    ImGui::Text("Your settings are unchanged. The next start tries %s again; a newer graphics driver may help.", fallback->FailedName);
+    ImGui::PopTextWrapPos();
+    ImGui::EndGroup();
+    ImGui::SameLine(closeX);
+    if (ImGui::Button("Close"))
+        m_StartFallbackNoticeClosed = true;
+
+    if (!Engine::Application::Get().GetSpecification().CommandLineArgs.GetOptionValue("--renderer-fallback-smoke").empty())
+    {
+        if (m_FrameCounter == 3)
+            Engine::Log::Info("RendererStartFallbackNoticeV1 state=shown failed=", fallback->FailedName, " running=", fallback->RunningName,
+                " active=", Engine::Renderer::GetActiveBackendName(), " reason=", fallback->Reason);
+        // A capture shows the notice; any other run closes it as a person does, with the mouse.
+        if (!m_CaptureViewportRequested)
+        {
+            const ImVec2 low = ImGui::GetItemRectMin();
+            const ImVec2 high = ImGui::GetItemRectMax();
+            ImGui::GetIO().AddMousePosEvent((low.x + high.x) * 0.5f, (low.y + high.y) * 0.5f);
+            if (m_FrameCounter == 5 || m_FrameCounter == 6)
+                ImGui::GetIO().AddMouseButtonEvent(0, m_FrameCounter == 5);
+        }
+        if (m_StartFallbackNoticeClosed)
+            Engine::Log::Info("RendererStartFallbackNoticeV1 state=closed frame=", m_FrameCounter);
+    }
+    ImGui::EndChild();
+    ImGui::PopStyleColor();
+}
+
 void EditorLayer::DrawDockspace()
 {
     static bool dockspaceOpen = true;
@@ -3432,6 +3496,7 @@ void EditorLayer::DrawDockspace()
         ImGui::PopStyleVar(2);
 
     DrawMainMenuBar();
+    DrawStartFallbackNotice();
 
     const ImGuiID dockspaceId = ImGui::GetID("MainEditorDockspace");
     if (m_ResetDockLayout)
@@ -3456,7 +3521,9 @@ void EditorLayer::DrawMainMenuBar()
         if (ImGui::MenuItem("Open Project"))
             RequestProjectAction(ProjectAction::OpenProject);
         if (ImGui::MenuItem("Save Project"))
-            SaveProject();
+            SaveProjectFromMenu();
+        if (ImGui::MenuItem("Save Project As..."))
+            OpenSaveAsDialog(ProjectAction::None);
         if (ImGui::MenuItem("Save Scene"))
             SaveActiveScene();
         if (ImGui::MenuItem("Save Asset Registry"))
@@ -3486,12 +3553,16 @@ void EditorLayer::DrawMainMenuBar()
                 Engine::SceneDebugView::Lit,
                 Engine::SceneDebugView::MaterialId,
                 Engine::SceneDebugView::GeometricNormal,
-                Engine::SceneDebugView::ShadowCaster
+                Engine::SceneDebugView::ShadowCaster,
+                Engine::SceneDebugView::AmbientOcclusion
             };
             for (Engine::SceneDebugView view : views)
             {
                 const bool selected = m_SceneDebugView == view;
-                if (ImGui::MenuItem(Engine::ToString(view), nullptr, selected))
+                // Without ambient occlusion its view would only show white.
+                const bool available = view != Engine::SceneDebugView::AmbientOcclusion
+                    || m_ProjectSceneRendering.AmbientOcclusion != Engine::SceneAmbientOcclusion::Off;
+                if (ImGui::MenuItem(Engine::ToString(view), nullptr, selected, available || selected))
                     m_SceneDebugView = view;
             }
             ImGui::EndMenu();
@@ -3556,7 +3627,9 @@ void EditorLayer::DrawMainMenuBar()
     // Lets an automated capture show the panel without synthetic input.
     static const bool showProjectSettings = Engine::Application::Get().GetSpecification()
         .CommandLineArgs.HasFlag("--show-project-settings");
-    if (showProjectSettings && !ImGui::IsPopupOpen("Settings"))
+    static const bool showEditorPreferences = Engine::Application::Get().GetSpecification()
+        .CommandLineArgs.HasFlag("--show-editor-preferences");
+    if ((showProjectSettings || showEditorPreferences) && !ImGui::IsPopupOpen("Settings"))
         ImGui::OpenPopup("Settings");
     if (ImGui::BeginMenu("Settings"))
     {
@@ -3620,7 +3693,10 @@ void EditorLayer::DrawMainMenuBar()
                 Engine::RendererExposureMode::ManualEV100,
                 Engine::RendererExposureMode::CameraCalibration
             };
-            if (ImGui::BeginCombo("Exposure mode", Engine::ToString(m_ProjectColorPipelineSettings.ExposureMode)))
+            const bool exposureModeOpen = ImGui::BeginCombo(
+                "Exposure mode", Engine::ToString(m_ProjectColorPipelineSettings.ExposureMode));
+            ProbeWidget(EditorHistory::EditProperty::ColorExposureMode);
+            if (exposureModeOpen)
             {
                 for (Engine::RendererExposureMode mode : exposureModes)
                 {
@@ -3726,10 +3802,7 @@ void EditorLayer::DrawMainMenuBar()
                     Engine::kMinimumPostToneMapContrast, Engine::kMaximumPostToneMapContrast);
 
             if (ImGui::Button("Save Project Settings"))
-            {
-                if (SaveProject())
-                    m_ConsoleLines.emplace_back("Project settings saved");
-            }
+                SaveProjectFromMenu();
             PublishFramePacingPolicy();
             PublishPresentationPolicy();
             ImGui::EndMenu();
@@ -3775,6 +3848,14 @@ void EditorLayer::DrawMainMenuBar()
             ImGui::Separator();
             ImGui::TextUnformatted("Fab Browser");
             DrawFabBrowserSetting();
+            ImGui::EndMenu();
+        }
+
+        if (showEditorPreferences && !ImGui::IsPopupOpen("Editor Preferences"))
+            ImGui::OpenPopup("Editor Preferences");
+        if (ImGui::BeginMenu("Editor Preferences"))
+        {
+            DrawEditorPreferences();
             ImGui::EndMenu();
         }
 
@@ -4466,8 +4547,14 @@ bool EditorLayer::DrawMaterialAssetControls(Engine::AssetHandle handle)
         ImGui::EndCombo();
     }
     discreteEdit(EditProperty::MaterialAlphaMode, alphaModeChanged);
+    // The texture list below has an "Opacity" row too, so this one needs its own ID.
     if (material.AlphaMode == Engine::MaterialAlphaMode::Blend)
-        ImGui::TextDisabled("Transparency is not supported yet: drawn opaque for now");
+        trackedEdit(EditProperty::MaterialOpacity, ImGui::DragFloat("Opacity##Surface", &material.Opacity, 0.01f, 0.0f, 1.0f));
+    if (material.ShadingModel == Engine::MaterialShadingModel::Standard)
+        trackedEdit(EditProperty::MaterialTransmission,
+            ImGui::DragFloat("Glass (Transmission)", &material.Transmission, 0.01f, 0.0f, 1.0f));
+    if (Engine::IsTransparentMaterial(material))
+        ImGui::TextDisabled("See-through parts cast no shadow");
 
     discreteEdit(EditProperty::MaterialTwoSided, ImGui::Checkbox("Two Sided", &material.TwoSided));
     trackedEdit(EditProperty::MaterialBaseColor, ImGui::ColorEdit3("Base Color", &material.BaseColor.X));
@@ -4774,6 +4861,7 @@ bool EditorLayer::SaveEditorSettings()
     EditorSettings settings;
     settings.ViewportNavigation = m_ViewportNavigationPreset;
     settings.FabBrowserEnabled = m_FabBrowserEnabledSetting;
+    settings.RecoveryCopySeconds = m_RecoveryIntervalSeconds;
     if (WriteEditorSettings(m_EditorSettingsPath, settings))
         return true;
 
@@ -4807,6 +4895,7 @@ void EditorLayer::LoadEditorSettings()
 
     m_ViewportNavigationPreset = settings.ViewportNavigation;
     m_FabBrowserEnabledSetting = settings.FabBrowserEnabled;
+    m_RecoveryIntervalSeconds = settings.RecoveryCopySeconds;
     Engine::Log::Info("Editor settings loaded: viewportNavigation=", ToEditorSettingsNavigationPreset(m_ViewportNavigationPreset),
         " fabBrowser=", m_FabBrowserEnabledSetting ? "Enabled" : "Disabled");
 }
@@ -5735,13 +5824,16 @@ void EditorLayer::PublishSceneRenderingSettings()
 bool EditorLayer::ApplyProjectSceneRenderingSettings(
     const Engine::SceneRenderingSettings& settings, EditorHistory::EditProperty property)
 {
-    return DiscreteEdit(EditorHistory::MakeEditLabel(property, "Project"), [this, &settings]()
-    {
-        if (settings == m_ProjectSceneRendering || !Engine::Renderer::SetSceneRenderingSettings(settings))
-            return false;
-        m_ProjectSceneRendering = settings;
-        return true;
-    });
+    return DiscreteEdit(EditorHistory::MakeEditLabel(property, "Project"),
+        [this, &settings]() { return ChangeProjectSceneRenderingSettings(settings); });
+}
+
+bool EditorLayer::ChangeProjectSceneRenderingSettings(const Engine::SceneRenderingSettings& settings)
+{
+    if (settings == m_ProjectSceneRendering || !Engine::Renderer::SetSceneRenderingSettings(settings))
+        return false;
+    m_ProjectSceneRendering = settings;
+    return true;
 }
 
 void EditorLayer::DrawSceneRenderingSettings()
@@ -5823,6 +5915,35 @@ void EditorLayer::DrawSceneRenderingSettings()
     drawChoice("Shadow edges", shadowFilters, m_ProjectSceneRendering.ShadowFilterTexels,
         EditProperty::RenderingShadowFilter,
         [](Engine::SceneRenderingSettings& settings, Engine::u32 value) { settings.ShadowFilterTexels = value; }, always);
+    ImGui::EndDisabled();
+
+    using Engine::SceneAmbientOcclusion;
+    static constexpr Choice occlusionLevels[] {
+        { "Off", static_cast<Engine::u32>(SceneAmbientOcclusion::Off) },
+        { "Low", static_cast<Engine::u32>(SceneAmbientOcclusion::Low) },
+        { "Medium", static_cast<Engine::u32>(SceneAmbientOcclusion::Medium) },
+        { "High", static_cast<Engine::u32>(SceneAmbientOcclusion::High) } };
+    drawChoice("Ambient occlusion", occlusionLevels, static_cast<Engine::u32>(m_ProjectSceneRendering.AmbientOcclusion),
+        EditProperty::RenderingAmbientOcclusion,
+        [](Engine::SceneRenderingSettings& settings, Engine::u32 value)
+        { settings.AmbientOcclusion = static_cast<SceneAmbientOcclusion>(value); }, always);
+    if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("Darkens corners and contact areas. Affects sky light only, not lamps or the sun.");
+    const auto drawAmount = [this](const char* label, double Engine::SceneRenderingSettings::* value,
+        double minimum, double maximum, const char* format, EditProperty property)
+    {
+        Engine::SceneRenderingSettings edited = m_ProjectSceneRendering;
+        const bool changed = ImGui::SliderScalar(label, ImGuiDataType_Double, &(edited.*value),
+            &minimum, &maximum, format, ImGuiSliderFlags_AlwaysClamp);
+        TrackedEdit(0, property, changed,
+            [property]() { return EditorHistory::MakeEditLabel(property, "Project"); },
+            [this, &edited]() { return ChangeProjectSceneRenderingSettings(edited); });
+    };
+    ImGui::BeginDisabled(m_ProjectSceneRendering.AmbientOcclusion == SceneAmbientOcclusion::Off);
+    drawAmount("Occlusion radius", &Engine::SceneRenderingSettings::AmbientOcclusionRadius, 0.05, 10.0, "%.2f m",
+        EditProperty::RenderingAmbientOcclusionRadius);
+    drawAmount("Occlusion strength", &Engine::SceneRenderingSettings::AmbientOcclusionStrength, 0.0, 4.0, "%.2f",
+        EditProperty::RenderingAmbientOcclusionStrength);
     ImGui::EndDisabled();
 
     const Engine::SceneRenderingStatus& status = Engine::Renderer::GetSceneRenderingStatus();
@@ -6063,44 +6184,132 @@ void EditorLayer::RunGltfImportSmoke()
   "meshes": [ { "name": "Smoke Triangle", "primitives": [ { "attributes": { "POSITION": 0 }, "material": 0, "mode": 4 } ] } ],
   "materials": [ { "name": "Smoke Leaf", "doubleSided": true } ]
 })";
-    constexpr std::array<float, 9> trianglePositions = {
-        0.0f, 0.0f, 0.0f,
-        1.0f, 0.0f, 0.0f,
-        0.0f, 1.0f, 0.0f
+    // A project of its own: this one is saved, copied and reopened.
+    namespace fs = std::filesystem;
+    const fs::path top = fs::temp_directory_path()
+        / ("spiral-gltf-import-" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
+    fs::path fixture = top; // longer than the 260 characters Windows allows a path without help
+    while (fixture.native().size() < 270)
+        fixture /= std::string(60, 'd');
+    const auto cleanUp = [&]
+    {
+        std::error_code ignored;
+        m_HeldImports.clear();
+        fs::remove_all(top, ignored);
     };
-    const std::filesystem::path bufferPath = std::filesystem::path(m_GltfImportSmokePath).replace_extension(".bin");
+    const auto expect = [&](bool condition, const std::string& what)
+    {
+        if (condition)
+            return;
+        cleanUp();
+        throw std::runtime_error("glTF import smoke: " + what + (m_LastGltfImport.Error.empty() ? "" : " (" + m_LastGltfImport.Error + ")"));
+    };
+    const auto readFolder = [](const fs::path& folder)
+    {
+        std::map<fs::path, std::string> files;
+        for (const auto& entry : fs::recursive_directory_iterator(folder))
+            if (entry.is_regular_file())
+            {
+                std::ifstream input(entry.path(), std::ios::binary);
+                files[entry.path().lexically_relative(folder)].assign(std::istreambuf_iterator<char>(input), {});
+            }
+        return files;
+    };
+    const auto modelWidth = [this]
+    {
+        Engine::MeshArtifact artifact;
+        std::string error;
+        if (!Engine::Renderer::ResolvePublishedMeshArtifact(m_LastGltfImport.MeshAsset, artifact, error)
+            || artifact.Vertices.size() != 3 || artifact.Indices.size() != 3)
+            return -1.0f;
+        return std::abs(artifact.Vertices[0].Position[0] - artifact.Vertices[1].Position[0])
+            + std::abs(artifact.Vertices[1].Position[0] - artifact.Vertices[2].Position[0]);
+    };
 
-    if (!WriteTextFile(m_GltfImportSmokePath, source)
-        || !WriteBinaryFile(bufferPath, trianglePositions.data(), sizeof(trianglePositions))
-        || !ImportGltfAsset(m_GltfImportSmokePath))
-        throw std::runtime_error("glTF import smoke failed: " + m_LastGltfImport.Error);
+    expect(CreateNewProject("Import Smoke", fixture), "could not create the fixture project");
+    const fs::path root = m_ProjectRoot;
+    // The name is unique because the last check puts a file named by it into the Editor's shared folder.
+    const fs::path model = root / "Models" / (top.filename().string() + ".gltf");
+    const auto writeModel = [&](float width)
+    {
+        const std::array<float, 9> positions { 0.0f, 0.0f, 0.0f, width, 0.0f, 0.0f, 0.0f, 1.0f, 0.0f };
+        return WriteTextFile(model, source)
+            && WriteBinaryFile(model.parent_path() / "triangle.bin", positions.data(), sizeof(positions));
+    };
+    expect(writeModel(1.0f), "could not write the model");
+    const auto beforeImport = readFolder(root);
+    expect(ImportGltfAsset(model) && m_LastGltfImport.PartCount == 1 && m_LastGltfImport.VertexCount == 3
+        && m_LastGltfImport.TriangleCount == 1 && fs::exists(m_LastGltfImport.CookedPath) && modelWidth() == 2.0f,
+        "the model did not import");
+    expect(!m_LastGltfImport.CookedPath.lexically_relative(root).empty()
+        && *m_LastGltfImport.CookedPath.lexically_relative(root).begin() == "Assets", "the model was not stored in the project");
+    const Engine::AssetHandle mesh = m_LastGltfImport.MeshAsset;
+    const fs::path materialPath = GetImportedMaterialPath(mesh, m_LastGltfImport.SourcePath, 0);
+    const Engine::AssetHandle material = m_AssetRegistry.FindAssetByPath(
+        Engine::AssetType::Material, materialPath.generic_string());
+    const auto twoSided = [&]
+    {
+        const Engine::MaterialAsset* asset = m_MaterialLibrary.Get(material);
+        return asset && asset->Name == "Smoke Leaf" && asset->TwoSided;
+    };
+    expect(twoSided() && HasUnsavedChanges(), "the material did not arrive, or the import does not count as unsaved");
 
-    m_GltfImportSmokeCompleted = m_LastGltfImport.PartCount == 1
-        && m_LastGltfImport.VertexCount == 3
-        && m_LastGltfImport.TriangleCount == 1
-        && std::filesystem::exists(m_LastGltfImport.CookedPath);
-    Engine::MeshArtifact artifact;
-    std::string artifactError;
-    m_GltfImportSmokeCompleted = m_GltfImportSmokeCompleted
-        && Engine::Renderer::ResolvePublishedMeshArtifact(m_LastGltfImport.MeshAsset, artifact, artifactError)
-        && artifact.Vertices.size() == 3 && artifact.Indices.size() == 3;
-    // The file's material is saved once; importing again must not undo an edit made to it.
-    const std::vector<Engine::AssetMetadata> assets = m_AssetRegistry.GetAssets();
-    const auto material = std::find_if(assets.begin(), assets.end(), [](const Engine::AssetMetadata& asset)
-        { return asset.Type == Engine::AssetType::Material && asset.Name == "Smoke Leaf"; });
-    if (material == assets.end())
-        throw std::runtime_error("glTF import smoke lost the material");
-    const Engine::MaterialAsset* imported = m_MaterialLibrary.Get(material->Handle);
-    if (!imported || !imported->TwoSided || !std::filesystem::exists(ResolveProjectPath(material->SourcePath, true)))
-        throw std::runtime_error("glTF import smoke did not save the two-sided material");
-    Engine::MaterialAsset edited = *imported;
+    // The disk refuses the material: the saved project stays as it was, and the work stays open.
+    const fs::path materialFile = ResolveProjectPath(materialPath.string(), true);
+    const auto onlyImports = [&]
+    {
+        auto files = readFolder(root);
+        std::erase_if(files, [](const auto& file) { return file.first.generic_string().starts_with("Assets/imports/"); });
+        return files;
+    };
+    expect(onlyImports() == beforeImport, "an import that is not saved changed the project's files");
+    std::error_code error;
+    fs::create_directories(materialFile / "in the way", error);
+    expect(!SaveAssetRegistry() && onlyImports() == beforeImport, "the registry was saved without its material");
+    expect(!SaveProject() && onlyImports() == beforeImport && HasUnsavedChanges() && twoSided(),
+        "a material that cannot be written left half a project");
+    fs::remove_all(materialFile, error);
+    expect(SaveProject() && fs::is_regular_file(materialFile) && LoadProject() && twoSided() && modelWidth() == 2.0f,
+        "the import did not survive saving and opening");
+
+    // Importing again must not undo an edit made to the material, and changes no copy of the project.
+    const fs::path copy = fixture / "Copy";
+    fs::copy(root, copy, fs::copy_options::recursive, error);
+    expect(!error, "could not copy the project");
+    const auto copyBefore = readFolder(copy);
+    Engine::MaterialAsset edited = *m_MaterialLibrary.Get(material);
     edited.Roughness = 0.125f;
-    if (!m_MaterialLibrary.Set(material->Handle, edited) || !ImportGltfAsset(m_GltfImportSmokePath)
-        || m_MaterialLibrary.Get(material->Handle)->Roughness != 0.125f)
-        throw std::runtime_error("glTF re-import overwrote an edited material");
-    if (!m_GltfImportSmokeCompleted)
-        throw std::runtime_error("glTF import smoke produced an invalid cooked mesh artifact: " + artifactError);
+    expect(m_MaterialLibrary.Set(material, edited) && writeModel(3.0f) && ImportGltfAsset(model)
+        && m_LastGltfImport.MeshAsset == mesh && m_MaterialLibrary.Get(material)->Roughness == 0.125f && modelWidth() == 6.0f,
+        "importing again overwrote an edited material or did not update the model");
+    expect(SaveProject() && readFolder(copy) == copyBefore, "importing again changed a copy of the project");
+#if defined(_WIN32)
+    expect(std::distance(fs::directory_iterator(root / "Assets" / "imports"), fs::directory_iterator()) == 1,
+        "the replaced import was not removed by the save");
+#endif
+    const std::string projectPath = std::exchange(m_ProjectPath, (copy / m_ProjectManifestRelativePath).string());
+    RefreshProjectLocation();
+    expect(LoadProject() && modelWidth() == 2.0f && twoSided() && m_MaterialLibrary.Get(material)->Roughness != 0.125f,
+        "the copy does not show its own model");
+    m_ProjectPath = projectPath;
+    RefreshProjectLocation();
+    expect(LoadProject() && modelWidth() == 6.0f, "the original does not show its own model");
 
+    // A project of an earlier version has its model in the Editor's folder. Opening it takes a copy.
+    const fs::path shared = Engine::GetCookedMeshArtifactPath(mesh);
+    fs::create_directories(shared.parent_path(), error);
+    fs::copy_file(m_LastGltfImport.CookedPath, shared, error);
+    Engine::AssetRegistry earlier = m_AssetRegistry;
+    earlier.GetAsset(mesh)->CookedRoot.clear();
+    m_HeldImports.clear();
+    fs::remove_all(root / "Assets" / "imports", error);
+    const bool opened = !fs::exists(root / "Assets" / "imports")
+        && earlier.SaveToFile(ResolveProjectPath(m_AssetRegistryPath, false)) && LoadProject();
+    fs::remove(shared, error);
+    expect(opened && modelWidth() == 6.0f && LoadProject() && modelWidth() == 6.0f && !HasUnsavedChanges(),
+        "a project of an earlier version does not own its model after opening");
+    cleanUp();
+    m_GltfImportSmokeCompleted = true;
     Engine::Log::Info("glTF import smoke passed: ", m_LastGltfImport.CookedPath.string());
 }
 
@@ -6318,29 +6527,47 @@ void EditorLayer::RunSceneRenderSnapshotSmoke()
 
 bool EditorLayer::ImportGltfAsset(const std::filesystem::path& sourcePath)
 {
-    m_LastGltfImport = Engine::GltfImporter::Import(sourcePath, m_AssetRegistry,
-        [this](const std::filesystem::path& path) { return ResolveProjectPath(path.string(), true); });
+    // On copies: the project gets the model with all of its materials, or nothing.
+    Engine::AssetRegistry registry = m_AssetRegistry;
+    Engine::MaterialLibrary materials = m_MaterialLibrary;
+    registry.SetCookedArtifactBasePath(ResolveProjectPath(m_AssetRegistryPath, false).parent_path());
+
+    // A file inside the project keeps its place when the project is copied or moved.
+    std::filesystem::path source = sourcePath;
+    if (m_ProjectPathsRelativeToManifest && source.is_absolute()
+        && registry.FindAssetByPath(Engine::AssetType::Mesh, source.generic_string()) == Engine::kInvalidAssetHandle)
+        if (const std::filesystem::path inside = source.lexically_normal().lexically_relative(m_ProjectRoot);
+            !inside.empty() && *inside.begin() != "..")
+            source = inside;
+
+    m_LastGltfImport = Engine::GltfImporter::Import(source, registry,
+        [this](std::string_view path) { return ResolveAssetSource(path); });
+    for (size_t slot = 0; m_LastGltfImport.Succeeded && slot < m_LastGltfImport.Materials.size(); ++slot)
+    {
+        // A material that is already there may hold the user's edits, so a re-import leaves it alone.
+        // A new one is written with the project, like every other unsaved change.
+        const Engine::MaterialAsset& imported = m_LastGltfImport.Materials[slot];
+        const std::filesystem::path materialPath = GetImportedMaterialPath(
+            m_LastGltfImport.MeshAsset, m_LastGltfImport.SourcePath, slot);
+        const Engine::AssetHandle materialAsset = registry.RegisterAsset(
+            Engine::AssetType::Material, materialPath.generic_string(), imported.Name);
+        if (materials.Get(materialAsset)
+            || materials.Load(materialAsset, ResolveProjectPath(materialPath.string(), true)))
+            m_ConsoleLines.emplace_back("Kept the existing material: " + materialPath.generic_string());
+        else if (!materials.Set(materialAsset, imported))
+        {
+            m_LastGltfImport.Succeeded = false;
+            m_LastGltfImport.Error = "The project cannot hold a material at " + materialPath.generic_string();
+        }
+    }
     if (!m_LastGltfImport.Succeeded)
     {
         m_ConsoleLines.emplace_back("glTF import failed: " + m_LastGltfImport.Error);
         Engine::Log::Error("glTF import failed: ", m_LastGltfImport.Error);
         return false;
     }
-
-    for (size_t slot = 0; slot < m_LastGltfImport.Materials.size(); ++slot)
-    {
-        // A material that is already there may hold the user's edits, so a re-import leaves it alone.
-        const Engine::MaterialAsset& imported = m_LastGltfImport.Materials[slot];
-        const std::filesystem::path materialPath = GetImportedMaterialPath(
-            m_LastGltfImport.MeshAsset, m_LastGltfImport.SourcePath, slot);
-        const Engine::AssetHandle materialAsset = m_AssetRegistry.RegisterAsset(
-            Engine::AssetType::Material, materialPath.generic_string(), imported.Name);
-        if (m_MaterialLibrary.Get(materialAsset)
-            || m_MaterialLibrary.Load(materialAsset, ResolveProjectPath(materialPath.string(), true)))
-            m_ConsoleLines.emplace_back("Kept the existing material: " + materialPath.generic_string());
-        else if (!m_MaterialLibrary.Set(materialAsset, imported) || !SaveMaterialAsset(materialAsset))
-            m_LastGltfImport.Note += " The material could not be saved to " + materialPath.generic_string();
-    }
+    m_AssetRegistry = std::move(registry);
+    m_MaterialLibrary = std::move(materials);
     if (!m_LastGltfImport.Note.empty())
     {
         m_ConsoleLines.emplace_back("glTF import: " + m_LastGltfImport.Note);
@@ -6349,9 +6576,10 @@ bool EditorLayer::ImportGltfAsset(const std::filesystem::path& sourcePath)
 
     m_AssetWatcher.SyncRegistry(m_AssetRegistry);
     Engine::Renderer::PublishArtifactResolvers(m_AssetRegistry, m_MaterialLibrary);
-    // The import registered assets and wrote cooked files; an undo snapshot taken before it
-    // would restore a registry without them while the files stay on disk.
+    // Undo cannot go back past an import, so the files it replaces are needed only until the
+    // next save, which removes them.
     InstallHistoryBarrier("Import glTF", "glTF import changed the project");
+    m_HeldImports = Engine::HoldLocalImports(m_AssetRegistry);
     m_ConsoleLines.emplace_back(
         "glTF imported: " + m_LastGltfImport.SourcePath + " ("
         + std::to_string(m_LastGltfImport.PartCount) + " part(s))");
@@ -6432,10 +6660,11 @@ void EditorLayer::RunSceneRenderingSettingsSmoke()
     static const bool requested = Engine::Application::Get().GetSpecification()
         .CommandLineArgs.HasFlag("--scene-rendering-settings-smoke");
     static const Engine::SceneRenderingSettings initial = m_ProjectSceneRendering;
+    using Engine::SceneAmbientOcclusion;
     static const Engine::SceneRenderingSettings edits[] {
-        { 2, SceneEdgeCleanup::Fxaa, true, 2048, 5 },
+        { 2, SceneEdgeCleanup::Fxaa, true, 2048, 5, SceneAmbientOcclusion::High, 0.5, 1.5 },
         { 1, SceneEdgeCleanup::None, false, 512, 1 },
-        { 1, SceneEdgeCleanup::Cmaa2, true, 4096, 3 },
+        { 1, SceneEdgeCleanup::Cmaa2, true, 4096, 3, SceneAmbientOcclusion::Low, 2.0, 0.5 },
         { 8, SceneEdgeCleanup::None, true, 1024, 3 } };
     constexpr Engine::u32 editCount = static_cast<Engine::u32>(std::size(edits));
     if (!requested || m_SceneRenderingSmokeStep > 2 * editCount + 1 || m_FrameCounter < 2
@@ -6839,11 +7068,12 @@ void EditorLayer::RunEditorSettingsSmoke()
     EditorSettings unrealSettings;
     unrealSettings.ViewportNavigation = ViewportNavigationPreset::Unreal;
     unrealSettings.FabBrowserEnabled = false;
+    unrealSettings.RecoveryCopySeconds = 0;
     EditorSettings persistedSettings;
     const bool persisted = WriteEditorSettings(persistedPath, unrealSettings)
         && ReadEditorSettings(persistedPath, persistedSettings)
         && persistedSettings.ViewportNavigation == ViewportNavigationPreset::Unreal
-        && !persistedSettings.FabBrowserEnabled;
+        && !persistedSettings.FabBrowserEnabled && persistedSettings.RecoveryCopySeconds == 0;
 
     // The Fab browser line: the format 1 file (preset only) still loads with the panel
     // enabled; format 2 round-trips both values; every malformed variant is rejected whole
@@ -6853,7 +7083,10 @@ void EditorLayer::RunEditorSettingsSmoke()
     legacySettings.FabBrowserEnabled = false;
     const bool legacyLoads = WriteTextFile(legacyPath, "SpiralEditorSettings 1\nViewportNavigationPreset Unreal\n")
         && ReadEditorSettings(legacyPath, legacySettings)
-        && legacySettings.ViewportNavigation == ViewportNavigationPreset::Unreal && legacySettings.FabBrowserEnabled;
+        && legacySettings.ViewportNavigation == ViewportNavigationPreset::Unreal && legacySettings.FabBrowserEnabled
+        && WriteTextFile(legacyPath, "SpiralEditorSettings 2\nViewportNavigationPreset Fusion\nFabBrowser Disabled\n")
+        && ReadEditorSettings(legacyPath, legacySettings) && !legacySettings.FabBrowserEnabled
+        && legacySettings.RecoveryCopySeconds == 5;
     EditorSettings enabledSettings;
     enabledSettings.FabBrowserEnabled = true;
     const std::filesystem::path enabledPath = smokeRoot / "fab-enabled.spiralsettings";
@@ -6870,6 +7103,9 @@ void EditorLayer::RunEditorSettingsSmoke()
         "SpiralEditorSettings 2\nViewportNavigationPreset Fusion\nFabBrowser Enabled\nExtra 1\n",
         "SpiralEditorSettings 2\nFabBrowser Disabled\nViewportNavigationPreset Fusion\n",
         "SpiralEditorSettings 3\nViewportNavigationPreset Fusion\nFabBrowser Disabled\n",
+        "SpiralEditorSettings 3\nViewportNavigationPreset Fusion\nFabBrowser Disabled\nRecoveryCopySeconds -1\n",
+        "SpiralEditorSettings 3\nViewportNavigationPreset Fusion\nFabBrowser Disabled\nRecoveryCopySeconds 5\nExtra 1\n",
+        "SpiralEditorSettings 4\nViewportNavigationPreset Fusion\nFabBrowser Disabled\nRecoveryCopySeconds 5\n",
         "SpiralEditorSettings 1\nViewportNavigationPreset Fusion\nFabBrowser Disabled\n",
     };
     for (size_t index = 0; index < malformedFab.size(); ++index)
@@ -7335,6 +7571,7 @@ bool EditorLayer::SaveProject()
     }
 
     MarkProjectSaved();
+    RemoveUnusedImports();
     Engine::Log::Info("Project saved: ", m_ProjectPath);
     Engine::Log::Info("Frame pacing policy saved: ",
         Engine::DescribeFramePacingPolicy(m_GameFramePacingSettings.Resolve(m_ProjectFramePacingPolicy)));
@@ -7378,11 +7615,13 @@ bool EditorLayer::CreateNewProject(std::string name, const std::filesystem::path
     m_ProjectPath = projectPath.string();
     RefreshProjectLocation();
     m_FabProject = {};
-    m_ScenePath = (projectRoot / "Scenes" / "Main.spiral").string();
-    m_AssetRegistryPath = (projectRoot / "Assets" / "assets.spiralassets").string();
+    // Relative to the manifest where the project is opened that way, so its folder can be moved.
+    const std::filesystem::path pathRoot = m_ProjectPathsRelativeToManifest ? std::filesystem::path() : projectRoot;
+    m_ScenePath = (pathRoot / "Scenes" / "Main.spiral").string();
+    m_AssetRegistryPath = (pathRoot / "Assets" / "assets.spiralassets").string();
     m_ProjectFramePacingPolicy = {};
     m_ProjectColorPipelineSettings = Engine::NewProjectColorPipelineSettings();
-    m_ProjectSceneRendering = {};
+    m_ProjectSceneRendering = Engine::NewProjectSceneRenderingSettings();
     PublishSceneRenderingSettings();
     m_AssetRegistry = {};
     m_MaterialLibrary = {};
@@ -7437,6 +7676,7 @@ bool EditorLayer::CreateNewProject(std::string name, const std::filesystem::path
         return false;
     }
 
+    m_HeldImports.clear();
     Engine::Log::Info("Project created: ", m_ProjectPath);
     m_ConsoleLines.emplace_back("Project created: " + m_ProjectPath);
     m_EditorMaterialControl.EnsureProjectIdentity(m_ProjectPath);
@@ -7598,7 +7838,7 @@ bool EditorLayer::LoadProject()
     {
         prototypeMaterial->Textures.BaseColor = defaultTextureAsset;
         prototypeMaterial->Samplers.BaseColor = Engine::MaterialTextureSampler::LinearWrap;
-        if (!loadedMaterials.Save(prototypeMaterialAsset, ResolveProjectPath(prototypeMaterialPath.string(), true)))
+        if (!loadedMaterials.Save(prototypeMaterialAsset, ResolveProjectPath(prototypeMaterialPath.string(), false)))
         {
             Engine::Log::Error("Could not upgrade the prototype material with its default texture");
             return false;
@@ -7608,6 +7848,24 @@ bool EditorLayer::LoadProject()
     {
         Engine::Log::Error("Could not persist the default scene texture registration");
         return false;
+    }
+
+    Engine::RemoveLocalImportLeftovers(loadedRegistry, Engine::LocalImportLeftovers::Interrupted);
+    std::vector<std::string> importNotes;
+    const bool adopted = Engine::GltfImporter::AdoptSharedImports(loadedRegistry, [&](std::string_view path)
+    {
+        const std::filesystem::path source = ResolveAssetSource(path);
+        std::error_code error;
+        return std::filesystem::exists(source, error) ? source
+            : ResolveAssetSource(Engine::FollowMovedProject(fabState, path));
+    }, importNotes);
+    Engine::FollowMovedProject(fabState, loadedRegistry);
+    if (adopted && !loadedRegistry.SaveToFile(ResolveProjectPath(manifest.AssetRegistryPath, false)))
+        importNotes.emplace_back("The project's own copies of its models are in use but could not be recorded; save the project");
+    for (const std::string& note : importNotes)
+    {
+        m_ConsoleLines.emplace_back(note);
+        Engine::Log::Warn(note);
     }
 
     m_ScenePath = std::move(manifest.ScenePath);
@@ -7633,6 +7891,7 @@ bool EditorLayer::LoadProject()
     SyncEditorCameraStateFromMainCamera(true);
     ResetFusionNavigationPivotFromSelectionOrScene();
 
+    m_HeldImports = Engine::HoldLocalImports(m_AssetRegistry);
     m_UnreadableProjectPath.clear();
     MarkProjectSaved();
     Engine::Log::Info("Project loaded: ", m_ProjectPath);
@@ -7648,10 +7907,35 @@ void EditorLayer::OpenStartupProject()
     const bool exists = std::filesystem::exists(m_ProjectPath);
     if (exists && LoadProject())
         return;
-    EnsureDefaultSceneEntities();
+    // A script must not go on to test the default scene; a person can go on under a new name.
+    if (exists && !m_AttendedRun)
+        throw std::runtime_error("Automated run stopped: could not load the project " + m_ProjectPath
+            + ", its scene or one of its materials (see the error above).");
     // The default scene stands in; saving it over the project would destroy it.
     if (exists)
-        m_UnreadableProjectPath = m_ProjectPath;
+        MarkProjectUnreadable();
+    EnsureDefaultSceneEntities();
+}
+
+void EditorLayer::MarkProjectUnreadable()
+{
+    m_UnreadableProjectPath = m_ProjectPath;
+    m_UnreadableReason = !m_ConsoleLines.empty() && m_ConsoleLines.back().starts_with("Project load failed: ")
+        ? m_ConsoleLines.back() : std::string();
+    m_OpenUnreadablePrompt = true;
+}
+
+void EditorLayer::SaveProjectFromMenu()
+{
+    if (m_UnreadableProjectPath == m_ProjectPath)
+        OpenSaveAsDialog(ProjectAction::None);
+    else
+        SaveProject();
+}
+
+std::string EditorLayer::SanitizeProjectFileStem(std::string_view name)
+{
+    return SanitizeFileStem(name);
 }
 
 bool EditorLayer::RefuseSaveOverUnreadableProject()
@@ -7667,7 +7951,7 @@ bool EditorLayer::RefuseSaveOverUnreadableProject()
 bool EditorLayer::SaveActiveScene()
 {
     CommitPendingEdits();
-    if (RefuseSaveOverUnreadableProject() || !SaveMaterialAssets())
+    if (RefuseSaveOverUnreadableProject())
         return false;
 
     if (!SaveAssetRegistry())
@@ -7696,7 +7980,8 @@ bool EditorLayer::SaveActiveScene()
 
 bool EditorLayer::SaveAssetRegistry()
 {
-    if (RefuseSaveOverUnreadableProject())
+    // A project does not open while its registry names a material that has no file.
+    if (RefuseSaveOverUnreadableProject() || !SaveMaterialAssets())
         return false;
     const std::filesystem::path registryPath = ResolveProjectPath(m_AssetRegistryPath, false);
     const bool saved = m_AssetRegistry.SaveToFile(registryPath);
@@ -7731,7 +8016,7 @@ bool EditorLayer::SaveMaterialAsset(Engine::AssetHandle handle)
         return false;
     }
 
-    const std::filesystem::path path = ResolveProjectPath(metadata->SourcePath, true);
+    const std::filesystem::path path = ResolveMaterialForSave(metadata->SourcePath);
     const bool saved = m_MaterialLibrary.Save(handle, path);
     if (saved)
     {
@@ -7756,10 +8041,11 @@ bool EditorLayer::SaveMaterialAssets()
         if (metadata.Type == Engine::AssetType::Material && m_MaterialLibrary.Get(metadata.Handle)
             && !Engine::IsImmutableMaterialAsset(metadata))
         {
-            const std::filesystem::path path = ResolveProjectPath(metadata.SourcePath, true);
+            const std::filesystem::path path = ResolveMaterialForSave(metadata.SourcePath);
             if (!m_MaterialLibrary.Save(metadata.Handle, path))
             {
                 Engine::Log::Error("Material save failed: ", metadata.SourcePath);
+                m_ConsoleLines.emplace_back("Material save failed: " + metadata.SourcePath);
                 return false;
             }
 
@@ -7801,7 +8087,8 @@ void EditorLayer::EnsureDefaultSceneEntities()
         if (m_MaterialLibrary.Get(asset) || m_MaterialLibrary.Load(asset, ResolveProjectPath(path.string(), true)))
             return;
         m_MaterialLibrary.Set(asset, initial);
-        if (!SaveMaterialAsset(asset))
+        // The folder of a project that could not be opened is left exactly as it is.
+        if (m_UnreadableProjectPath != m_ProjectPath && !SaveMaterialAsset(asset))
             throw std::runtime_error("could not save the default scene material " + initial.Name);
     };
     ensureMaterial(prototypeMaterialAsset, prototypeMaterialPath, DefaultScene::CubeMaterial(surfaceTextureAsset));

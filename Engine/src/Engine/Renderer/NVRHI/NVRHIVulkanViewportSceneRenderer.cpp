@@ -9,7 +9,9 @@
 #include "Engine/Renderer/SceneRasterPreparation.h"
 #include "Engine/Renderer/SceneShadowMap.h"
 #include "Engine/Renderer/SceneSurfaceConstants.h"
+#include "Engine/Renderer/SceneAmbientOcclusionPass.h"
 #include "Engine/Renderer/SceneExposurePass.h"
+#include "Engine/Renderer/SceneTransparency.h"
 #include "Engine/Renderer/SceneLightPayload.h"
 #include "Engine/Renderer/SceneRenderingSettings.h"
 #include "Engine/Renderer/ShaderLibrary.h"
@@ -58,14 +60,20 @@ namespace Engine
             std::vector<ConstantBufferAllocation> Allocations;
         };
 
-        struct SceneMeshDraw { Ref<const MeshGpuResourceBundle> Bundle; MeshGpuPrimitiveRange Primitive; size_t ConstantIndex = 0; };
-
     }
 
     struct NVRHIVulkanViewportSceneRenderer::Impl
     {
         static_assert(SceneLightPayloadPublication::Capacity
             == SubmittedRenderGraphFrameOwner::Capacity);
+        // The surface shader declares both textures. Without ambient occlusion it never reads the
+        // second one, so the shadow map stands in for it. `mapDrawn` is false in a frame without
+        // solid surfaces, which has no map.
+        std::array<RHI::Texture*, 2> ReceiverTextures(RHI::Texture& shadowDepth, bool mapDrawn) const
+        {
+            return { &shadowDepth, mapDrawn && m_AmbientOcclusion.IsInitialized() ? &m_AmbientOcclusion.GetVisibility() : &shadowDepth };
+        }
+
         bool RecordBootstrapReference(
             RHI::Texture& hdrTexture,
             RHI::Texture& colorTexture,
@@ -77,6 +85,7 @@ namespace Engine
             const std::vector<ConstantBufferAllocation>& constants,
             const std::vector<SceneMeshDraw>& draws,
             const std::vector<SceneMeshDraw>& shadowDraws,
+            const std::vector<SceneTransparentDraw>& transparentDraws,
             const Ref<SceneLightPayloadSlot>& lightPayload,
             RHI::Texture& shadowDepth,
             const SkyAtmospherePassConstants& skyConstants,
@@ -141,12 +150,23 @@ namespace Engine
                     if (!m_TextureRuntime || !m_TextureRuntime->GetBindingTable()
                         || !lightPayload || !lightPayload->Gpu
                         || !commands->BindGraphicsSampledTextureTable(*m_TextureRuntime->GetBindingTable())
-                        || !commands->BindGraphicsSampledTexture(shadowDepth)
+                        || !commands->BindGraphicsSampledTextures(ReceiverTextures(shadowDepth, !draws.empty()))
                         || !commands->BindGraphicsReadOnlyStructuredBuffer(*lightPayload->Gpu)) return false;
                     commands->SetGraphicsConstantBuffer(1, *skyConstants.Buffer);
                     commands->SetViewport({ 0.0f, 0.0f, static_cast<float>(width), static_cast<float>(height), 0.0f, 1.0f }); commands->SetScissorRect({ 0, 0, static_cast<int>(width), static_cast<int>(height) });
                     for (const SceneMeshDraw& draw : draws) { commands->SetVertexBuffer(0, *draw.Bundle->VertexBuffer); commands->SetIndexBuffer(*draw.Bundle->IndexBuffer, RHI::IndexFormat::Uint32); commands->SetGraphicsConstantBuffer(0, *constants[draw.ConstantIndex].Buffer); commands->DrawIndexed(draw.Primitive.IndexCount, 1, draw.Primitive.FirstIndex, draw.Primitive.BaseVertex, 0); }
                 }
+            }
+            if (!transparentDraws.empty())
+            {
+                RHI::ScopedDebugMarker marker(*commands,
+                    "Scene Viewport Bootstrap Reference Transparency");
+                if (!m_TextureRuntime || !lightPayload
+                    || !commands->TransitionTexture(depthTexture, RHI::ResourceState::ShaderResource)
+                    || !RecordSceneTransparency(*commands, m_Transparency, { &hdrTexture, &depthTexture,
+                        m_TextureRuntime->GetBindingTable(), ReceiverTextures(shadowDepth, !draws.empty()), lightPayload->Gpu.get(),
+                        skyConstants.Buffer.get(), width, height }, transparentDraws))
+                    return false;
             }
             {
                 RHI::ScopedDebugMarker marker(*commands,
@@ -157,7 +177,7 @@ namespace Engine
                     || !commands->TransitionTexture(toneMapOutput,
                         RHI::ResourceState::RenderTarget)
                     || !m_ToneMap.Record(*commands, hdrTexture, toneMapOutput,
-                        width, height, toneMapConstants))
+                        width, height, toneMapConstants, m_Exposure.GetToneMapConstants()))
                     return false;
             }
             if (edgeCleanup)
@@ -244,6 +264,7 @@ namespace Engine
                 {
                     request.ExpectedLayout.push_back({ "SceneShadowSampler", 's', 0, 2, RHI::ShaderStage::Pixel, "SamplerState", "sampler", 1, 0, 0, 0 });
                     request.ExpectedLayout.push_back({ "SceneShadowDepth", 't', 0, 2, RHI::ShaderStage::Pixel, "Texture2D", "float32", 1, 0, 1, 1 });
+                    request.ExpectedLayout.push_back({ "SceneAmbientOcclusionMap", 't', 1, 2, RHI::ShaderStage::Pixel, "Texture2D", "float32x2", 1, 0, 1, 2 });
                 }
                 if (lightPayload) request.ExpectedLayout.push_back({ "SceneLightPayload", 't', 0, 3, RHI::ShaderStage::Pixel, "StructuredBuffer", "uint32x4", 1, 0, 1, 4 });
                 if (lightPayload) request.ExpectedLayout.insert(request.ExpectedLayout.begin() + 1, MakeSkyConstantsLayout(1, RHI::ShaderStage::Pixel));
@@ -290,7 +311,7 @@ namespace Engine
             m_VertexShader = m_Device->CreateShader(vs); m_PixelShader = m_Device->CreateShader(ps);
             m_ShadowVertexShader = m_Device->CreateShader(shadowVs); m_ShadowPixelShader = m_Device->CreateShader(shadowPs);
             const std::vector<RHI::VertexInputAttribute> vertexInputs = {{ "POSITION", 0, RHI::Format::R32G32B32Float, 0, offsetof(MeshArtifactVertex, Position) }, { "NORMAL", 0, RHI::Format::R32G32B32Float, 0, offsetof(MeshArtifactVertex, Normal) }, { "COLOR", 0, RHI::Format::R32G32B32Float, 0, offsetof(MeshArtifactVertex, Color) }, { "TEXCOORD", 0, RHI::Format::R32G32Float, 0, offsetof(MeshArtifactVertex, UV) }, { "TANGENT", 0, RHI::Format::R32G32B32A32Float, 0, offsetof(MeshArtifactVertex, Tangent) }};
-            RHI::PipelineDescription pipeline; pipeline.DebugName = "Vulkan Scene Viewport Pipeline"; pipeline.VertexShader = m_VertexShader.get(); pipeline.PixelShader = m_PixelShader.get(); pipeline.VertexInputs = vertexInputs; pipeline.VertexStrideBytes = sizeof(MeshArtifactVertex); pipeline.ConstantBufferBindings = {{ 0, 0, RHI::ShaderStage::AllGraphics }, { 1, 0, RHI::ShaderStage::AllGraphics }}; pipeline.SampledTextureTable = RHI::SampledTextureTableBinding { m_TextureTableCapacity }; pipeline.FixedSampledTexture = RHI::FixedSampledTextureBinding {}; pipeline.FixedSampledTexture->PointSampling = true; pipeline.FixedReadOnlyStructuredBuffer = RHI::FixedReadOnlyStructuredBufferBinding {}; pipeline.ColorFormat = RHI::Format::R16G16B16A16Float; pipeline.SampleCount = m_Settings.SampleCount; pipeline.DepthFormat = RHI::Format::D32Float; pipeline.DepthTestEnable = true; pipeline.DepthWriteEnable = true; pipeline.RasterCullMode = RHI::CullMode::None;
+            RHI::PipelineDescription pipeline; pipeline.DebugName = "Vulkan Scene Viewport Pipeline"; pipeline.VertexShader = m_VertexShader.get(); pipeline.PixelShader = m_PixelShader.get(); pipeline.VertexInputs = vertexInputs; pipeline.VertexStrideBytes = sizeof(MeshArtifactVertex); pipeline.ConstantBufferBindings = {{ 0, 0, RHI::ShaderStage::AllGraphics }, { 1, 0, RHI::ShaderStage::AllGraphics }}; pipeline.SampledTextureTable = RHI::SampledTextureTableBinding { m_TextureTableCapacity }; pipeline.FixedSampledTexture = RHI::FixedSampledTextureBinding {}; pipeline.FixedSampledTexture->PointSampling = true; pipeline.FixedSampledTexture->TextureCount = 2; pipeline.FixedReadOnlyStructuredBuffer = RHI::FixedReadOnlyStructuredBufferBinding {}; pipeline.ColorFormat = RHI::Format::R16G16B16A16Float; pipeline.SampleCount = m_Settings.SampleCount; pipeline.DepthFormat = RHI::Format::D32Float; pipeline.DepthTestEnable = true; pipeline.DepthWriteEnable = true; pipeline.RasterCullMode = RHI::CullMode::None;
             m_Pipeline = m_VertexShader && m_PixelShader ? m_Device->CreatePipeline(pipeline) : nullptr;
             RHI::PipelineDescription shadowPipeline; shadowPipeline.DebugName = "Vulkan Scene Primary Directional Shadow Pipeline"; shadowPipeline.VertexShader = m_ShadowVertexShader.get(); shadowPipeline.PixelShader = m_ShadowPixelShader.get(); shadowPipeline.VertexInputs = vertexInputs; shadowPipeline.VertexStrideBytes = sizeof(MeshArtifactVertex); shadowPipeline.ConstantBufferBindings = {{ 0, 0, RHI::ShaderStage::AllGraphics }}; shadowPipeline.SampledTextureTable = RHI::SampledTextureTableBinding { m_TextureTableCapacity }; shadowPipeline.ColorFormat = RHI::Format::Unknown; shadowPipeline.DepthFormat = RHI::Format::D32Float; shadowPipeline.DepthTestEnable = true; shadowPipeline.DepthWriteEnable = true; shadowPipeline.RasterCullMode = RHI::CullMode::None;
             m_ShadowPipeline = m_ShadowVertexShader && m_ShadowPixelShader
@@ -298,7 +319,8 @@ namespace Engine
             m_TextureRuntime = m_Pipeline && m_ShadowPipeline ? TextureRuntimePublication::Create(*m_Device,
                 TextureTargetProfile::RGBAFallback, m_TextureTableCapacity - 1,
                 m_TextureTableCapacity) : nullptr;
-            return m_Pipeline && m_ShadowPipeline && m_TextureRuntime && ApplySettings(settings);
+            return m_Pipeline && m_ShadowPipeline && m_TextureRuntime
+                && m_Transparency.Create(*m_Device, pipeline) && ApplySettings(settings);
         }
 
         // Replaces only what the change touches. The GPU must be idle and every
@@ -317,6 +339,8 @@ namespace Engine
                     description.SampleCount = next.SampleCount;
                     Scope<RHI::Pipeline> pipeline = m_Device->CreatePipeline(description);
                     if (!pipeline)
+                        return false;
+                    if (!m_Transparency.Create(*m_Device, description))
                         return false;
                     m_Pipeline = std::move(pipeline);
                 }
@@ -349,11 +373,21 @@ namespace Engine
             }
             if (!m_EdgeCleanup.IsInitialized())
                 m_Settings.Cleanup = SceneEdgeCleanup::None;
+            if (next.AmbientOcclusion == SceneAmbientOcclusion::Off)
+                m_AmbientOcclusion.Shutdown();
+            else if (!m_AmbientOcclusion.IsInitialized()
+                && !m_AmbientOcclusion.Initialize(*m_Device, m_TextureTableCapacity))
+                Log::Error("Vulkan Scene viewport runs without ambient occlusion because it could not start");
+            if (!m_AmbientOcclusion.IsInitialized())
+                m_Settings.AmbientOcclusion = SceneAmbientOcclusion::Off;
             m_AppliedRequest = next;
             Log::Info("SceneRenderingSettingsV1 backend=Vulkan samples=", m_Settings.SampleCount,
                 " cleanup=", ToString(m_Settings.Cleanup), " shadows=", m_Settings.Shadows ? "on" : "off",
                 " shadowResolution=", m_Settings.ShadowResolution,
-                " shadowFilter=", m_Settings.ShadowFilterTexels);
+                " shadowFilter=", m_Settings.ShadowFilterTexels,
+                " ambientOcclusion=", ToString(m_Settings.AmbientOcclusion),
+                " ambientOcclusionRadius=", m_Settings.AmbientOcclusionRadius,
+                " ambientOcclusionStrength=", m_Settings.AmbientOcclusionStrength);
             return true;
         }
 
@@ -389,6 +423,11 @@ namespace Engine
             if (m_EdgeCleanup.IsInitialized() && !m_EdgeCleanup.Resize(width, height))
             {
                 Log::Error("Vulkan Scene viewport could not create its edge cleanup resources");
+                return false;
+            }
+            if (m_AmbientOcclusion.IsInitialized() && !m_AmbientOcclusion.Resize(width, height))
+            {
+                Log::Error("Vulkan Scene viewport could not create its ambient occlusion resources");
                 return false;
             }
             const bool sameSize = m_Color && m_Width == width && m_Height == height;
@@ -458,8 +497,10 @@ namespace Engine
             const RendererColorPipelineSettings projectColorSettings =
                 Renderer::GetColorPipelineSettings();
             const RendererColorPipelineSettings colorSettings = m_Exposure.BeginFrame(*m_Device,
-                projectColorSettings, &snapshot, m_Settings.SampleCount,
-                frame.DebugVisualization.View == SceneDebugView::Lit);
+                projectColorSettings, &snapshot, prepared.get(),
+                { clearColor.R, clearColor.G, clearColor.B }, m_Settings.SampleCount);
+            if (m_Exposure.NeedsLitView())
+                frame.DebugVisualization.View = SceneDebugView::Lit;
             std::string lightGridError;
             if (!BuildClusteredLightGrid(snapshot, 0, width, height, {}, frame.LightGrid, lightGridError))
             { Log::Error("Vulkan Scene viewport could not build clustered light grid: ", lightGridError); return false; }
@@ -584,6 +625,8 @@ namespace Engine
                     frame.Instances[index], frame.DebugVisualization,
                     cpuConstants[index]))
                 { Log::Error("Vulkan Scene viewport rejected debug visualization constants"); return false; }
+                if (m_AmbientOcclusion.IsInitialized())
+                    cpuConstants[index].TextureIndices1[2] |= SceneSurfaceAmbientOcclusion;
                 std::memcpy(constants[index].Mapped, &cpuConstants[index],
                     sizeof(cpuConstants[index]));
             }
@@ -593,11 +636,18 @@ namespace Engine
                 if (draw.ConstantIndex < casterModes.size()
                     && casterModes[draw.ConstantIndex] != SceneShadowCasterMode::Excluded)
                     shadowDraws.push_back(draw);
+            const size_t drawCount = draws.size();
+            std::vector<SceneTransparentDraw> transparentDraws = TakeSceneTransparentDraws(frame, draws);
+            for (SceneTransparentDraw& draw : transparentDraws)
+                draw.Constants = constants[draw.Mesh.ConstantIndex].Buffer.get();
+            if (!m_Transparency.PrepareLayers(*m_Device, CountSceneTransparencyLayers(transparentDraws), width, height))
+            { Log::Error("Vulkan Scene viewport could not allocate its see-through layers"); return false; }
             // Diagnostic views show values as colors, so nothing may blend them.
             const bool diagnosticView = frame.DebugVisualization.View != SceneDebugView::Lit;
             SpatialAntialiasingPass* const edgeCleanup =
                 m_EdgeCleanup.IsInitialized() && !diagnosticView ? &m_EdgeCleanup : nullptr;
-            Ref<ToneMapPassConstants> toneMapConstants = m_ToneMap.AcquireConstants(projectColorSettings, diagnosticView);
+            Ref<ToneMapPassConstants> toneMapConstants = m_ToneMap.AcquireConstants(
+                projectColorSettings, diagnosticView, m_Exposure.GetBackground());
             if (!toneMapConstants) { Log::Error("Vulkan Scene viewport could not allocate tone-map constants"); return false; }
             std::string skyConstantsError;
             Ref<SkyAtmospherePassConstants> skyConstants =
@@ -645,9 +695,9 @@ namespace Engine
             clear.Color[1] = preExposedClear.Y;
             clear.Color[2] = preExposedClear.Z;
             clear.Color[3] = std::clamp(clearColor.A, 0.0f, 1.0f);
-            // The background without a sky is a picked colour, not light to meter.
+            // The background without a sky is a picked colour, not light to meter: the tone mapper adds it.
             if (m_Exposure.IsMetering() && !snapshot.Environment.SkyEnabled)
-                clear.Color[3] = 0.0f;
+                std::fill(std::begin(clear.Color), std::end(clear.Color), 0.0f);
             Scope<RenderGraph> graph = CreateScope<RenderGraph>();
             RHI::TextureDescription hdrColorDescription = m_HdrColor->GetDescription(); hdrColorDescription.InitialState = hdrColorState;
             RHI::TextureDescription colorDescription = m_Color->GetDescription(); colorDescription.InitialState = colorState;
@@ -713,6 +763,25 @@ namespace Engine
                 }
                 return true;
             });
+            Ref<RHI::Buffer> occlusionConstants;
+            RenderGraph::ResourceHandle visibility;
+            const bool ambientOcclusion = m_AmbientOcclusion.IsInitialized() && frame.HasValidView && !draws.empty();
+            if (ambientOcclusion)
+            {
+                occlusionConstants = m_AmbientOcclusion.AcquireConstants(m_Settings, frame.ProjectionScaleX, frame.ProjectionScaleY);
+                if (!occlusionConstants || !textureTable || !m_AmbientOcclusion.AddToGraph(*graph, *textureTable, occlusionConstants,
+                    [constantBufferSet, draws](RHI::CommandList& commands)
+                    {
+                        for (const SceneMeshDraw& draw : draws)
+                        {
+                            commands.SetVertexBuffer(0, *draw.Bundle->VertexBuffer);
+                            commands.SetIndexBuffer(*draw.Bundle->IndexBuffer, RHI::IndexFormat::Uint32);
+                            commands.SetGraphicsConstantBuffer(0, *constantBufferSet->Allocations[draw.ConstantIndex].Buffer);
+                            commands.DrawIndexed(draw.Primitive.IndexCount, 1, draw.Primitive.FirstIndex, draw.Primitive.BaseVertex, 0);
+                        }
+                    }, visibility))
+                    return false;
+            }
             const RenderGraph::PassHandle clearPass = graph->AddPass("Scene Viewport Graph Clear", RHI::QueueType::Graphics);
             graph->AddWrite(clearPass, hdrColor, RHI::ResourceState::RenderTarget); graph->AddWrite(clearPass, depth, RHI::ResourceState::DepthWrite);
             graph->SetPassCallback(clearPass, [hdrColor, depth, clear](RenderGraph::ExecutionContext& context) { RHI::Texture* graphColor = context.GetTexture(hdrColor); RHI::Texture* graphDepth = context.GetTexture(depth); return graphColor && graphDepth && context.GetCommandList().BindViewportOutputs(*graphColor, graphDepth) && context.GetCommandList().ClearViewportOutputs(clear); });
@@ -732,15 +801,40 @@ namespace Engine
             graph->AddWrite(rasterPass, hdrColor, RHI::ResourceState::RenderTarget); graph->AddWrite(rasterPass, depth, RHI::ResourceState::DepthWrite);
             graph->AddRead(rasterPass, lightGpu, RHI::ResourceState::ShaderResource, RHI::ShaderStage::Pixel);
             graph->AddRead(rasterPass, shadowDepth, RHI::ResourceState::ShaderResource, RHI::ShaderStage::Pixel);
-            graph->SetPassCallback(rasterPass, [this, textureTable, hdrColor, depth, lightGpu, shadowDepth, width, height, &frame, constantBufferSet, skyConstants, draws](RenderGraph::ExecutionContext& context)
+            if (ambientOcclusion)
+                graph->AddRead(rasterPass, visibility, RHI::ResourceState::ShaderResource, RHI::ShaderStage::Pixel);
+            graph->SetPassCallback(rasterPass, [this, ambientOcclusion, textureTable, hdrColor, depth, lightGpu, shadowDepth, width, height, &frame, constantBufferSet, skyConstants, draws](RenderGraph::ExecutionContext& context)
             {
                 RHI::Texture* graphColor = context.GetTexture(hdrColor); RHI::Texture* graphDepth = context.GetTexture(depth); RHI::Texture* graphShadow = context.GetTexture(shadowDepth); RHI::CommandList& commands = context.GetCommandList();
                 RHI::Buffer* graphLightPayload = context.GetBuffer(lightGpu);
                 if (!graphColor || !graphDepth || !commands.BindViewportOutputs(*graphColor, graphDepth)) return false;
-                commands.SetGraphicsPipeline(*m_Pipeline); if (!textureTable || !graphLightPayload || !graphShadow || !commands.BindGraphicsSampledTextureTable(*textureTable) || !commands.BindGraphicsSampledTexture(*graphShadow) || !commands.BindGraphicsReadOnlyStructuredBuffer(*graphLightPayload)) return false; commands.SetGraphicsConstantBuffer(1, *skyConstants->Buffer); commands.SetViewport({ 0.0f, 0.0f, static_cast<float>(width), static_cast<float>(height), 0.0f, 1.0f }); commands.SetScissorRect({ 0, 0, static_cast<int>(width), static_cast<int>(height) });
+                // Nothing to draw, and then no ambient occlusion to bind either.
+                if (!frame.HasValidView || frame.Instances.empty()) return true;
+                commands.SetGraphicsPipeline(*m_Pipeline); if (!textureTable || !graphLightPayload || !graphShadow || !commands.BindGraphicsSampledTextureTable(*textureTable) || !commands.BindGraphicsSampledTextures(ReceiverTextures(*graphShadow, ambientOcclusion)) || !commands.BindGraphicsReadOnlyStructuredBuffer(*graphLightPayload)) return false; commands.SetGraphicsConstantBuffer(1, *skyConstants->Buffer); commands.SetViewport({ 0.0f, 0.0f, static_cast<float>(width), static_cast<float>(height), 0.0f, 1.0f }); commands.SetScissorRect({ 0, 0, static_cast<int>(width), static_cast<int>(height) });
                 for (const SceneMeshDraw& draw : draws) { commands.SetVertexBuffer(0, *draw.Bundle->VertexBuffer); commands.SetIndexBuffer(*draw.Bundle->IndexBuffer, RHI::IndexFormat::Uint32); commands.SetGraphicsConstantBuffer(0, *constantBufferSet->Allocations[draw.ConstantIndex].Buffer); commands.DrawIndexed(draw.Primitive.IndexCount, 1, draw.Primitive.FirstIndex, draw.Primitive.BaseVertex, 0); ++frame.IssuedDrawCount; }
                 return true;
             });
+            RenderGraph::PassHandle lastMaterialPass = rasterPass;
+            if (!transparentDraws.empty())
+            {
+                const RenderGraph::PassHandle transparencyPass = graph->AddPass(
+                    "Scene Viewport Graph Transparency", RHI::QueueType::Graphics);
+                lastMaterialPass = transparencyPass;
+                graph->AddWrite(transparencyPass, hdrColor, RHI::ResourceState::RenderTarget);
+                graph->AddRead(transparencyPass, depth, RHI::ResourceState::ShaderResource, RHI::ShaderStage::Pixel);
+                graph->AddRead(transparencyPass, lightGpu, RHI::ResourceState::ShaderResource, RHI::ShaderStage::Pixel);
+                graph->AddRead(transparencyPass, shadowDepth, RHI::ResourceState::ShaderResource, RHI::ShaderStage::Pixel);
+                if (ambientOcclusion)
+                    graph->AddRead(transparencyPass, visibility, RHI::ResourceState::ShaderResource, RHI::ShaderStage::Pixel);
+                graph->SetPassCallback(transparencyPass, [this, ambientOcclusion, pass = m_Transparency, textureTable, hdrColor, depth,
+                    shadowDepth, lightGpu, width, height, &frame, skyConstants, transparentDraws](RenderGraph::ExecutionContext& context)
+                {
+                    frame.IssuedDrawCount += static_cast<u32>(transparentDraws.size());
+                    return RecordSceneTransparency(context.GetCommandList(), pass, { context.GetTexture(hdrColor),
+                        context.GetTexture(depth), textureTable, ReceiverTextures(*context.GetTexture(shadowDepth), ambientOcclusion), context.GetBuffer(lightGpu),
+                        skyConstants->Buffer.get(), width, height }, transparentDraws);
+                });
+            }
             RenderGraph::ResourceHandle toneMapOutput = color;
             if (edgeCleanup)
             {
@@ -771,7 +865,7 @@ namespace Engine
                 RHI::Texture* graphHdr = context.GetTexture(hdrColor);
                 RHI::Texture* graphColor = context.GetTexture(toneMapOutput);
                 return graphHdr && graphColor && m_ToneMap.Record(
-                    context.GetCommandList(), *graphHdr, *graphColor, width, height, *toneMapConstants);
+                    context.GetCommandList(), *graphHdr, *graphColor, width, height, *toneMapConstants, m_Exposure.GetToneMapConstants());
             });
             if (edgeCleanup)
             {
@@ -828,6 +922,7 @@ namespace Engine
             const RenderGraph::ExecuteResult executed = graph->BindTexture(hdrColor, *m_HdrColor)
                 && graph->BindTexture(color, *m_Color) && graph->BindTexture(depth, *m_Depth)
                 && graph->BindTexture(shadowDepth, *m_ShadowDepth)
+                && (!ambientOcclusion || m_AmbientOcclusion.BindToGraph(*graph))
                 && (!edgeCleanup || graph->BindTexture(toneMapOutput, *edgeCleanup->GetInput()))
                 && graph->BindBuffer(lightStaging, *lightPayload->Staging) && graph->BindBuffer(lightGpu, *lightPayload->Gpu)
                 ? graph->Execute(*m_Device, compiled, executeOptions) : RenderGraph::ExecuteResult {};
@@ -836,9 +931,9 @@ namespace Engine
             m_Exposure.Submitted(compiled, executed, exposurePass);
             std::optional<RHI::CompletionToken> materialTextureToken;
             const auto compiledRaster = std::find_if(compiled.Passes.begin(), compiled.Passes.end(),
-                [rasterPass](const RenderGraph::CompiledPass& pass)
+                [lastMaterialPass](const RenderGraph::CompiledPass& pass)
                 {
-                    return pass.Pass.Index == rasterPass.Index;
+                    return pass.Pass.Index == lastMaterialPass.Index;
                 });
             if (compiledRaster != compiled.Passes.end())
             {
@@ -859,9 +954,13 @@ namespace Engine
                 std::string retentionError;
                 std::vector<Ref<void>> payloads { constantBufferSet, skyConstants,
                     toneMapConstants, lightPayload, shadowFrame };
+                if (occlusionConstants)
+                    payloads.emplace_back(occlusionConstants);
                 if (debugOverlayConstants)
                     payloads.emplace_back(debugOverlayConstants);
                 for (const SceneMeshDraw& draw : draws) payloads.emplace_back(std::const_pointer_cast<MeshGpuResourceBundle>(draw.Bundle));
+                for (const SceneTransparentDraw& draw : transparentDraws)
+                    payloads.emplace_back(std::const_pointer_cast<MeshGpuResourceBundle>(draw.Mesh.Bundle));
                 if (!m_SubmittedGraphFrames.Retain(snapshot.FrameIndex, std::move(graph), compiled, executed,
                     std::move(payloads), &retentionError))
                 {
@@ -878,7 +977,7 @@ namespace Engine
                 }
             }
             if (!executed.Success) { Log::Error("Vulkan Scene viewport render graph failed: ", executed.Error); return false; }
-            if (Application::Get().GetSpecification().CommandLineArgs.HasFlag("--scene-viewport-render-graph-smoke")) Log::Info("SceneMeshGpuIntegrationV1 backend=Vulkan snapshot=pass resolver=pass cache=pass indexFormat=UInt32 baseVertex=0 instances=", frame.Instances.size(), " draws=", draws.size(), " constants=per-instance retained=gpu-retirement result=pass");
+            if (Application::Get().GetSpecification().CommandLineArgs.HasFlag("--scene-viewport-render-graph-smoke")) Log::Info("SceneMeshGpuIntegrationV1 backend=Vulkan snapshot=pass resolver=pass cache=pass indexFormat=UInt32 baseVertex=0 instances=", frame.Instances.size(), " draws=", drawCount, " constants=per-instance retained=gpu-retirement result=pass");
             if (Application::Get().GetSpecification().CommandLineArgs.HasFlag("--scene-viewport-render-graph-smoke") && !usedTextureHandles.empty()) Log::Info("SceneMaterialTextureIntegrationV1 backend=Vulkan material=immutable texture=sRGB-base-color sampler=declared table=bound mips=implicit fallbacks=semantic retained=exact-raster-token result=pass");
             if (Application::Get().GetSpecification().CommandLineArgs.HasFlag("--scene-viewport-render-graph-smoke")) Log::Info("ProductionRenderGraphRetirementV1 backend=Vulkan frame=", snapshot.FrameIndex, " passes=", executed.AcceptedPassCount, " cpuWaitBetween=no pending=", m_SubmittedGraphFrames.GetPendingCount(), " result=pass");
             if (Application::Get().GetSpecification().CommandLineArgs.HasFlag("--scene-viewport-render-graph-smoke")) Log::Info("ClusteredLightGridV1 backend=Vulkan tiles=", frame.LightGrid.TileCountX, "x", frame.LightGrid.TileCountY, " depthSlices=", frame.LightGrid.DepthSliceCount, " lights=", frame.LightGrid.Lights.size(), " global=", frame.LightGrid.GlobalLightIndices.size(), " localReferences=", frame.LightGrid.LocalLightIndices.size(), " overflow=", frame.LightGrid.OverflowedLocalLightReferences, " storage=bounded-csr result=pass");
@@ -902,12 +1001,16 @@ namespace Engine
                     "Scene Primary Directional Shadow Map",
                     "Scene Viewport Graph Clear",
                     "Scene Sky Atmosphere",
-                    "Scene Viewport Graph Raster",
-                    "Scene Viewport Graph Tone Map"
+                    "Scene Viewport Graph Raster"
                 };
+                if (ambientOcclusion)
+                    expectedPassNames.insert(expectedPassNames.begin() + 2, { "Scene Ambient Occlusion Geometry",
+                        "Scene Ambient Occlusion", "Scene Ambient Occlusion Denoise" });
+                if (!transparentDraws.empty())
+                    expectedPassNames.emplace_back("Scene Viewport Graph Transparency");
                 if (exposureMetered)
-                    expectedPassNames.insert(expectedPassNames.end() - 1,
-                        "Scene Viewport Graph Exposure Metering");
+                    expectedPassNames.emplace_back("Scene Viewport Graph Exposure Metering");
+                expectedPassNames.emplace_back("Scene Viewport Graph Tone Map");
                 if (edgeCleanup)
                     expectedPassNames.emplace_back("Scene Viewport Graph Spatial Antialiasing");
                 if (debugOverlayConstants)
@@ -954,7 +1057,7 @@ namespace Engine
                     && RecordBootstrapReference(*referenceHdr,
                         *referenceColor, *referenceDepth,
                         width, height, clear,
-                        frame, constants, draws, shadowDraws, lightPayload,
+                        frame, constants, draws, shadowDraws, transparentDraws, lightPayload,
                         *referenceShadow, *skyConstants, *toneMapConstants,
                         edgeCleanup, debugOverlayConstants);
                 const bool readBack = referenceRendered && ReadbackGraphOutput(*m_Color, graphReadback) && m_Device->ReadbackTexture(*referenceColor, referenceReadback);
@@ -962,7 +1065,10 @@ namespace Engine
                     && graphReadback.RowPitchBytes == referenceReadback.RowPitchBytes && graphReadback.Data == referenceReadback.Data;
                 Log::Info("SceneViewportRenderGraphV1 backend=Vulkan passes=",
                     compiled.Passes.size(),
-                    " labels=light-payload-copy,primary-directional-shadow-map,clear,sky-atmosphere,raster,",
+                    " labels=light-payload-copy,primary-directional-shadow-map,",
+                    ambientOcclusion ? "ambient-occlusion-geometry,ambient-occlusion,ambient-occlusion-denoise," : "",
+                    "clear,sky-atmosphere,raster,",
+                    transparentDraws.empty() ? "" : "transparency,",
                     exposureMetered ? "exposure-metering," : "", "tone-map,",
                     edgeCleanup ? "spatial-antialiasing," : "",
                     debugOverlayConstants ? "debug-overlay," : "",
@@ -991,7 +1097,13 @@ namespace Engine
             return true;
         }
 
-        bool ReadbackColor(RHI::TextureReadback& readback) const { return m_Device && m_Color && m_Device->ReadbackTexture(*m_Color, readback); }
+        bool ReadbackColor(RHI::TextureReadback& readback) const
+        {
+            if (!m_Device || !m_Color || !m_Device->ReadbackTexture(*m_Color, readback))
+                return false;
+            m_Exposure.PublishShown();
+            return true;
+        }
         bool ReadbackHdr(RHI::TextureReadback& readback)
         {
             if (!m_Device || !m_HdrColor)
@@ -1023,6 +1135,7 @@ namespace Engine
             m_ToneMap.Shutdown();
             m_Exposure.ReleaseAfterDeviceIdle();
             m_DebugOverlay.Shutdown();
+            m_Transparency = {};
             m_EdgeCleanup.Shutdown();
             m_HdrColor.reset(); m_Color.reset();
             m_Depth.reset(); m_ShadowDepth.reset();
@@ -1037,6 +1150,7 @@ namespace Engine
         SceneRenderingSettings m_Settings;
         std::optional<SceneRenderingSettings> m_AppliedRequest;
         SpatialAntialiasingPass m_EdgeCleanup;
+        SceneAmbientOcclusionPass m_AmbientOcclusion;
         Scope<TextureRuntimePublication> m_TextureRuntime;
         SkyAtmospherePass m_SkyAtmosphere;
         ToneMapPass m_ToneMap;
@@ -1045,6 +1159,7 @@ namespace Engine
         Scope<RHI::Shader> m_VertexShader, m_PixelShader;
         Scope<RHI::Shader> m_ShadowVertexShader, m_ShadowPixelShader;
         Scope<RHI::Pipeline> m_Pipeline, m_ShadowPipeline;
+        SceneTransparencyPass m_Transparency;
         Scope<RHI::Texture> m_HdrColor, m_Color, m_Depth, m_ShadowDepth;
         SubmittedRenderGraphFrameOwner m_SubmittedGraphFrames;
         SceneLightPayloadPublication m_LightPayloadPublication;
@@ -1065,7 +1180,15 @@ namespace Engine
         if (!snapshot || !prepared || prepared->SnapshotFrameIndex != snapshot->FrameIndex) return false;
         return Render(*snapshot, width, height, clearColor);
     }
-    bool NVRHIVulkanViewportSceneRenderer::Render(const SceneRenderSnapshot& snapshot, u32 width, u32 height, const ClearColor& clearColor) { return m_Impl && m_Impl->Render(snapshot, width, height, clearColor); }
+    bool NVRHIVulkanViewportSceneRenderer::Render(const SceneRenderSnapshot& snapshot, u32 width, u32 height, const ClearColor& clearColor)
+    {
+        do
+        {
+            if (!m_Impl || !m_Impl->Render(snapshot, width, height, clearColor))
+                return false;
+        } while (m_Impl->m_Exposure.SettleFrame(*m_Impl->m_Device));
+        return true;
+    }
     bool NVRHIVulkanViewportSceneRenderer::ReadbackColor(RHI::TextureReadback& readback) const { return m_Impl && m_Impl->ReadbackColor(readback); }
     bool NVRHIVulkanViewportSceneRenderer::ReadbackHdr(RHI::TextureReadback& readback) { return m_Impl && m_Impl->ReadbackHdr(readback); }
     u64 NVRHIVulkanViewportSceneRenderer::GetOutputGeneration() const { return m_Impl ? m_Impl->m_OutputGeneration : 0; }

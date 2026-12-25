@@ -20,7 +20,8 @@ namespace Engine
         Lit = 0,
         MaterialId = 1,
         GeometricNormal = 2,
-        ShadowCaster = 3
+        ShadowCaster = 3,
+        AmbientOcclusion = 4
     };
 
     const char* ToString(SceneDebugView view);

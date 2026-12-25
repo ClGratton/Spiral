@@ -32,6 +32,15 @@ namespace Engine::RHI
         Back
     };
 
+    // How a fragment's depth must relate to the stored one to pass the depth test.
+    enum class DepthCompare
+    {
+        LessOrEqual,
+        Less,
+        Equal,
+        Greater
+    };
+
     enum class VertexInputRate
     {
         PerVertex,
@@ -73,12 +82,13 @@ namespace Engine::RHI
         u32 VulkanSamplerBindingOffset = 300;
     };
 
-    // One explicitly-declared sampled texture for renderer-internal passes such
-    // as tone mapping. Space two keeps writable graph resources separate from
-    // the immutable material table in space one.
+    // One or two explicitly-declared sampled textures, in consecutive registers with one
+    // sampler, for renderer-internal passes such as tone mapping. Space two keeps writable
+    // graph resources separate from the immutable material table in space one.
     struct FixedSampledTextureBinding
     {
         u32 TextureRegister = 0;
+        u32 TextureCount = 1;
         u32 SamplerRegister = 0;
         u32 RegisterSpace = 2;
         u32 VulkanTextureBindingOffset = 100;
@@ -142,6 +152,7 @@ namespace Engine::RHI
         const std::vector<RootConstantBufferBinding>& constantBuffers)
     {
         if (binding.TextureRegister != 0 || binding.SamplerRegister != 0 || binding.RegisterSpace != 2
+            || binding.TextureCount < 1 || binding.TextureCount > 2
             || binding.VulkanTextureBindingOffset != 100 || binding.VulkanSamplerBindingOffset != 300)
             return false;
         for (const RootConstantBufferBinding& constantBuffer : constantBuffers)
@@ -150,11 +161,11 @@ namespace Engine::RHI
     }
 
     inline bool ShaderDeclaresFixedSampledTexture(const Shader* shader, char kind,
-        std::string_view resourceKind, const FixedSampledTextureBinding& binding)
+        std::string_view resourceKind, const FixedSampledTextureBinding& binding, u32 shaderRegister = 0)
     {
         if (!shader) return false;
         for (const ShaderReflectionBinding& reflected : shader->GetDescription().Reflection)
-            if (reflected.Kind == kind && reflected.Register == 0 && reflected.Space == binding.RegisterSpace
+            if (reflected.Kind == kind && reflected.Register == shaderRegister && reflected.Space == binding.RegisterSpace
                 && reflected.ResourceKind == resourceKind && reflected.Count == 1)
                 return true;
         return false;
@@ -164,9 +175,11 @@ namespace Engine::RHI
         const Shader* vertexShader, const Shader* pixelShader)
     {
         const std::string_view textureKind = binding.Multisampled ? "Texture2DMS" : "Texture2D";
-        return (ShaderDeclaresFixedSampledTexture(vertexShader, 't', textureKind, binding)
-                    || ShaderDeclaresFixedSampledTexture(pixelShader, 't', textureKind, binding))
-            && (ShaderDeclaresFixedSampledTexture(vertexShader, 's', "SamplerState", binding)
+        for (u32 index = 0; index < binding.TextureCount; ++index)
+            if (!ShaderDeclaresFixedSampledTexture(vertexShader, 't', textureKind, binding, index)
+                && !ShaderDeclaresFixedSampledTexture(pixelShader, 't', textureKind, binding, index))
+                return false;
+        return (ShaderDeclaresFixedSampledTexture(vertexShader, 's', "SamplerState", binding)
                     || ShaderDeclaresFixedSampledTexture(pixelShader, 's', "SamplerState", binding));
     }
 
@@ -265,13 +278,20 @@ namespace Engine::RHI
         Format DepthFormat = Format::Unknown;
         // Must equal the sample count of the bound color and depth targets.
         u32 SampleCount = 1;
+        // Runs the pixel shader once per sample with that sample's position and depth. The shader
+        // must also read SV_SampleIndex: D3D12 decides by the shader, Vulkan needs both.
+        bool PerSampleShading = false;
         bool DepthTestEnable = false;
         bool DepthWriteEnable = false;
+        DepthCompare DepthTest = DepthCompare::LessOrEqual;
         // Straight-alpha "over" blend into color target zero:
         // color = source.rgb * source.a + destination.rgb * (1 - source.a).
         // Destination alpha is preserved. Used by post-tone-map overlays that
         // read depth as a sampled texture rather than binding it as an attachment.
         bool AlphaBlendEnable = false;
+        // With AlphaBlendEnable, source.rgb is already weighted and is added as it is:
+        // color = source.rgb + destination.rgb * (1 - source.a), and alpha follows the same rule.
+        bool PremultipliedAlpha = false;
     };
 
     inline bool TryGetVertexInputFormatWidth(Format format, u32& widthBytes)

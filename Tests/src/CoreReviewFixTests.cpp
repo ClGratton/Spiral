@@ -4,27 +4,51 @@
 
 #include "Engine/Core/Application.h"
 #include "Engine/Core/AtomicFile.h"
+#include "Engine/Core/FloatText.h"
 #include "Engine/Core/Layer.h"
 #include "Engine/Core/LayerStack.h"
+#include "Engine/Core/LongPaths.h"
+#include "Engine/Assets/NativeFile.h"
 #include "Engine/Diagnostics/Profiler.h"
 #include "Engine/Jobs/FrameTaskGraph.h"
 #include "Engine/Jobs/JobSystem.h"
+#include "Engine/Renderer/PortableShaderContract.h"
+#include "Engine/Renderer/SceneExposurePass.h"
+#include "Engine/Renderer/ShaderLibrary.h"
+#include "Engine/Renderer/SlangShaderCompiler.h"
 #include "Engine/Platform/Headless/HeadlessWindow.h"
 
 #include <algorithm>
 #include <atomic>
+#include <bit>
+#include <charconv>
 #include <chrono>
+#include <cmath>
+#include <cstdint>
 #include <filesystem>
 #include <fstream>
+#include <future>
+#include <iomanip>
 #include <iostream>
+#include <limits>
 #include <memory>
 #include <optional>
+#include <random>
+#include <sstream>
 #include <stdexcept>
 #include <string>
 #include <string_view>
 #include <system_error>
 #include <thread>
 #include <vector>
+
+#if defined(_WIN32)
+    #ifndef NOMINMAX
+        #define NOMINMAX
+    #endif
+    #define WIN32_LEAN_AND_MEAN
+    #include <Windows.h>
+#endif
 
 #if defined(GE_PLATFORM_LINUX) || defined(GE_PLATFORM_MACOS)
     #include <sys/stat.h>
@@ -404,6 +428,70 @@ namespace SpiralTests
 #endif
     }
 
+    // Behavior (Windows): during a replacement the file's name can be missing, so a reader waits
+    // for it instead of reporting a lost file. A save blocked by another program or by the
+    // read-only mark keeps the old bytes, leaves no temporary file and says why.
+    bool TestAtomicFileReadersWaitForReplacementAndBlockedSavesSayWhy()
+    {
+#if defined(_WIN32)
+        std::error_code error;
+        const std::filesystem::path root = std::filesystem::temp_directory_path()
+            / ("CoreReviewFixReplace-" + std::to_string(static_cast<u64>(Clock::now().time_since_epoch().count())));
+        std::filesystem::create_directories(root, error);
+        if (!Check(!error, "fixture directory"))
+            return false;
+        const auto readFile = [](const std::filesystem::path& path)
+        {
+            std::ifstream input = OpenAtomicallyReplacedFile(path, std::ios::in | std::ios::binary);
+            return input ? std::string((std::istreambuf_iterator<char>(input)), std::istreambuf_iterator<char>())
+                : std::string("<not opened>");
+        };
+
+        bool ok = true;
+        const std::filesystem::path target = root / "work.txt";
+        // The same event the writer holds while it renames, with the name still missing.
+        const HANDLE replacing = ::CreateEventW(nullptr, TRUE, FALSE, L"Local\\SpiralReplacingFile");
+        ok &= Check(replacing != nullptr, "fixture event");
+        std::string lateError;
+        std::thread writer([&]()
+        {
+            std::this_thread::sleep_for(std::chrono::milliseconds(100));
+            (void)WriteFileAtomically(target, "old", lateError);
+            ::CloseHandle(replacing);
+        });
+        const std::string waited = readFile(target);
+        writer.join();
+        ok &= Check(waited == "old", "a reader waits for a replacement in flight, it read: " + waited + " " + lateError);
+        ok &= Check(readFile(root / "absent.txt") == "<not opened>", "a file that does not exist does not open");
+
+        std::string writeError;
+        const HANDLE holder = ::CreateFileW(target.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE,
+            nullptr, OPEN_EXISTING, 0, nullptr);
+        ok &= Check(holder != INVALID_HANDLE_VALUE, "another program holds the file");
+        ok &= Check(!WriteFileAtomically(target, "new", writeError)
+                && writeError.find("another program is using it") != std::string::npos,
+            "a save blocked by a holder names the reason, it said: " + writeError);
+        ok &= Check(readFile(target) == "old", "the blocked save keeps the old bytes");
+        ::CloseHandle(holder);
+
+        ::SetFileAttributesW(target.c_str(), FILE_ATTRIBUTE_READONLY);
+        ok &= Check(!WriteFileAtomically(target, "new", writeError)
+                && writeError.find("read-only") != std::string::npos,
+            "a save over a read-only file names the reason, it said: " + writeError);
+        ::SetFileAttributesW(target.c_str(), FILE_ATTRIBUTE_NORMAL);
+        ok &= Check(readFile(target) == "old", "the refused save keeps the old bytes");
+        ok &= Check(WriteFileAtomically(target, "new", writeError) && readFile(target) == "new",
+            "the save works once the file is free: " + writeError);
+        ok &= Check(std::distance(std::filesystem::directory_iterator(root), std::filesystem::directory_iterator()) == 1,
+            "no temporary file is left behind");
+        std::filesystem::remove_all(root, error);
+        return ok;
+#else
+        SpiralTests::ReportSkipped("a POSIX rename is one step for readers and no reader blocks it");
+        return true;
+#endif
+    }
+
     // Behavior: a worker-lane frame task completes even when every worker is
     // occupied by long background jobs (the calling thread runs it), and the
     // task still runs on a worker when workers are free.
@@ -457,7 +545,14 @@ namespace SpiralTests
         followUp.Execute = [] {};
         busyGraph.AddTask(std::move(followUp));
 
-        const FrameTaskGraphResult busyResult = busyGraph.Execute(system);
+        bool reportedFallback = false;
+        FrameTaskExecutionOptions busyOptions;
+        busyOptions.ProfileHook = [&](const FrameTaskProfileEvent& event)
+        {
+            if (event.Phase == FrameTaskProfilePhase::End && event.Task == first)
+                reportedFallback = event.CallerFallback && event.WorkerIndex == kInvalidJobWorkerIndex;
+        };
+        const FrameTaskGraphResult busyResult = busyGraph.Execute(system, busyOptions);
         const u32 endedBlockers = blockers->Ended.load(std::memory_order_acquire);
 
         blockers->Release.store(true, std::memory_order_release);
@@ -465,7 +560,8 @@ namespace SpiralTests
 
         bool ok = Check(busyResult.Succeeded() && workerTaskRan.load(), "the graph completes while every worker is busy")
             && Check(endedBlockers == 0, "Execute did not queue behind the blockers")
-            && Check(workerTaskOnCaller.load(), "the starved worker task ran on the calling thread");
+            && Check(workerTaskOnCaller.load(), "the starved worker task ran on the calling thread")
+            && Check(reportedFallback, "the profile event reports the caller fallback");
 
         // With free workers the task still goes to a worker.
         size_t onWorker = 0;
@@ -481,7 +577,8 @@ namespace SpiralTests
             FrameTaskExecutionOptions options;
             options.ProfileHook = [&](const FrameTaskProfileEvent& event)
             {
-                if (event.Phase == FrameTaskProfilePhase::End && event.WorkerIndex != kInvalidJobWorkerIndex)
+                if (event.Phase == FrameTaskProfilePhase::End && event.WorkerIndex != kInvalidJobWorkerIndex
+                    && !event.CallerFallback)
                     ++onWorker;
             };
             ok &= Check(freeGraph.Execute(system, options).Succeeded(), "free-worker graph succeeds");
@@ -590,5 +687,167 @@ namespace SpiralTests
         GE_PROFILE_SCOPE(std::string("Job:") + "second");
         GE_PROFILE_FUNCTION();
         return true;
+    }
+
+    bool TestLongPathsWorkWithoutTheRegistrySetting()
+    {
+#if !defined(_WIN32)
+        return true;
+#else
+        namespace fs = std::filesystem;
+        std::vector<std::string> failures;
+        const auto check = [&failures](bool passed, const char* what) { if (!passed) failures.push_back(what); };
+        std::error_code error;
+        std::string why;
+        const fs::path top = fs::temp_directory_path() / ("spiral-long-path-"
+            + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
+        fs::path deep = top;
+        while (deep.native().size() < 300)
+            deep /= std::string(60, 'd');
+
+        // Without the process flag Windows refuses, whatever LongPathsEnabled says: this program has no
+        // longPathAware manifest, so only EnableLongPaths can have set it.
+        check(!EnableLongPaths(false), "the flag can be cleared");
+        check(!fs::create_directories(deep, error) && error, "a long path is refused without the flag");
+        check(EnableLongPaths(), "long paths are turned on");
+
+        const auto exercise = [&check](const fs::path& directory)
+        {
+            std::error_code error;
+            std::string why;
+            fs::create_directories(directory, error);
+            check(!error, "long directories are created");
+            const fs::path file = directory / "value.txt";
+            check(WriteFileAtomically(file, "first", why) && WriteFileAtomically(file, "second", why),
+                "a long path is written and replaced atomically");
+            std::ifstream input = OpenAtomicallyReplacedFile(file, std::ios::binary);
+            std::string text;
+            check(static_cast<bool>(input >> text) && text == "second", "a long path is read back");
+            input.close();
+            fs::create_directories(directory / "staged", error);
+            const DirectoryPublishStatus published = PublishDirectoryNoReplace(directory / "staged", directory / "final", why);
+            check(published == DirectoryPublishStatus::Published
+                    || published == DirectoryPublishStatus::PublishedDurabilityUnconfirmed,
+                "a long directory is published");
+            const NativeFile owned = CreateOwnerOnlyDirectoryPath(directory / "private");
+            check(owned.IsOpen() && owned.IsOwnerOnlyDirectory(), "a long directory is created owner-only");
+            const NativeFile parent = OpenDirectoryPath(directory, false, NativeShare::Pinned);
+            check(parent.IsOpen(), "a long directory is pinned");
+            for (const char* name : { "CON", "nul.txt", "x:stream", "trailing.", "trailing ", "..", "a\\b" })
+                check(!CreateFileAt(parent, name).IsOpen(), "a device, stream or reinterpreted name is refused");
+        };
+        exercise(deep);
+
+        // Shaders of a project there: the source is read from it and both compilers write their cache into it.
+        const ShaderSourceFile shipped = ShaderLibrary::LoadSource("Engine/Shaders/ExposureHistogram.hlsl", "Long path test");
+        const fs::path sourcePath = deep / "Shaders" / "ExposureHistogram.hlsl";
+        fs::create_directories(sourcePath.parent_path(), error);
+        std::ofstream(sourcePath, std::ios::binary) << shipped.Source;
+        const ShaderSourceFile source = ShaderLibrary::LoadSource(sourcePath.string(), "Long path test");
+        check(source.Status == ShaderSourceStatus::Loaded && source.Source == shipped.Source, "a long shader path loads");
+        const PortableShaderRequest request = MakeSceneExposureShaderRequest(source, "MeterCS", 1);
+        const PortableShaderPackage package = SlangShaderCompiler(deep / "cache").Compile(request);
+        check(PortableShaderContract::ValidatePackage(request, package, why), "a shader compiles in a long path");
+        check(fs::exists(deep / "cache", error) && !fs::is_empty(deep / "cache", error), "its cache is in the long path");
+
+        // The same through a network path. The drive's administrative share needs no configuration, but
+        // Windows only offers it to an elevated account.
+        const std::wstring drive = top.root_name().native();
+        const fs::path share = L"\\\\localhost\\" + drive.substr(0, 1) + L"$";
+        if (drive.size() == 2 && fs::is_directory(share, error))
+            exercise(share / deep.relative_path().parent_path() / "network" / deep.filename());
+        else
+            std::cout << "  network share not reachable from this account; UNC not exercised\n";
+
+        // Windows itself looks for the temp folder without end when the flag is on and the folder is past
+        // MAX_PATH. The search reads TMP again on every turn, so giving TMP back ends it.
+        const fs::path usual = fs::temp_directory_path();
+        const fs::path deepTemp = deep / "temp";
+        fs::create_directories(deepTemp, error);
+        _wputenv_s(L"TMP", deepTemp.c_str());
+        EnableLongPaths();
+        size_t shortFormSize = 0;
+        _wgetenv_s(&shortFormSize, nullptr, 0, L"TMP");
+        std::promise<fs::path> found;
+        std::future<fs::path> answer = found.get_future();
+        std::thread search([found = std::move(found)]() mutable
+        {
+            std::error_code ignored;
+            found.set_value(fs::temp_directory_path(ignored));
+        });
+        const bool answered = answer.wait_for(std::chrono::seconds(60)) == std::future_status::ready;
+        _wputenv_s(L"TMP", usual.c_str());
+        search.join();
+        check(answered, "Windows finds a temp folder when TMP is past MAX_PATH");
+        if (shortFormSize == 0)
+            std::cout << "  this volume has no short names; a long TMP is passed over\n";
+        else
+            check(answered && fs::equivalent(answer.get(), deepTemp, error), "a TMP past MAX_PATH is the temp folder");
+
+        fs::remove_all(top, error);
+        check(!error, "long trees are removed");
+        for (const std::string& failure : failures)
+            std::cerr << "  Long path test failed: " << failure << '\n';
+        return failures.empty();
+#endif
+    }
+
+    // Behavior: ParseFloatingPoint and a stream with TextLocale read every finite value back bit for
+    // bit, subnormals included, whatever the process locale, and refuse all that is not a number.
+    // Oracle: the value the text was written from, and std::from_chars where the library has it.
+    bool TestDecimalTextReadsTheSameOnEverySystem()
+    {
+        const ForeignStreamLocale foreign;
+        const auto holds = [](auto value)
+        {
+            using Float = decltype(value);
+            std::ostringstream text;
+            text.imbue(std::locale::classic());
+            text << std::setprecision(std::numeric_limits<Float>::max_digits10) << value;
+            std::istringstream stream(text.str());
+            stream.imbue(TextLocale());
+            Float parsed {};
+            Float streamed {};
+            return Check(ParseFloatingPoint(text.str(), parsed) && parsed == value
+                && stream >> streamed && streamed == value && stream.eof(), text.str() + " reads back exactly");
+        };
+
+        std::mt19937_64 random(20261224);
+        bool ok = true;
+        for (int index = 0; ok && index < 20000; ++index)
+        {
+            const std::uint64_t bits = random();
+            const float narrow = std::bit_cast<float>(static_cast<std::uint32_t>(bits));
+            const double wide = std::bit_cast<double>(bits);
+            ok = (!std::isfinite(narrow) || holds(narrow)) && (!std::isfinite(wide) || holds(wide))
+                && holds(std::bit_cast<float>(static_cast<std::uint32_t>(bits) & 0x807fffffu))
+                && holds(std::bit_cast<double>(bits & 0x800fffffffffffffull));
+#if defined(__cpp_lib_to_chars)
+            const std::string text = std::to_string(random()) + "e" + std::to_string(static_cast<int>(random() % 700) - 360);
+            const auto agrees = [&](auto expected)
+            {
+                decltype(expected) parsed {};
+                return std::from_chars(text.data(), text.data() + text.size(), expected).ec != std::errc {}
+                    || Check(ParseFloatingPoint(text, parsed) && parsed == expected, text + " rounds like from_chars");
+            };
+            ok = ok && agrees(0.0f) && agrees(0.0);
+#endif
+        }
+
+        for (const char* text : { "", "+1", " 1", "1 ", "1,5", "0x10", "inf", "nan", "1e400", "-1e400", "--1", "1.5f", "e5", "." })
+        {
+            double value = 7.0;
+            ok &= Check(!ParseFloatingPoint(text, value) && value == 7.0, std::string("refused: '") + text + "'");
+        }
+        std::istringstream stream("+5 1e-39;1e-400 inf");
+        stream.imbue(TextLocale());
+        float first = 0.0f;
+        float second = 0.0f;
+        char separator = 0;
+        double third = 1.0;
+        ok &= Check(stream >> first >> second >> separator >> third && first == 5.0f && second == 1e-39f
+            && separator == ';' && third == 0.0, "a stream reads a plus, a subnormal, and a value too small to hold as zero");
+        ok &= Check(!(stream >> third), "a stream refuses infinity");
+        return ok;
     }
 }

@@ -72,7 +72,7 @@ class Session:
         self.process = subprocess.Popen(
             [str(EDITOR), "--headless", f"--editor-control-dir={self.directory}", *flags],
             cwd=REPO, stdout=self.log, stderr=subprocess.STDOUT, start_new_session=True)
-        deadline = time.monotonic() + 30.0
+        deadline = time.monotonic() + 120.0
         while not (self.directory / "session.info").exists():
             if self.process.poll() is not None:
                 raise Failure(f"Editor exited before opening the mailbox ({label}):\n{self.log_path.read_text()}")

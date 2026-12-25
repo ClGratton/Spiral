@@ -1,11 +1,14 @@
 #include "Engine/Core/Application.h"
 
 #include "Engine/Core/Log.h"
+#include "Engine/Diagnostics/CrashHandler.h"
 #include "Engine/Events/KeyEvent.h"
 #include "Engine/Events/MouseEvent.h"
 #include "Engine/Jobs/FrameTaskGraph.h"
 #include "Engine/Jobs/JobSystem.h"
+#include "Engine/Platform/WindowBackgroundPolicy.h"
 #include "Engine/RHI/Device.h"
+#include "Engine/Renderer/FramePacingSmoke.h"
 #include "Engine/Renderer/Renderer.h"
 #include "Engine/Renderer/FramePacingBenchmark.h"
 #include "Engine/UI/ImGuiLayer.h"
@@ -58,6 +61,16 @@ namespace Engine
             }
             return false;
         }
+
+        // What is still needed when the Application could not be created.
+        struct LaunchFacts
+        {
+            std::string Name = "Spiral";
+            bool Unattended = true;
+            // --renderer-fallback-smoke: the rules of a person's launch without a person.
+            bool FallbackSmoke = false;
+        };
+        LaunchFacts s_Launch;
 
         struct ApplicationFrameInput
         {
@@ -347,10 +360,16 @@ namespace Engine
 
             m_Specification.Window.Title = m_Specification.Name;
             m_Specification.Window.Background = IsAutomatedRun(m_Specification.CommandLineArgs);
+            s_Launch = { m_Specification.Name,
+                IsUnattendedLaunch(m_Specification, ResolveBackgroundWindow(m_Specification.Window.Background)),
+                !m_Specification.CommandLineArgs.GetOptionValue("--renderer-fallback-smoke").empty() };
             m_Window = Window::Create(m_Specification.Window);
             m_Window->SetEventCallback(GE_BIND_EVENT_FN(Application::OnEvent));
 
+            // Until an API runs, a crash report must not name the one that failed before it.
+            CrashHandler::SetApplicationName(m_Specification.Name);
             Renderer::Initialize();
+            CrashHandler::SetApplicationName(m_Specification.Name + " (" + Renderer::GetActiveBackendName() + ")");
         }
         catch (...)
         {
@@ -367,6 +386,55 @@ namespace Engine
         m_ImGuiLayer = nullptr;
         Renderer::Shutdown();
         s_Instance = nullptr;
+    }
+
+    bool Application::IsUnattended()
+    {
+        return s_Launch.Unattended;
+    }
+
+    bool IsUnattendedLaunch(const ApplicationSpecification& specification, bool backgroundWindow)
+    {
+        return specification.Window.Headless || backgroundWindow || IsAutomatedRun(specification.CommandLineArgs);
+    }
+
+    Application* StartApplication(ApplicationCommandLineArgs args, Application* (*create)(ApplicationCommandLineArgs))
+    {
+        try
+        {
+            return create(args);
+        }
+        catch (const std::exception& failure)
+        {
+            if (!Renderer::FallBackAfterFailedStart(failure.what()))
+                throw;
+        }
+        return create(args);
+    }
+
+    void ShowFailureToPerson(std::string_view reason, bool started)
+    {
+        const std::string text = s_Launch.Name + (started ? " has to close." : " could not start.") + "\n\n" + std::string(reason);
+        if (s_Launch.FallbackSmoke)
+        {
+            // A test must not open the window, so it checks the decision and the text.
+            std::string line = text;
+            std::replace(line.begin(), line.end(), '\n', '|');
+            Log::Info("FailureMessageV1 decision=show title=", s_Launch.Name, " text=", line);
+            return;
+        }
+        if (s_Launch.Unattended)
+            return;
+#if defined(GE_PLATFORM_WINDOWS)
+        const auto widen = [](const std::string& value)
+        {
+            const int size = static_cast<int>(value.size());
+            std::wstring wide(static_cast<size_t>(MultiByteToWideChar(CP_UTF8, 0, value.data(), size, nullptr, 0)), L'\0');
+            MultiByteToWideChar(CP_UTF8, 0, value.data(), size, wide.data(), static_cast<int>(wide.size()));
+            return wide;
+        };
+        MessageBoxW(nullptr, widen(text).c_str(), widen(s_Launch.Name).c_str(), MB_OK | MB_ICONERROR | MB_SETFOREGROUND);
+#endif
     }
 
     void DestroyApplicationThenShutdownJobs(Application* application)
@@ -387,6 +455,7 @@ namespace Engine
         Log::Info("Running application: ", m_Specification.Name);
 
         auto lastFrameTime = std::chrono::steady_clock::now();
+        std::optional<FramePacingSmoke> pacingSmoke;
 
         while (m_Running && !m_Window->ShouldClose())
         {
@@ -416,6 +485,8 @@ namespace Engine
                         m_FramePacingAttachmentExecutablePath, m_FramePacingAttachmentQpcFrequency });
                 m_FramePacingBenchmarkStarted = true;
             }
+            if (!pacingSmoke && m_Specification.CommandLineArgs.HasFlag("--smooth-frametime-candidate-smoke"))
+                pacingSmoke.emplace(Renderer::GetFramePacingPolicy().SmoothTargetFramesPerSecond.value());
             const bool targetChangeSmoke = m_Specification.CommandLineArgs.HasFlag("--smooth-frametime-target-change-smoke");
             if (targetChangeSmoke && !m_SmoothFrametimeTargetChangeApplied && m_FrameIndex == 2)
             {
@@ -433,6 +504,11 @@ namespace Engine
                     " newTargetFps=", m_SmoothFrametimeNewTargetFramesPerSecond, " applicationFrame=", m_FrameIndex,
                     " firstControlPoint=next-valid-frame-boundary");
             }
+            // The smoke's own record of the target: the renderer's could ignore the change.
+            const double pacingSmokeTarget = m_SmoothFrametimeTargetChangeApplied ? m_SmoothFrametimeNewTargetFramesPerSecond
+                : pacingSmoke ? pacingSmoke->FirstTargetFramesPerSecond : 0.0;
+            if (pacingSmoke)
+                Renderer::SetScriptedFrameMilliseconds(pacingSmoke->NextFrameMilliseconds(pacingSmokeTarget));
             const FramePacingWaitResult preFramePacing = Renderer::WaitForInterFrameBeforeFrame();
             const auto now = std::chrono::steady_clock::now();
             const std::chrono::duration<float> delta = now - lastFrameTime;
@@ -566,7 +642,9 @@ namespace Engine
                     const bool expectedWorker = taskOptions.Mode == FrameTaskExecutionMode::Parallel;
                     if (!snapshot || !prepared || !sceneRasterPreparationEvent
                         || prepared->SnapshotFrameIndex != snapshot->FrameIndex
-                        || (expectedWorker && sceneRasterPreparationEvent->WorkerIndex == kInvalidJobWorkerIndex)
+                        // In parallel the caller may run it only as the graph's fallback for busy workers.
+                        || (expectedWorker && sceneRasterPreparationEvent->WorkerIndex == kInvalidJobWorkerIndex
+                            && !sceneRasterPreparationEvent->CallerFallback)
                         || (!expectedWorker && sceneRasterPreparationEvent->WorkerIndex != kInvalidJobWorkerIndex))
                     {
                         throw std::runtime_error("scene raster preparation smoke did not use the declared task lane or publish its immutable frame");
@@ -615,10 +693,19 @@ namespace Engine
                     layer->OnBackgroundUpdate();
             }
 
+            if (pacingSmoke && uiFrameActive)
+            {
+                const std::string problem = pacingSmoke->Check(Renderer::GetLastFrameTiming(), pacingSmokeTarget,
+                    Renderer::GetLastCompletedFrameTiming().GpuMilliseconds);
+                if (!problem.empty())
+                    throw std::runtime_error("Smooth Frametime candidate smoke, frame " + std::to_string(m_FrameIndex) + ": " + problem);
+            }
+
             if (const RendererFrameTiming& timing = Renderer::GetLastFrameTiming();
                 (m_Specification.CommandLineArgs.HasFlag("--frame-lifecycle-telemetry-smoke")
                     || m_Specification.CommandLineArgs.HasFlag("--smooth-frametime-candidate-smoke"))
                 && !m_FrameLifecycleTelemetrySmokeComplete
+                && (!pacingSmoke || pacingSmoke->IsComplete())
                 && Renderer::GetLastFrameTiming().HasGpuCompletionObservation
                 && (!targetChangeSmoke || (m_SmoothFrametimeTargetChangeApplied
                     && timing.FramePacingPolicy.SmoothTargetFramesPerSecond
@@ -630,14 +717,9 @@ namespace Engine
                 {
                     throw std::runtime_error("frame lifecycle telemetry smoke did not preserve the required trace/fallback contract");
                 }
-                const bool pacingSmoke = m_Specification.CommandLineArgs.HasFlag("--smooth-frametime-candidate-smoke");
-                bool intentionalWaitApplied = !pacingSmoke;
-                for (const RendererFrameWaitTiming& wait : timing.Waits)
-                    intentionalWaitApplied |= wait.Kind == RendererFrameWaitKind::IntentionalPacing && wait.Applied && wait.Milliseconds > 0.0;
-                const bool pacingWaitRequired = !targetChangeSmoke
-                    || timing.EffectiveLimitingSource == RendererEffectiveLimitingSource::RequestedTargetCadence;
-                if (pacingSmoke && pacingWaitRequired && !intentionalWaitApplied)
-                    throw std::runtime_error("Smooth Frametime candidate smoke did not observe a nonzero intentional wait");
+                if (pacingSmoke)
+                    Log::Info("SmoothFrametimeScriptedFramesV1 backend=", Renderer::GetActiveBackendName(),
+                        " candidate=", ToString(timing.FramePacingPolicy.Candidate), " ", pacingSmoke->Describe(), " result=pass");
                 Log::Info(pacingSmoke ? "SmoothFrametimeCandidateSmokeV1 backend=" : "FrameLifecycleTelemetryV1 backend=", Renderer::GetActiveBackendName(),
                     " frame=", timing.FrameIndex,
                     " phases=frame-start,input-sample,input-simulation,render-submission,present-begin,present-end",

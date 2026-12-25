@@ -156,6 +156,7 @@ namespace Engine
             case SceneDebugView::MaterialId: return "MaterialId";
             case SceneDebugView::GeometricNormal: return "GeometricNormal";
             case SceneDebugView::ShadowCaster: return "ShadowCaster";
+            case SceneDebugView::AmbientOcclusion: return "AmbientOcclusion";
         }
         return "Unknown";
     }
@@ -167,6 +168,7 @@ namespace Engine
         else if (value == "MaterialId") candidate = SceneDebugView::MaterialId;
         else if (value == "GeometricNormal") candidate = SceneDebugView::GeometricNormal;
         else if (value == "ShadowCaster") candidate = SceneDebugView::ShadowCaster;
+        else if (value == "AmbientOcclusion") candidate = SceneDebugView::AmbientOcclusion;
         else return false;
         outView = candidate;
         return true;
@@ -176,7 +178,7 @@ namespace Engine
         const SceneDebugVisualizationSettings& settings)
     {
         return static_cast<u32>(settings.View)
-            <= static_cast<u32>(SceneDebugView::ShadowCaster);
+            <= static_cast<u32>(SceneDebugView::AmbientOcclusion);
     }
 
     float SceneDebugInverseViewDepth(float ndcDepth, float depthScale,

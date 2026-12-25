@@ -778,7 +778,7 @@ def _parse_receipt(text: str, request_id: str, session_id: str,
                   for token in tokens[5:])]
 
     def parse_debug_visualization(tokens: list[str], label: str) -> list[object]:
-        if tokens[0] not in ("Lit", "MaterialId", "GeometricNormal", "ShadowCaster"):
+        if tokens[0] not in ("Lit", "MaterialId", "GeometricNormal", "ShadowCaster", "AmbientOcclusion"):
             raise ControlError(f"invalid {label} debug view")
         return [tokens[0], _parse_bool(tokens[1], f"{label} selected bounds")]
 
@@ -944,7 +944,7 @@ def _build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--control-dir", required=True, type=Path)
     parser.add_argument("--expected-project", required=True, type=Path)
     parser.add_argument("--request-id", required=True)
-    parser.add_argument("--timeout-seconds", type=float, default=5.0)
+    parser.add_argument("--timeout-seconds", type=float, default=30.0)
     subcommands = parser.add_subparsers(dest="command", required=True)
     for name in ("inspect", "set"):
         action = subcommands.add_parser(name)
@@ -981,10 +981,10 @@ def _build_parser() -> argparse.ArgumentParser:
     action = subcommands.add_parser("set-scene-debug-visualization")
     action.add_argument("--expected-selected-entity-id", required=True, type=int)
     action.add_argument("--expected-view", required=True,
-                        choices=("Lit", "MaterialId", "GeometricNormal", "ShadowCaster"))
+                        choices=("Lit", "MaterialId", "GeometricNormal", "ShadowCaster", "AmbientOcclusion"))
     action.add_argument("--expected-selected-bounds", required=True, choices=("yes", "no"))
     action.add_argument("--new-view", required=True,
-                        choices=("Lit", "MaterialId", "GeometricNormal", "ShadowCaster"))
+                        choices=("Lit", "MaterialId", "GeometricNormal", "ShadowCaster", "AmbientOcclusion"))
     action.add_argument("--new-selected-bounds", required=True, choices=("yes", "no"))
     action = subcommands.add_parser("set-mesh-renderer-flags")
     action.add_argument("--entity-id", required=True, type=int)

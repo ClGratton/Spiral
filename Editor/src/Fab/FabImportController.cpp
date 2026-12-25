@@ -618,7 +618,6 @@ namespace Fab
                 summary.MaterialName += (slot == 0 ? "" : ", ") + prepared.Materials[slot].Name;
             if (prepared.Materials.size() > kNamedMaterials)
                 summary.MaterialName += ", ...";
-            summary.MaterialNote = Engine::DescribeBlendDrawnOpaque(prepared.Materials);
             for (const std::string& notice : prepared.Notices)
                 summary.MaterialNote += (summary.MaterialNote.empty() ? "" : "\n") + notice;
             for (const Engine::TextureArtifact& texture : prepared.Textures)
@@ -659,16 +658,6 @@ namespace Fab
             if (!Engine::PrepareFabStagingRoot(job.CookStagingRoot, error)
                 || !Engine::FabStagingDirectory::Create(job.CookStagingRoot, "cook", job.CookDirectory, error))
                 return Failed(FabImportError::StagingFailed, "cook staging: " + error);
-
-#if defined(_WIN32)
-            // Most Windows file APIs stop at 259 characters, and the published paths are shorter than the
-            // staged ones, so refuse here instead of failing halfway through the cook.
-            constexpr size_t longestArtifact = std::string_view("/fab/").size() + 64
-                + std::string_view("/textures/18446744073709551615.rgba-fallback.spiraltexture").size();
-            if (job.CookDirectory.GetPath().native().size() + longestArtifact > 259)
-                return Failed(FabImportError::StagingFailed,
-                    "the project folder path is too long for Windows; move the project to a shorter path");
-#endif
 
             Engine::FabGltfStageOptions stageOptions;
             stageOptions.IsCancelled = isCancelled;

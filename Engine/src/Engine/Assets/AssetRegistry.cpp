@@ -379,7 +379,7 @@ namespace Engine
         m_CookedArtifactBasePath.clear();
     }
 
-    bool AssetRegistry::SaveToFile(const std::filesystem::path& path) const
+    bool AssetRegistry::WriteText(std::string& outText, const std::filesystem::path& path) const
     {
         std::vector<AssetMetadata> sortedAssets;
         sortedAssets.reserve(m_Assets.size());
@@ -400,17 +400,6 @@ namespace Engine
             return left.Handle < right.Handle;
         });
 
-        std::error_code error;
-        const std::filesystem::path parent = path.parent_path();
-        if (!parent.empty())
-            std::filesystem::create_directories(parent, error);
-
-        if (error)
-        {
-            Log::Error("Could not create asset registry directory: ", PathToUtf8(parent), " (", error.message(), ")");
-            return false;
-        }
-
         std::ostringstream output;
         output.imbue(std::locale::classic());
         output << "SpiralAssetRegistry " << kAssetRegistryFormatVersion << '\n';
@@ -424,8 +413,19 @@ namespace Engine
                 << ' ' << std::quoted(metadata.CookedRoot) << '\n';
         }
 
+        if (!output)
+            return false;
+        outText = output.str();
+        return true;
+    }
+
+    bool AssetRegistry::SaveToFile(const std::filesystem::path& path) const
+    {
+        std::string text;
+        if (!WriteText(text, path))
+            return false;
         std::string writeError;
-        if (!output || !WriteFileAtomically(path, output.str(), writeError))
+        if (!WriteFileAtomically(path, text, writeError))
         {
             Log::Error("Could not atomically save asset registry: ", PathToUtf8(path), " (", writeError, ")");
             return false;
@@ -436,6 +436,18 @@ namespace Engine
     bool AssetRegistry::LoadFromFile(const std::filesystem::path& path)
     {
         std::error_code pathError;
+        std::ifstream input = OpenAtomicallyReplacedFile(std::filesystem::absolute(path, pathError).lexically_normal());
+        if (pathError || !input)
+        {
+            Log::Error("Could not open asset registry for reading: ", PathToUtf8(path));
+            return false;
+        }
+        return ReadText(input, path);
+    }
+
+    bool AssetRegistry::ReadText(std::istream& input, const std::filesystem::path& path)
+    {
+        std::error_code pathError;
         const std::filesystem::path absolutePath = std::filesystem::absolute(path, pathError).lexically_normal();
         if (pathError || absolutePath.empty() || !absolutePath.is_absolute())
         {
@@ -443,13 +455,6 @@ namespace Engine
             return false;
         }
         const std::filesystem::path loadedArtifactBase = absolutePath.parent_path();
-
-        std::ifstream input(absolutePath);
-        if (!input)
-        {
-            Log::Error("Could not open asset registry for reading: ", PathToUtf8(path));
-            return false;
-        }
 
         std::string headerLine;
         if (!std::getline(input, headerLine))

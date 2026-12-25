@@ -4,6 +4,7 @@
 #include "Engine/Math/Math.h"
 
 #include <filesystem>
+#include <iosfwd>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -109,6 +110,11 @@ namespace Engine
         Math::Vec3 EmissiveColor = { 0.0f, 0.0f, 0.0f };
         float EmissiveStrength = 0.0f;
         float AlphaCutoff = 0.5f;
+        // Blend only: how much of the surface is there at all, as glTF's alpha. Reflections fade with it.
+        float Opacity = 1.0f;
+        // Share of the light that enters a non-metal and passes through, as KHR_materials_transmission.
+        // Reflections keep their full strength. Any alpha mode; unlit materials ignore it.
+        float Transmission = 0.0f;
 
         float DiffuseFresnelIntensity = 1.0f;
         float RetroreflectionIntensity = 1.0f;
@@ -127,15 +133,17 @@ namespace Engine
 
         bool SaveToFile(const std::filesystem::path& path) const;
         static bool LoadFromFile(const std::filesystem::path& path, MaterialAsset& outMaterial);
+        // The file format without the file.
+        bool WriteText(std::string& outText) const;
+        static bool ReadText(std::istream& input, MaterialAsset& outMaterial);
     };
 
     // Shared authoring/publication gate. This rejects invalid enum values and
     // every non-finite or out-of-domain numeric field without changing the asset.
     bool IsValidMaterialAssetValues(const MaterialAsset& material);
 
-    // Names the Blend materials in one sentence for the user; empty when there are none.
-    // shortcut: the renderer draws Blend as opaque; drop this when it can blend.
-    std::string DescribeBlendDrawnOpaque(const std::vector<MaterialAsset>& materials);
+    // What is behind the surface shows through, so it is drawn after everything opaque and casts no shadow.
+    bool IsTransparentMaterial(const MaterialAsset& material);
 
     class MaterialLibrary
     {

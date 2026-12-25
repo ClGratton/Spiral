@@ -39,7 +39,8 @@ namespace Engine::RHI
         R32G32B32A32Float,
         R32Uint,
         D24UnormS8Uint,
-        D32Float
+        D32Float,
+        R16G16Float
     };
 
     enum class QueueType
@@ -107,6 +108,7 @@ namespace Engine::RHI
             case Format::R11G11B10Float: return "R11G11B10_FLOAT";
             case Format::R16G16B16A16Float: return "RGBA16_FLOAT";
             case Format::R32G32Float: return "RG32_FLOAT";
+            case Format::R16G16Float: return "RG16_FLOAT";
             case Format::R32G32B32Float: return "RGB32_FLOAT";
             case Format::R32G32B32A32Float: return "RGBA32_FLOAT";
             case Format::R32Uint: return "R32_UINT";

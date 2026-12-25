@@ -116,19 +116,33 @@ foreach ($Candidate in @("inter-frame", "submission-gate")) {
     $CandidateMarker = if ($Candidate -eq "inter-frame") { "InterFrame" } else { "SubmissionGate" }
     if (($PacingLog -notmatch "SmoothFrametimeCandidateSmokeV1 backend=NVRHI Vulkan") -or ($PacingLog -notmatch "candidate=$CandidateMarker")) { throw "Vulkan pacing smoke did not emit candidate telemetry for $Candidate." }
     if ($Candidate -eq "submission-gate" -and $PacingLog -notmatch "SmoothFrametimeNativeV1 backend=Vulkan candidate=SubmissionGate control=pre-vkQueueSubmit") { throw "Vulkan submission-gate smoke did not prove the pre-submit seam." }
+    # The Editor decides how long each frame took and checks every wait; see FramePacingSmoke.h.
+    if ($PacingLog -notmatch "SmoothFrametimeScriptedFramesV1 backend=NVRHI Vulkan candidate=$CandidateMarker waited=4 late=1 onTime=\d+ .+ result=pass") { throw "Vulkan pacing smoke did not check its scripted frames for $Candidate." }
+    if ($Candidate -eq "submission-gate" -and ($PacingLog -notmatch "releaseToSubmitMs=\d" -or $PacingLog -match "releaseToSubmitMs=-")) { throw "Vulkan submission gate waited after the native submit." }
 }
 
-foreach ($TargetChange in @(@{ Name = "below"; NewTarget = 10 }, @{ Name = "above"; NewTarget = 1000 })) {
+foreach ($TargetChange in @(@{ Name = "below"; NewTarget = 2; Frames = "waited=4 late=1" }, @{ Name = "above"; NewTarget = 1000; Frames = "waited=1 late=4" })) {
     $ChangeResult = Invoke-VulkanSmoke -FilePath $Executable -Arguments @("--vulkan-render-smoke", "--smooth-frametime-candidate-smoke", "--smooth-frametime-target-change-smoke", "--smooth-frametime-candidate=inter-frame", "--smooth-frametime-target-fps=5", "--smooth-frametime-target-change-fps=$($TargetChange.NewTarget)") -Label "Vulkan Smooth Frametime target change $($TargetChange.Name)" -TimeoutSeconds $ChildTimeoutSeconds
     if ($ChangeResult.TimedOut -or $ChangeResult.ExitCode -ne 0) { throw "Vulkan Smooth Frametime target-change $($TargetChange.Name) smoke failed." }
     $ChangeLog = $ChangeResult.Output -join "`n"
     if (($ChangeLog -notmatch "SmoothFrametimeTargetChangeV1 state=published oldTargetFps=5") -or ($ChangeLog -notmatch "newTargetFps=$($TargetChange.NewTarget).+firstControlPoint=next-valid-frame-boundary") -or ($ChangeLog -notmatch "targetChange=applied.+newTargetFps=$($TargetChange.NewTarget)")) { throw "Vulkan target-change smoke did not prove the live policy transition for $($TargetChange.Name)." }
+    if ($ChangeLog -notmatch "SmoothFrametimeScriptedFramesV1 backend=NVRHI Vulkan candidate=InterFrame $($TargetChange.Frames) onTime=(\d+) .+ result=pass") { throw "Vulkan target-change smoke did not check its scripted frames for $($TargetChange.Name)." }
     if ($TargetChange.Name -eq "below") {
-        if ($ChangeLog -notmatch "frame=(\d+).+effectiveLimiter=RequestedTargetCadence.+limitingSourceFrame=\1") { throw "Vulkan below-target smoke did not report an InterFrame requested-cadence source on its terminal cadence frame." }
+        # The Editor requires RequestedTargetCadence for the scripted times of every frame, and for the real times of those that arrived on time.
+        if ($Matches[1] -eq "0") { Write-Host "Vulkan: this computer was too slow to deliver a frame on time, so the limiter was checked with the scripted times only." }
     } else {
         $Match = [regex]::Match($ChangeLog, "frame=(\d+).+effectiveLimiter=(CpuActiveWork|GpuWork|VulkanFifoPresent|Unresolved).+limitingSourceFrame=(\d+|unavailable)")
         if (!$Match.Success -or $ChangeLog -match "effectiveLimiter=RequestedTargetCadence" -or ($Match.Groups[2].Value -eq "Unresolved" -and $Match.Groups[3].Value -ne "unavailable") -or ($Match.Groups[2].Value -ne "Unresolved" -and [UInt64]$Match.Groups[3].Value -ne ([UInt64]$Match.Groups[1].Value - 1))) { throw "Vulkan above-target smoke did not report a source-qualified non-target result aligned to its cadence interval." }
     }
+}
+
+# Every see-through frame of this run is also compared with the direct reference recording.
+$TransparencyResult = Invoke-VulkanSmoke -FilePath $Executable -Arguments @($NewProject, "--vulkan-render-smoke", "--scene-transparency-smoke", "--scene-viewport-render-graph-smoke") -Label "Editor Vulkan transparency smoke" -TimeoutSeconds $ChildTimeoutSeconds
+$TransparencyLog = $TransparencyResult.Output -join "`n"
+if ($TransparencyResult.TimedOut -or $TransparencyResult.ExitCode -ne 0 `
+    -or $TransparencyLog -notmatch 'SceneTransparencyReadbackV1 backend=Vulkan settings=msaa4-cmaa2,fxaa,none oracle=hand-computed-and-opaque-renders result=pass' `
+    -or $TransparencyLog -notmatch 'SceneViewportRenderGraphV1 backend=Vulkan .+raster,transparency,tone-map,.+comparator=exact-byte-pass') {
+    throw "Vulkan transparency smoke failed with exit code $($TransparencyResult.ExitCode)."
 }
 
 $InlineRecordingResult = Invoke-VulkanSmoke -FilePath $Executable -Arguments @($NewProject, "--vulkan-render-smoke", "--scene-raster-preparation-smoke", "--scene-viewport-render-graph-smoke", "--frame-task-single-thread") -Label "Editor Vulkan inline recording smoke" -TimeoutSeconds $ChildTimeoutSeconds
@@ -187,7 +201,8 @@ $RequiredMarkers = @(
     "receiverExclusions=deferred graphLabel=Scene-Primary-Directional-Shadow-Map result=pass"
     "SceneSkyAtmosphereV1 backend=Vulkan model=Hillaire2020"
     "skyDome=procedural-fullscreen diffuseIrradiance=first-order-zonal graphLabel=Scene-Sky-Atmosphere result=pass"
-    "SceneViewportRenderGraphV1 backend=Vulkan passes=8 labels=light-payload-copy,primary-directional-shadow-map,clear,sky-atmosphere,raster,tone-map,spatial-antialiasing,output-handoff execution=pass reference=direct comparator=exact-byte-pass"
+    "SceneViewportRenderGraphV1 backend=Vulkan passes=8 labels=light-payload-copy,primary-directional-shadow-map,clear,sky-atmosphere,raster,tone-map,spatial-antialiasing,output-handoff execution=pass reference=direct comparator=exact-byte-pass",
+    "SceneViewportRenderGraphV1 backend=Vulkan passes=13 labels=light-payload-copy,primary-directional-shadow-map,ambient-occlusion-geometry,ambient-occlusion,ambient-occlusion-denoise,clear,sky-atmosphere,raster,exposure-metering,tone-map,spatial-antialiasing,debug-overlay,output-handoff execution=pass reference=direct comparator=exact-byte-pass"
     "SceneColorPipelineV2 backend=Vulkan sceneLinear=pre-exposed-finite-RGBA16F exposurePlacement=before-storage toneMapExposure=none finiteClamp=65504 manualExposureEV100=13"
     "ScenePreExposedHdrV1 backend=Vulkan placement=before-RGBA16F scale=exp2-negative-EV toneMapExposure=none finiteClamp=65504 hdrEV2=exact-half doubleApplication=rejected finiteEverywhere=pass singleApplication=pass result=pass"
     "SceneExposureControlV1 backend=Vulkan ev100=-2,0,+2 graph=exact-byte-pass monotonic=pass constants=immutable-retained-cached"
@@ -203,6 +218,7 @@ $RequiredMarkers = @(
     "SceneMaterialTextureShaderReadbackV1 backend=Vulkan roles=exact-pass colorSpace=sRGB-linear-pass samplers=declared-pass mip1=pass missing=semantic-defaults-pass invalid=error-resource-pass retention=exact-token-pass result=pass"
     "SceneNormalMapReadbackV1 backend=Vulkan cases=13 oracle=positions-and-uvs result=pass",
     "SceneReliefReadbackV1 backend=Vulkan cases=6 reference=modelled-dome result=pass",
+    "SceneAmbientOcclusionReadbackV1 backend=Vulkan scenes=5 reference=cpu-ray-traced result=pass",
     "SceneExposureReadbackV1 backend=Vulkan samples=4,1 flats=7"
     "exposureMode=Automatic"
     "SceneMaterialSlotReadbackV1 backend=Vulkan mesh=one materials=opaque,cut-out,two-sided-mapped result=pass"
@@ -261,12 +277,12 @@ $TimestampScopeMatches = [regex]::Matches($JoinedLog, 'RenderGraphTimestampScope
 if ($TimestampScopeMatches.Count -lt 2) {
     throw "Vulkan render smoke did not prove completion-gated raw timestamp scopes across consecutive frames."
 }
-$GpuTimingMatches = [regex]::Matches($JoinedLog, 'RendererGpuTimingV1 backend=NVRHI Vulkan frame=\d+ passes=10 wholeMs=[0-9]+(?:\.[0-9]+)? status=Ready capability=GpuTimestamps result=pass')
+$GpuTimingMatches = [regex]::Matches($JoinedLog, 'RendererGpuTimingV1 backend=NVRHI Vulkan frame=\d+ passes=13 wholeMs=[0-9]+(?:\.[0-9]+)? status=Ready capability=GpuTimestamps result=pass')
 if ($GpuTimingMatches.Count -lt 1) {
     throw "Vulkan render smoke did not publish exact-frame GPU durations and promote the exercised capability path."
 }
 $InlineRecordingJoinedLog = $InlineRecordingLog -join "`n"
-if (($InlineRecordingJoinedLog -notmatch 'SceneRasterPreparationV1 mode=single-thread task=Frame.PrepareSceneRaster worker=caller') -or ($InlineRecordingJoinedLog -notmatch 'RenderGraphRecordingV1 backend=Vulkan mode=inline workerPasses=2 overlap=no submitted=10 result=pass') -or ($InlineRecordingJoinedLog -notmatch 'SceneViewportRenderGraphV1 backend=Vulkan passes=10 labels=light-payload-copy,primary-directional-shadow-map,clear,sky-atmosphere,raster,exposure-metering,tone-map,spatial-antialiasing,debug-overlay,output-handoff execution=pass reference=direct comparator=exact-byte-pass') -or ($InlineRecordingJoinedLog -notmatch 'ProductionRenderGraphRetirementV1 backend=Vulkan frame=\d+ passes=10 cpuWaitBetween=no pending=\d+ result=pass')) {
+if (($InlineRecordingJoinedLog -notmatch 'SceneRasterPreparationV1 mode=single-thread task=Frame.PrepareSceneRaster worker=caller') -or ($InlineRecordingJoinedLog -notmatch 'RenderGraphRecordingV1 backend=Vulkan mode=inline workerPasses=2 overlap=no submitted=13 result=pass') -or ($InlineRecordingJoinedLog -notmatch 'SceneViewportRenderGraphV1 backend=Vulkan passes=13 labels=light-payload-copy,primary-directional-shadow-map,ambient-occlusion-geometry,ambient-occlusion,ambient-occlusion-denoise,clear,sky-atmosphere,raster,exposure-metering,tone-map,spatial-antialiasing,debug-overlay,output-handoff execution=pass reference=direct comparator=exact-byte-pass') -or ($InlineRecordingJoinedLog -notmatch 'ProductionRenderGraphRetirementV1 backend=Vulkan frame=\d+ passes=13 cpuWaitBetween=no pending=\d+ result=pass')) {
     throw "Vulkan inline recording smoke did not preserve the deterministic recording and exact-byte viewport markers."
 }
 if ($JoinedLog -notmatch 'RHICompletionSmokeV1 backend=Vulkan, tokenValidation=pass, query=nonblocking-(incomplete|complete), wait=pass, reuse=pass, result=pass') {
@@ -306,6 +322,11 @@ Assert-SceneAntialiasing $Executable "vulkan" (Join-Path $Root "output/captures/
     param($FilePath, $Arguments, $Label, $Timeout)
     Invoke-VulkanSmoke -FilePath $FilePath -Arguments $Arguments -Label $Label -TimeoutSeconds $Timeout
 }
+. (Join-Path $PSScriptRoot "TestSupport/SceneAmbientOcclusion.ps1")
+Assert-SceneAmbientOcclusion $Executable "vulkan" (Join-Path $Root "output/captures/editor-viewport.bmp") $ChildTimeoutSeconds {
+    param($FilePath, $Arguments, $Label, $Timeout)
+    Invoke-VulkanSmoke -FilePath $FilePath -Arguments $Arguments -Label $Label -TimeoutSeconds $Timeout
+}
 . (Join-Path $PSScriptRoot "TestSupport/SceneEnvironment.ps1")
 Assert-SceneEnvironment $Executable "vulkan" (Join-Path $Root "output/captures/editor-viewport.bmp") $ChildTimeoutSeconds {
     param($FilePath, $Arguments, $Label, $Timeout)
@@ -317,3 +338,5 @@ Write-Host "Vulkan render smoke passed: $Configuration ($Action)"
     Restore-VulkanValidation
     Restore-EditorState $Root
 }
+
+& (Join-Path $PSScriptRoot "TestRendererStartFailure.ps1") -Configuration $Configuration -Action $Action -Backend Vulkan -ChildTimeoutSeconds $ChildTimeoutSeconds

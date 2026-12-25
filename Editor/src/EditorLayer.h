@@ -9,6 +9,7 @@
 #include "History/EditGesture.h"
 #include "History/HistoryNaming.h"
 #include "History/HistoryStore.h"
+#include "RecoveryCopy.h"
 #include "UnsavedChanges.h"
 
 #include <Engine.h>
@@ -16,11 +17,13 @@
 #include <algorithm>
 #include <array>
 #include <chrono>
+#include <ctime>
 #include <filesystem>
 #include <functional>
 #include <memory>
 #include <optional>
 #include <string>
+#include <thread>
 #include <vector>
 
 struct ImVec2;
@@ -44,6 +47,9 @@ public:
     void OnBackgroundUpdate() override;
     void OnEvent(Engine::Event& event) override;
 
+    // Empty when the time is not valid. `format` is for strftime.
+    static std::string FormatLocalTime(std::time_t time, const char* format);
+
 private:
     // The whole project state one undo snapshot holds (see EditorHistoryState.h).
     using HistoryState = EditorHistoryState;
@@ -64,6 +70,7 @@ private:
     };
 
     void DrawDockspace();
+    void DrawStartFallbackNotice();
     void DrawMainMenuBar();
     void BuildDefaultDockLayout(unsigned int dockspaceId, const ImVec2& dockspaceSize);
     void DrawSceneHierarchyPanel();
@@ -122,6 +129,7 @@ private:
         const EditorMaterialControlRequest& request, EditorMaterialControlTransaction transaction);
     void RunEditorViewportPickingHelperSmokeAfterDrain();
     void RunViewportClickSmoke();
+    void RunExposureCutSmoke();
     // Draws the dockspace and every EditorLayer panel through frames of a private,
     // headless ImGui context so ImGui's own stack, ID, and window assertions cover the
     // close-button, hidden-panel, and selection code. Returns true while it owns the UI phase.
@@ -144,6 +152,7 @@ private:
     void PublishColorPipelineSettings();
     void PublishSceneRenderingSettings();
     void DrawSceneRenderingSettings();
+    bool ChangeProjectSceneRenderingSettings(const Engine::SceneRenderingSettings& settings);
     bool ApplyProjectSceneRenderingSettings(const Engine::SceneRenderingSettings& settings,
         EditorHistory::EditProperty property);
     Engine::EntityId GetSceneDebugSelectedEntityId() const;
@@ -232,7 +241,110 @@ private:
     bool m_OpenUnsavedPrompt = false;
     std::string m_UnsavedPromptError;
     bool m_UnsavedPromptPreview = false;
+    bool m_StartFallbackNoticeClosed = false;
     std::string m_UnreadableProjectPath;
+    std::string m_UnreadableReason;
+    bool m_OpenUnreadablePrompt = false;
+    void MarkProjectUnreadable();
+    void DrawUnreadableProjectDialog();
+
+    // ---- Save Project As (EditorLayerSaveAs.cpp) ----
+    // One change of the project's name and place, and where it puts asset files.
+    struct ProjectMove
+    {
+        std::filesystem::path Root;
+        std::filesystem::path AssetsRoot;
+        std::filesystem::path NewAssets;
+        bool RelativeToManifest = false;
+    };
+    static std::string SanitizeProjectFileStem(std::string_view name);
+    static std::string MovedAssetPath(const ProjectMove& move, const Engine::AssetMetadata& asset);
+    void ApplyProjectMoves(Engine::AssetRegistry& registry, size_t firstMove) const;
+    bool SaveProjectAs(const std::string& name, const std::filesystem::path& location, std::string& error);
+    void OpenSaveAsDialog(ProjectAction after);
+    void DrawSaveAsDialog();
+    void PollSaveAs();
+    void WaitForSaveAsThread();
+    // SaveProjectAs in two halves, so that the dialog's frames go on while files are copied.
+    struct SaveAsJob;
+    struct SaveAsListing;
+    bool StartSaveAs(const std::string& name, const std::filesystem::path& location, std::string& error);
+    std::optional<bool> FinishSaveAs(std::string& error);
+    void DrawSaveAsProgress();
+    void CancelSaveAs();
+    void ShowSaveAsError(const std::string& problem);
+    // Files copied and to copy.
+    std::pair<std::uint64_t, std::uint64_t> SaveAsFiles() const;
+    // Set while a copy runs: nothing may change the project then.
+    std::shared_ptr<SaveAsJob> m_SaveAs;
+    std::shared_ptr<SaveAsListing> m_SaveAsListing;
+    bool m_CloseAfterSaveAs = false;
+    bool m_HoldSaveAs = false; // tests: the copy waits half way
+    std::filesystem::path m_SaveAsRelease; // tests: until this file exists
+    bool m_CloseSaveAsDialog = false;
+    std::jthread m_PartialCopySweep; // removes what ended Editors left of a Save As
+    std::filesystem::path ResolveAssetSource(std::string_view path) const;
+    // Save, or Save As when the project's own file cannot be read.
+    void SaveProjectFromMenu();
+    std::vector<ProjectMove> m_ProjectMoves;
+    ProjectAction m_AfterSaveAs = ProjectAction::None;
+    bool m_ShowSaveAsDialog = false;
+    std::string m_SaveAsError;
+    std::string m_SaveAsSummary;
+    std::array<char, 128> m_SaveAsName {};
+    std::array<char, Engine::kMaximumProjectManifestPathBytes + 1> m_SaveAsLocation {};
+
+    // ---- Recovery copy (EditorLayerRecovery.cpp) ----
+    static std::filesystem::path UserDataFolder();
+    std::filesystem::path RecoveryProjectPath() const;
+    void InitializeRecovery(const Engine::ApplicationCommandLineArgs& args);
+    // Looks for copies an ended Editor left for the open project, and asks.
+    void OfferRecovery();
+    bool IsEditInProgress() const;
+    EditorRecovery::Content MakeRecoveryContent();
+    void UpdateRecovery();
+    void ShutdownRecovery();
+    void RemoveRecoveredCopies();
+    void RemoveUnusedImports();
+    bool RestoreRecoveryCopy(const EditorRecovery::Copy& copy, std::string& error);
+    void DrawRecoveryDialog();
+    void DrawEditorPreferences();
+    void RunRecoverySmoke();
+    void RunRecoveryTestFrame();
+    void RunSaveAsTest(const std::filesystem::path& location);
+    void RunSaveAsProcessTest();
+    // False in a run nobody watches: no question, no recovery copy.
+    bool m_AttendedRun = false;
+    Engine::u32 m_RecoveryIntervalSeconds = 5;
+    std::vector<EditorRecovery::Copy> m_RecoveryCopies;
+    size_t m_RecoveryChoice = 0;
+    bool m_OpenRecoveryPrompt = false;
+    std::string m_RecoveryQuestionError;
+    // Copies that were recovered: they go once a newer copy or a save holds the work.
+    std::vector<std::filesystem::path> m_RecoveredFiles;
+    EditorUnsaved::ProjectMark m_RecoveryMark;
+    std::filesystem::path m_RecoveryPath;
+    std::string m_RecoveryPathSource;
+    size_t m_RecoveryGestureUpdates = 0;
+    std::chrono::steady_clock::time_point m_RecoveryStarted {};
+    bool m_RecoveryPending = false;
+    bool m_RecoveryNow = false;
+    bool m_RecoveryWritten = false;
+    bool m_DiscardOnExit = false;
+    std::string m_RecoveryError;
+    EditorRecovery::WriteResult m_RecoveryLast;
+    std::time_t m_RecoveryLastTime = 0;
+    double m_RecoveryMainThreadMilliseconds = 0.0;
+    std::shared_ptr<const EditorHistoryState> m_RecoveryBase;
+    Engine::u64 m_RecoveryBaseRevision = 0;
+    std::string m_RecoveryTest;
+    Engine::u64 m_RecoveryTestEdits = 0;
+    int m_RecoveryTestStep = 0;
+    double m_RecoveryTestBusyFrame = 0.0;
+    double m_RecoveryTestIdleFrame = 0.0;
+    std::chrono::steady_clock::time_point m_RecoveryTestFrame {};
+    EditorRecovery::Store m_Recovery;
+    EditorRecovery::Store m_WaitingCopies; // unattended runs: what others left, only read
     bool m_CloseSmokeRequested = false;
     int m_CloseSmokeFrame = 0;
     Engine::u64 m_CloseSmokeRevision = 0;
@@ -315,6 +427,7 @@ private:
     // 7,000-line EditorLayer.cpp only carries the hook calls.
     void RefreshProjectLocation();
     std::filesystem::path ResolveProjectPath(std::string_view path, bool searchLegacyRoots) const;
+    std::filesystem::path ResolveMaterialForSave(std::string_view path) const;
     bool OpenCommandLineProject(const Engine::ApplicationCommandLineArgs& args);
     void InitializeFabIntegration();
     void ShutdownFabIntegration();
@@ -471,7 +584,6 @@ private:
     std::string m_ScenePath = "output/scenes/sample.spiral";
     std::string m_AssetRegistryPath = "output/assets/sample.assets";
     std::string m_AssetWatchSmokePath = "output/assets/watch-smoke.mesh";
-    std::string m_GltfImportSmokePath = "output/assets/gltf-smoke/triangle.gltf";
     std::string m_MaterialAssetSmokePath = "output/assets/material-smoke.spiralmat";
     std::array<std::string, 3> m_SceneOriginRasterCapturePaths = {
         "output/captures/scene-origin-a.bmp",
@@ -481,11 +593,13 @@ private:
     Engine::AssetRegistry m_AssetRegistry;
     Engine::AssetWatcher m_AssetWatcher;
     Engine::GltfImportResult m_LastGltfImport;
+    // The imported files that this Editor may still go back to; they stay on disk meanwhile.
+    std::vector<Engine::NativeFile> m_HeldImports;
     Engine::MaterialLibrary m_MaterialLibrary;
     Engine::FramePacingPolicy m_ProjectFramePacingPolicy;
     Engine::PresentationPolicy m_ProjectPresentationPolicy = Engine::PresentationPolicy::Synchronized;
     Engine::RendererColorPipelineSettings m_ProjectColorPipelineSettings = Engine::NewProjectColorPipelineSettings();
-    Engine::SceneRenderingSettings m_ProjectSceneRendering;
+    Engine::SceneRenderingSettings m_ProjectSceneRendering = Engine::NewProjectSceneRenderingSettings();
     // Command-line policy is session-only; project serialization always keeps
     // the project-owned request intact.
     std::optional<Engine::PresentationPolicy> m_RuntimePresentationPolicyOverride;
@@ -545,9 +659,9 @@ private:
     Engine::AssetType m_AssetBrowserTypeFilter = Engine::AssetType::Unknown;
     std::array<char, 128> m_AssetBrowserFilter {};
     std::array<char, 128> m_HierarchyFilter {};
-    std::array<char, 512> m_GltfImportPath {};
+    std::array<char, Engine::kMaximumProjectManifestPathBytes + 1> m_GltfImportPath {};
     std::array<char, 128> m_NewProjectName { 'U', 'n', 't', 'i', 't', 'l', 'e', 'd' };
-    std::array<char, 512> m_NewProjectParentPath { 'o', 'u', 't', 'p', 'u', 't', '/', 'p', 'r', 'o', 'j', 'e', 'c', 't', 's' };
+    std::array<char, Engine::kMaximumProjectManifestPathBytes + 1> m_NewProjectParentPath { 'o', 'u', 't', 'p', 'u', 't', '/', 'p', 'r', 'o', 'j', 'e', 'c', 't', 's' };
     std::vector<std::string> m_ConsoleLines;
     EditorMaterialControlMailbox m_EditorMaterialControl;
     Engine::AssetHandle m_EditorMaterialControlSmokeMaterial = Engine::kInvalidAssetHandle;

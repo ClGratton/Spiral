@@ -2,9 +2,13 @@ cbuffer ToneMapConstants : register(b0)
 {
     // x = nonzero for diagnostic colors, which must not be averaged at edges
     // (exposure is applied before RGBA16F storage),
-    // y = paper-white scale,
+    // y = paper-white scale, times the exposure correction of a view that waits for its
+    // first light (ExposureHistogram.hlsl),
     // z = post-tone-map saturation, w = post-tone-map contrast.
     float4 ExposureAndOutput;
+    // A picked background colour. While exposure is metered the scene holds light only, and its
+    // alpha says how much of this colour it covers. Otherwise zero.
+    float4 Background;
 };
 
 #if GE_SCENE_SAMPLE_COUNT > 1
@@ -77,10 +81,10 @@ float3 ApplyPostToneMapGrade(float3 displayLinear)
     return (saturated - 0.5f) * ExposureAndOutput.w + 0.5f;
 }
 
-float3 ToDisplayLinear(float3 hdr)
+float3 ToDisplayLinear(float4 hdr)
 {
-    const float3 displayLinear = saturate(
-        NeutralToneMap(max(hdr, 0.0f) * ExposureAndOutput.y));
+    const float3 displayLinear = saturate(NeutralToneMap(max(hdr.rgb, 0.0f) * ExposureAndOutput.y
+        + Background.rgb * (1.0f - saturate(hdr.a))));
     return saturate(ApplyPostToneMapGrade(displayLinear));
 }
 
@@ -90,16 +94,16 @@ float4 PSMain(VSOutput input) : SV_Target0
     // Tone map each sample before averaging: averaging HDR first lets one very
     // bright sample decide the whole pixel, which leaves that edge jagged.
     const int2 pixel = int2(input.Position.xy);
-    float3 graded = ToDisplayLinear(HdrScene.Load(pixel, 0).rgb);
+    float3 graded = ToDisplayLinear(HdrScene.Load(pixel, 0));
     if (ExposureAndOutput.x == 0.0f)
     {
         [unroll] for (int index = 1; index < GE_SCENE_SAMPLE_COUNT; ++index)
-            graded += ToDisplayLinear(HdrScene.Load(pixel, index).rgb);
+            graded += ToDisplayLinear(HdrScene.Load(pixel, index));
         graded /= (float)GE_SCENE_SAMPLE_COUNT;
     }
 #else
     const float3 graded = ToDisplayLinear(
-        HdrScene.SampleLevel(HdrSceneSampler, input.UV, 0.0f).rgb);
+        HdrScene.SampleLevel(HdrSceneSampler, input.UV, 0.0f));
 #endif
     return float4(LinearToSrgb(graded), 1.0f);
 }

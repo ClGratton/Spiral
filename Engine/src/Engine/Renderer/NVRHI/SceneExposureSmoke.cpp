@@ -30,17 +30,35 @@ namespace Engine
         };
         SceneExposurePass pass;
         const Scope<RHI::Buffer> readback = SceneExposurePass::CreateReadback(device);
-        const auto meter = [&](RHI::Texture& image, const RHI::ViewportClear* clear, SceneExposureHistogram& histogram)
+        const Scope<RHI::Buffer> firstLight = SceneExposurePass::CreateFirstLightUpload(device);
+        // The GPU's own exposure of a view that waits for its first light. The CPU meter
+        // is the oracle; the limits cut the daylight case off.
+        RendererColorPipelineSettings project;
+        project.AutomaticMinimumEV100 = -5.0;
+        project.AutomaticMaximumEV100 = 10.0;
+        project.ExposureCompensation = 0.75;
+        constexpr double blackEV100 = -2.5;
+        float shownEV100 = 0.0f;
+        const auto firstLightMatches = [&](const SceneExposureMeasurement& expected)
+        {
+            const double wanted = expected.Result == Kind::Light
+                ? std::clamp(expected.EV100, project.AutomaticMinimumEV100, project.AutomaticMaximumEV100)
+                    - project.ExposureCompensation : blackEV100;
+            return std::abs(shownEV100 - wanted) <= kToleranceStops;
+        };
+        const auto meter = [&](RHI::Texture& image, const RHI::ViewportClear* clear, double frameEV100, SceneExposureHistogram& histogram)
         {
             const Scope<RHI::CommandList> list =
                 device.CreateCommandList(RHI::QueueType::Graphics, "SceneExposureReadbackV1");
             return list && list->Begin()
+                && SceneExposurePass::Write(*firstLight, SceneExposurePass::MakeFirstLightConstants(project, frameEV100, blackEV100))
                 && (!clear || (list->BindViewportOutputs(image, nullptr)
                     && list->TransitionTexture(image, RHI::ResourceState::RenderTarget)
                     && list->ClearViewportOutputs(*clear)))
                 && list->TransitionTexture(image, RHI::ResourceState::ShaderResource)
-                && pass.Record(*list, image, *readback) && list->End()
-                && device.SubmitAndWait(*list) && SceneExposurePass::Read(*readback, histogram);
+                && pass.Record(*list, image, *readback) && pass.RecordFirstLight(*list, *firstLight, *readback) && list->End()
+                && device.SubmitAndWait(*list) && SceneExposurePass::Read(*readback, histogram)
+                && SceneExposurePass::ReadShownEV100(*readback, shownEV100);
         };
         const auto countOf = [](const SceneExposureHistogram& histogram)
         {
@@ -62,7 +80,7 @@ namespace Engine
         bool passed = true;
         for (const u32 samples : { 4u, 1u })
         {
-            if (!readback || !pass.Initialize(device, samples))
+            if (!readback || !firstLight || !pass.Initialize(device, samples))
                 return fail("pipelines");
             RHI::TextureDescription description;
             description.DebugName = "SceneExposureReadbackV1 Image";
@@ -80,28 +98,30 @@ namespace Engine
                 std::copy(flat.Stored.begin(), flat.Stored.end(), clear.Color);
                 clear.ClearDepth = false;
                 SceneExposureHistogram histogram;
-                if (!meter(*image, &clear, histogram))
+                if (!meter(*image, &clear, flat.FrameEV100, histogram))
                     return fail(flat.Name);
                 const SceneExposureMeasurement measured = MeterSceneExposure(histogram, flat.FrameEV100);
                 const u64 expectedCount = flat.Result == Kind::Nothing ? 0 : kReadPixels * 32;
                 const bool matches = measured.Result == flat.Result && countOf(histogram) == expectedCount
-                    && std::abs(measured.EV100 - flat.EV100) <= kToleranceStops;
+                    && std::abs(measured.EV100 - flat.EV100) <= kToleranceStops
+                    && firstLightMatches(measured);
                 Log::Info("SceneExposureCaseV1 backend=", backendName, " samples=", samples, " case=", flat.Name,
-                    " measuredEV100=", measured.EV100, " expectedEV100=", flat.EV100,
+                    " measuredEV100=", measured.EV100, " expectedEV100=", flat.EV100, " gpuShownEV100=", shownEV100,
                     " count=", countOf(histogram), matches ? " result=pass" : " result=fail");
                 passed &= matches;
             }
         }
 
-        // Stripes along x. Read columns are 0, 2, ..: 6 of 19 at 0.2, 12 at 0.8 and
-        // one invisible. The middle 80% of 18 holds 4.2 dark and 10.2 light parts.
+        // Stripes along x. Read columns are 0, 2, ..: 6 of 19 at 0.2, 12 at 0.8, the last of them
+        // half there like glass in front of nothing, and one invisible. The middle 80% of 17.5
+        // holds 4.25 dark and 9.75 light parts.
         std::vector<u8> bytes(static_cast<size_t>(kExtent.Width) * kExtent.Height * 4);
         for (u32 y = 0; y < kExtent.Height; ++y)
             for (u32 x = 0; x < kExtent.Width; ++x)
             {
                 const size_t offset = (static_cast<size_t>(y) * kExtent.Width + x) * 4;
                 bytes[offset] = bytes[offset + 1] = bytes[offset + 2] = x < 12 ? 51 : 204;
-                bytes[offset + 3] = x == 36 ? 0 : 255;
+                bytes[offset + 3] = x == 36 ? 0 : x == 34 ? 128 : 255;
             }
         RHI::TextureDescription description;
         description.DebugName = "SceneExposureReadbackV1 Stripes";
@@ -117,15 +137,15 @@ namespace Engine
         upload.RowPitchBytes = kExtent.Width * 4;
         upload.Bytes = CreateRef<const std::vector<u8>>(std::move(bytes));
         SceneExposureHistogram histogram;
-        if (!stripes || !device.UploadTexture(*stripes, upload) || !meter(*stripes, nullptr, histogram))
+        if (!stripes || !device.UploadTexture(*stripes, upload) || !meter(*stripes, nullptr, 0.0, histogram))
             return fail("stripes");
-        const double expected = (4.2 * std::log2(0.2) + 10.2 * std::log2(0.8)) / 14.4 - std::log2(0.18);
+        const double expected = (4.25 * std::log2(0.2) + 9.75 * std::log2(0.8)) / 14.0 - std::log2(0.18);
         const SceneExposureMeasurement measured = MeterSceneExposure(histogram, 0.0);
         passed &= measured.Result == Kind::Light && std::abs(measured.EV100 - expected) <= kToleranceStops
-            && countOf(histogram) == 18 * 11 * 32;
+            && countOf(histogram) == 35 * 11 * 16 && firstLightMatches(measured);
         Log::Info("SceneExposureReadbackV1 backend=", backendName, " samples=4,1 flats=", flats.size(),
             " stripesEV100=", measured.EV100, " expectedEV100=", expected,
-            " oracle=log2-luminance-over-grey", passed ? " result=pass" : " result=fail");
+            " gpuShownEV100=", shownEV100, " oracle=log2-luminance-over-grey", passed ? " result=pass" : " result=fail");
         return passed;
     }
 }

@@ -91,6 +91,7 @@ namespace Engine::RHI
                 case Format::BC7UnormSrgb: return DXGI_FORMAT_BC7_UNORM_SRGB;
                 case Format::R11G11B10Float: return DXGI_FORMAT_R11G11B10_FLOAT;
                 case Format::R16G16B16A16Float: return DXGI_FORMAT_R16G16B16A16_FLOAT;
+                case Format::R16G16Float: return DXGI_FORMAT_R16G16_FLOAT;
                 case Format::R32G32Float: return DXGI_FORMAT_R32G32_FLOAT;
                 case Format::R32G32B32Float: return DXGI_FORMAT_R32G32B32_FLOAT;
                 case Format::R32G32B32A32Float: return DXGI_FORMAT_R32G32B32A32_FLOAT;
@@ -491,7 +492,7 @@ namespace Engine::RHI
                 if (HasTextureUsage(m_Description.Usage, TextureUsage::DepthStencil))
                 {
                     clearValue.Format = viewFormat;
-                    clearValue.DepthStencil.Depth = 1.0f;
+                    clearValue.DepthStencil.Depth = m_Description.ExpectedClearDepth;
                     clearValue.DepthStencil.Stencil = 0;
                     clearValuePtr = &clearValue;
                 }
@@ -805,7 +806,7 @@ namespace Engine::RHI
                 if (m_Description.FixedSampledTexture)
                 {
                     tableRanges[2].RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV;
-                    tableRanges[2].NumDescriptors = 1;
+                    tableRanges[2].NumDescriptors = m_Description.FixedSampledTexture->TextureCount;
                     tableRanges[2].BaseShaderRegister = m_Description.FixedSampledTexture->TextureRegister;
                     tableRanges[2].RegisterSpace = m_Description.FixedSampledTexture->RegisterSpace;
                     tableRanges[2].OffsetInDescriptorsFromTableStart = 0;
@@ -921,11 +922,12 @@ namespace Engine::RHI
                 D3D12_RENDER_TARGET_BLEND_DESC renderTargetBlend {};
                 renderTargetBlend.BlendEnable = m_Description.AlphaBlendEnable ? TRUE : FALSE;
                 renderTargetBlend.LogicOpEnable = FALSE;
-                renderTargetBlend.SrcBlend = m_Description.AlphaBlendEnable ? D3D12_BLEND_SRC_ALPHA : D3D12_BLEND_ONE;
+                renderTargetBlend.SrcBlend = m_Description.AlphaBlendEnable && !m_Description.PremultipliedAlpha ? D3D12_BLEND_SRC_ALPHA : D3D12_BLEND_ONE;
                 renderTargetBlend.DestBlend = m_Description.AlphaBlendEnable ? D3D12_BLEND_INV_SRC_ALPHA : D3D12_BLEND_ZERO;
                 renderTargetBlend.BlendOp = D3D12_BLEND_OP_ADD;
-                renderTargetBlend.SrcBlendAlpha = m_Description.AlphaBlendEnable ? D3D12_BLEND_ZERO : D3D12_BLEND_ONE;
-                renderTargetBlend.DestBlendAlpha = m_Description.AlphaBlendEnable ? D3D12_BLEND_ONE : D3D12_BLEND_ZERO;
+                renderTargetBlend.SrcBlendAlpha = m_Description.AlphaBlendEnable && !m_Description.PremultipliedAlpha ? D3D12_BLEND_ZERO : D3D12_BLEND_ONE;
+                renderTargetBlend.DestBlendAlpha = !m_Description.AlphaBlendEnable ? D3D12_BLEND_ZERO
+                    : m_Description.PremultipliedAlpha ? D3D12_BLEND_INV_SRC_ALPHA : D3D12_BLEND_ONE;
                 renderTargetBlend.BlendOpAlpha = D3D12_BLEND_OP_ADD;
                 renderTargetBlend.LogicOp = D3D12_LOGIC_OP_NOOP;
                 renderTargetBlend.RenderTargetWriteMask = D3D12_COLOR_WRITE_ENABLE_ALL;
@@ -951,7 +953,11 @@ namespace Engine::RHI
                 pipelineDesc.RasterizerState.ConservativeRaster = D3D12_CONSERVATIVE_RASTERIZATION_MODE_OFF;
                 pipelineDesc.DepthStencilState.DepthEnable = m_Description.DepthTestEnable ? TRUE : FALSE;
                 pipelineDesc.DepthStencilState.DepthWriteMask = m_Description.DepthWriteEnable ? D3D12_DEPTH_WRITE_MASK_ALL : D3D12_DEPTH_WRITE_MASK_ZERO;
-                pipelineDesc.DepthStencilState.DepthFunc = D3D12_COMPARISON_FUNC_LESS_EQUAL;
+                pipelineDesc.DepthStencilState.DepthFunc =
+                    m_Description.DepthTest == DepthCompare::Less ? D3D12_COMPARISON_FUNC_LESS
+                    : m_Description.DepthTest == DepthCompare::Equal ? D3D12_COMPARISON_FUNC_EQUAL
+                    : m_Description.DepthTest == DepthCompare::Greater ? D3D12_COMPARISON_FUNC_GREATER
+                    : D3D12_COMPARISON_FUNC_LESS_EQUAL;
                 pipelineDesc.DepthStencilState.StencilEnable = FALSE;
                 pipelineDesc.InputLayout = { inputElements.empty() ? nullptr : inputElements.data(), static_cast<UINT>(inputElements.size()) };
                 pipelineDesc.PrimitiveTopologyType = ConvertPrimitiveTopologyType(m_Description.Topology);
@@ -1112,10 +1118,10 @@ namespace Engine::RHI
                 m_VertexBufferBindingValid = false;
                 m_RetainedSrvHeaps.clear();
                 m_RetainedSamplerHeaps.clear();
+                m_TableHeaps = {};
                 m_SrvHeap.Reset();
                 m_SamplerHeap.Reset();
                 m_BoundTableTextures.clear();
-                m_BoundFixedTexture = nullptr;
                 m_RetainedFixedTextureResources.clear();
                 m_TableBindingActive = false;
                 m_FixedBindingActive = false;
@@ -1586,7 +1592,6 @@ namespace Engine::RHI
                 m_VertexBufferBindingValid = pipeline.GetDescription().VertexInputs.empty();
                 m_SrvHeap.Reset();
                 m_SamplerHeap.Reset();
-                m_BoundFixedTexture = nullptr;
                 m_TableBindingActive = false;
                 m_FixedBindingActive = false;
             }
@@ -1612,9 +1617,18 @@ namespace Engine::RHI
                     || !table.IsOwnedBy(*m_OwnerDevice))
                     return false;
 
+                // One command list binds the same table many times; its descriptors are written once.
+                if (m_TableHeaps.Srv && m_TableHeaps.Identity == table.GetIdentity()
+                    && m_TableHeaps.Revision == table.GetRevision()
+                    && m_TableHeaps.FixedDescriptorsUsed + (m_ActivePipeline->GetDescription().FixedSampledTexture
+                        ? m_ActivePipeline->GetDescription().FixedSampledTexture->TextureCount : 0u) <= kFixedDescriptorsPerTableHeap)
+                {
+                    BindTableHeaps();
+                    return true;
+                }
+
                 const u32 capacity = table.GetCapacity();
-                const u32 srvDescriptorCount = capacity
-                    + (m_ActivePipeline->GetDescription().FixedSampledTexture ? 1u : 0u);
+                const u32 srvDescriptorCount = capacity + kFixedDescriptorsPerTableHeap;
                 D3D12_DESCRIPTOR_HEAP_DESC srvHeapDescription {};
                 srvHeapDescription.Type = D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV;
                 srvHeapDescription.NumDescriptors = srvDescriptorCount;
@@ -1667,44 +1681,56 @@ namespace Engine::RHI
                     sampler.ptr += samplerIncrement;
                 }
 
-                ID3D12DescriptorHeap* heaps[] { srvHeap.Get(), samplerHeap.Get() };
-                m_CommandList->SetDescriptorHeaps(2, heaps);
-                m_CommandList->SetGraphicsRootDescriptorTable(m_ActivePipeline->GetTextureTableRootParameterIndex(), srvHeap->GetGPUDescriptorHandleForHeapStart());
-                m_CommandList->SetGraphicsRootDescriptorTable(m_ActivePipeline->GetSamplerTableRootParameterIndex(), samplerHeap->GetGPUDescriptorHandleForHeapStart());
                 m_RetainedSrvHeaps.push_back(srvHeap);
                 m_RetainedSamplerHeaps.push_back(samplerHeap);
-                m_SrvHeap = std::move(srvHeap);
-                m_SamplerHeap = std::move(samplerHeap);
                 m_BoundTableTextures.insert(m_BoundTableTextures.end(),
                     std::make_move_iterator(retained.begin()), std::make_move_iterator(retained.end()));
-                m_TableBindingActive = true;
-                m_FixedBindingActive = false;
-                m_BoundFixedTexture = nullptr;
+                m_TableHeaps = { std::move(srvHeap), std::move(samplerHeap), table.GetIdentity(), table.GetRevision(), 0 };
+                BindTableHeaps();
                 return true;
             }
 
-            bool BindGraphicsSampledTexture(Texture& texture) override
+            void BindTableHeaps()
             {
-                auto* native = dynamic_cast<NVRHID3D12Texture*>(&texture);
+                m_SrvHeap = m_TableHeaps.Srv;
+                m_SamplerHeap = m_TableHeaps.Sampler;
+                ID3D12DescriptorHeap* heaps[] { m_SrvHeap.Get(), m_SamplerHeap.Get() };
+                m_CommandList->SetDescriptorHeaps(2, heaps);
+                m_CommandList->SetGraphicsRootDescriptorTable(m_ActivePipeline->GetTextureTableRootParameterIndex(), m_SrvHeap->GetGPUDescriptorHandleForHeapStart());
+                m_CommandList->SetGraphicsRootDescriptorTable(m_ActivePipeline->GetSamplerTableRootParameterIndex(), m_SamplerHeap->GetGPUDescriptorHandleForHeapStart());
+                m_TableBindingActive = true;
+                m_FixedBindingActive = false;
+            }
+
+            bool BindGraphicsSampledTextures(std::span<Texture* const> textures) override
+            {
                 if (m_State != State::Recording || !m_CommandList || !m_Device || !m_ActivePipeline
                     || !m_ActivePipeline->GetDescription().FixedSampledTexture
                     || !IsValidFixedSampledTexturePipeline(m_ActivePipeline->GetDescription())
-                    || !native || !native->GetResource() || !m_TextureOwnershipTracker
-                    || !m_TextureOwnershipTracker->CanUse(native)
-                    || GetTextureState(*native) != ConvertResourceState(ResourceState::ShaderResource)
-                    || !HasTextureUsage(texture.GetDescription().Usage, TextureUsage::ShaderResource)
-                    || texture.GetDescription().ArrayLayers != 1
-                    || (texture.GetDescription().SampleCount > 1)
-                        != m_ActivePipeline->GetDescription().FixedSampledTexture->Multisampled)
+                    || textures.size() != m_ActivePipeline->GetDescription().FixedSampledTexture->TextureCount
+                    || !m_TextureOwnershipTracker)
                     return false;
+                for (Texture* texture : textures)
+                {
+                    auto* native = dynamic_cast<NVRHID3D12Texture*>(texture);
+                    if (!native || !native->GetResource() || !m_TextureOwnershipTracker->CanUse(native)
+                        || GetTextureState(*native) != ConvertResourceState(ResourceState::ShaderResource)
+                        || !HasTextureUsage(texture->GetDescription().Usage, TextureUsage::ShaderResource)
+                        || texture->GetDescription().ArrayLayers != 1
+                        || TextureShaderResourceFormat(texture->GetDescription().TextureFormat) == DXGI_FORMAT_UNKNOWN
+                        || (texture->GetDescription().SampleCount > 1)
+                            != m_ActivePipeline->GetDescription().FixedSampledTexture->Multisampled)
+                        return false;
+                }
                 const bool combined = m_ActivePipeline->GetDescription().SampledTextureTable.has_value();
-                if (combined && (!m_TableBindingActive || !m_SrvHeap || !m_SamplerHeap))
+                if (combined && (!m_TableBindingActive || !m_SrvHeap || !m_SamplerHeap
+                    || m_TableHeaps.FixedDescriptorsUsed + textures.size() > kFixedDescriptorsPerTableHeap))
                     return false;
                 if (!combined)
                 {
                     D3D12_DESCRIPTOR_HEAP_DESC srvHeapDescription {};
                     srvHeapDescription.Type = D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV;
-                    srvHeapDescription.NumDescriptors = 1;
+                    srvHeapDescription.NumDescriptors = static_cast<UINT>(textures.size());
                     srvHeapDescription.Flags = D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE;
                     ComPtr<ID3D12DescriptorHeap> srvHeap;
                     if (FAILED(m_Device->CreateDescriptorHeap(&srvHeapDescription, IID_PPV_ARGS(&srvHeap))))
@@ -1713,26 +1739,32 @@ namespace Engine::RHI
                     m_RetainedSrvHeaps.push_back(m_FixedSrvHeap);
                 }
 
-                const DXGI_FORMAT format = TextureShaderResourceFormat(
-                    texture.GetDescription().TextureFormat);
-                if (format == DXGI_FORMAT_UNKNOWN) return false;
                 const UINT srvIncrement = m_Device->GetDescriptorHandleIncrementSize(
                     D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
                 const u32 descriptorOffset = combined
-                    ? m_ActivePipeline->GetDescription().SampledTextureTable->Capacity : 0u;
+                    // Earlier draws of this list still read the descriptors before these.
+                    ? m_ActivePipeline->GetDescription().SampledTextureTable->Capacity + m_TableHeaps.FixedDescriptorsUsed : 0u;
+                if (combined)
+                    m_TableHeaps.FixedDescriptorsUsed += static_cast<u32>(textures.size());
                 D3D12_CPU_DESCRIPTOR_HANDLE srvCpu = combined
                     ? m_SrvHeap->GetCPUDescriptorHandleForHeapStart()
                     : m_FixedSrvHeap->GetCPUDescriptorHandleForHeapStart();
                 srvCpu.ptr += static_cast<SIZE_T>(descriptorOffset) * srvIncrement;
-                D3D12_SHADER_RESOURCE_VIEW_DESC srvDescription {};
-                srvDescription.Format = format;
-                const bool multisampled = texture.GetDescription().SampleCount > 1;
-                srvDescription.ViewDimension = multisampled
-                    ? D3D12_SRV_DIMENSION_TEXTURE2DMS : D3D12_SRV_DIMENSION_TEXTURE2D;
-                srvDescription.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
-                if (!multisampled)
-                    srvDescription.Texture2D.MipLevels = texture.GetDescription().MipLevels;
-                m_Device->CreateShaderResourceView(native->GetResource(), &srvDescription, srvCpu);
+                for (Texture* texture : textures)
+                {
+                    ID3D12Resource* resource = static_cast<NVRHID3D12Texture*>(texture)->GetResource();
+                    D3D12_SHADER_RESOURCE_VIEW_DESC srvDescription {};
+                    srvDescription.Format = TextureShaderResourceFormat(texture->GetDescription().TextureFormat);
+                    const bool multisampled = texture->GetDescription().SampleCount > 1;
+                    srvDescription.ViewDimension = multisampled
+                        ? D3D12_SRV_DIMENSION_TEXTURE2DMS : D3D12_SRV_DIMENSION_TEXTURE2D;
+                    srvDescription.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
+                    if (!multisampled)
+                        srvDescription.Texture2D.MipLevels = texture->GetDescription().MipLevels;
+                    m_Device->CreateShaderResourceView(resource, &srvDescription, srvCpu);
+                    srvCpu.ptr += srvIncrement;
+                    m_RetainedFixedTextureResources.push_back(resource);
+                }
 
                 ID3D12DescriptorHeap* heaps[] { combined ? m_SrvHeap.Get() : m_FixedSrvHeap.Get() };
                 if (!combined)
@@ -1741,9 +1773,6 @@ namespace Engine::RHI
                 srvGpu.ptr += static_cast<UINT64>(descriptorOffset) * srvIncrement;
                 m_CommandList->SetGraphicsRootDescriptorTable(m_ActivePipeline->GetFixedTextureRootParameterIndex(),
                     srvGpu);
-                m_FixedTextureResource = native->GetResource();
-                m_RetainedFixedTextureResources.push_back(m_FixedTextureResource);
-                m_BoundFixedTexture = native;
                 m_FixedBindingActive = true;
                 return true;
             }
@@ -2071,7 +2100,7 @@ namespace Engine::RHI
                     && (!m_ActivePipeline->GetDescription().SampledTextureTable
                         || (m_TableBindingActive && m_SrvHeap && m_SamplerHeap))
                     && (!m_ActivePipeline->GetDescription().FixedSampledTexture
-                        || (m_FixedBindingActive && m_BoundFixedTexture
+                        || (m_FixedBindingActive
                             && (m_ActivePipeline->GetDescription().SampledTextureTable
                                 ? (m_SrvHeap && m_SamplerHeap)
                                 : m_FixedSrvHeap)))
@@ -2242,18 +2271,26 @@ namespace Engine::RHI
             Device* m_OwnerDevice = nullptr;
             NVRHID3D12Pipeline* m_ActivePipeline = nullptr;
             bool m_VertexBufferBindingValid = false;
+            static constexpr u32 kFixedDescriptorsPerTableHeap = 64;
+            struct TableHeaps
+            {
+                ComPtr<ID3D12DescriptorHeap> Srv, Sampler;
+                u64 Identity = 0;
+                u64 Revision = 0;
+                u32 FixedDescriptorsUsed = 0;
+            };
+            // The heaps written for this command list; bound again without rewriting them.
+            TableHeaps m_TableHeaps;
             ComPtr<ID3D12DescriptorHeap> m_SrvHeap;
             ComPtr<ID3D12DescriptorHeap> m_SamplerHeap;
             std::vector<ComPtr<ID3D12DescriptorHeap>> m_RetainedSrvHeaps;
             std::vector<ComPtr<ID3D12DescriptorHeap>> m_RetainedSamplerHeaps;
             ComPtr<ID3D12DescriptorHeap> m_FixedSrvHeap;
-            ComPtr<ID3D12Resource> m_FixedTextureResource;
             std::vector<ComPtr<ID3D12Resource>> m_RetainedFixedTextureResources;
             ComPtr<ID3D12Resource> m_StructuredBufferResource;
             std::vector<ComPtr<ID3D12Resource>> m_RetainedStructuredBufferResources;
             std::vector<ComPtr<ID3D12Resource>> m_RetainedTextureWriteResources;
             std::vector<Ref<Texture>> m_BoundTableTextures;
-            NVRHID3D12Texture* m_BoundFixedTexture = nullptr;
             NVRHID3D12Buffer* m_BoundStructuredBuffer = nullptr;
             bool m_TableBindingActive = false;
             bool m_FixedBindingActive = false;
@@ -3178,13 +3215,13 @@ namespace Engine::RHI
                 }
 
                 debug->EnableDebugLayer();
-                m_DebugLayerEnabled = true;
+                m_DebugLayer.Enabled = true;
             }
 
             bool CreateFactory()
             {
                 UINT flags = 0;
-                if (m_DebugLayerEnabled)
+                if (m_DebugLayer.Enabled)
                     flags |= DXGI_CREATE_FACTORY_DEBUG;
 
                 HRESULT result = CreateDXGIFactory2(flags, IID_PPV_ARGS(&m_Factory));
@@ -3298,7 +3335,8 @@ namespace Engine::RHI
 
                 if (!selection.HasSelection() || selection.SelectedIndex >= nativeAdapters.size())
                 {
-                    Log::Error("No D3D12 adapter satisfies capability profile '", profile.Name, "'");
+                    Log::Error("No graphics card has what the engine needs from Direct3D 12 (capability profile '", profile.Name, "')",
+                        m_Description.RequirePreferredAdapter ? " with the name " + m_Description.PreferredAdapterName : std::string());
                     return false;
                 }
 
@@ -3724,7 +3762,20 @@ namespace Engine::RHI
             DeviceDescription m_Description;
             DeviceCapabilities m_Capabilities;
             NVRHIMessageCallback m_MessageCallback;
-            bool m_DebugLayerEnabled = false;
+            // The layer belongs to the process, not to one device. Left on, it also watches the
+            // D3D12 device a Vulkan driver makes for its swapchain, and ends the program there.
+            // Declared before m_Device, so it is switched off after the device is gone.
+            struct DebugLayer
+            {
+                bool Enabled = false;
+                ~DebugLayer()
+                {
+                    ComPtr<ID3D12Debug4> debug;
+                    if (Enabled && SUCCEEDED(D3D12GetDebugInterface(IID_PPV_ARGS(&debug))))
+                        debug->DisableDebugLayer();
+                }
+            };
+            DebugLayer m_DebugLayer;
             std::string m_AdapterName = "Unknown Adapter";
             std::string m_AdapterDriverVersion;
             u32 m_AdapterVendorId = 0;
@@ -3778,6 +3829,20 @@ namespace Engine::RHI
         (void)adapterInfo;
         (void)nativeHandles;
         return nullptr;
+#endif
+    }
+
+    u32 ReleaseNVRHID3D12Device(Scope<Device>& device, const NVRHID3D12NativeHandles& nativeHandles)
+    {
+#if defined(GE_HAS_NVRHI_D3D12)
+        auto* native = static_cast<ID3D12Device*>(nativeHandles.Device);
+        native->AddRef();
+        device.reset();
+        return native->Release();
+#else
+        (void)nativeHandles;
+        device.reset();
+        return 0;
 #endif
     }
 

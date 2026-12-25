@@ -9,6 +9,7 @@
 #include "Engine/Renderer/OpticalInputCorrelation.h"
 #include "Engine/Renderer/PublishedArtifactRecords.h"
 #include "Engine/RHI/RHICommon.h"
+#include "Engine/RHI/Texture.h"
 #include "Engine/Renderer/SceneRasterPreparation.h"
 #include "Engine/Renderer/UiTexture.h"
 #include "Engine/Renderer/UiViewportPolicy.h"
@@ -31,6 +32,7 @@ namespace Engine::RHI
 
 namespace Engine
 {
+    struct ApplicationCommandLineArgs;
     class ArtifactResolverSnapshot;
     class AssetRegistry;
     class FramePacingBenchmarkCapture;
@@ -177,6 +179,9 @@ namespace Engine
         double RequestedDeadlineMilliseconds = 0.0;
         double ActualReleaseMilliseconds = 0.0;
         Platform::DeadlineWaitTelemetry DeadlineWaitTelemetry;
+        // Real times of an intentional wait; negative when it ran before the frame started.
+        double BeganMillisecondsFromFrameStart = 0.0;
+        double ReleasedMillisecondsFromFrameStart = 0.0;
     };
 
     struct RendererFrameTiming
@@ -361,19 +366,32 @@ namespace Engine
             && hasAppliedCandidate(*sourceWork, SmoothFrametimeCandidate::SubmissionGate) && nearRequested(*sourceWork))
             candidates.push_back({ RendererEffectiveLimitingSource::RequestedTargetCadence, sourceWork->FrameIndex });
         const double sourceRequested = requestedCadence(*sourceWork).value_or(0.0);
-        const double tolerance = sourceRequested > 0.0 ? std::max(0.5, sourceRequested * .10) : .5;
+        // The request that released this interval: an inter-frame wait belongs to N, so the interval
+        // that follows a target change is already measured against the new target.
+        const double intervalRequested = cadence.FramePacingPolicy.Candidate == SmoothFrametimeCandidate::InterFrame
+            ? requestedCadence(cadence).value_or(sourceRequested) : sourceRequested;
+        const double tolerance = std::max(0.5, intervalRequested * .10);
         if (sourceRequested > 0.0 && sourceWork->GpuStatus == RendererTimingStatus::Ready && sourceWork->GpuMilliseconds >= observed - tolerance)
             candidates.push_back({ RendererEffectiveLimitingSource::GpuWork, sourceWork->FrameIndex });
         if (sourceRequested > 0.0 && sourceWork->CpuActiveMilliseconds >= observed - tolerance)
             candidates.push_back({ RendererEffectiveLimitingSource::CpuActiveWork, sourceWork->FrameIndex });
         if (sourceWork->Presentation.ApplicationFrameIndex && *sourceWork->Presentation.ApplicationFrameIndex == sourceWork->FrameIndex
-            && sourceWork->Presentation.PresentSucceeded && sourceRequested > 0.0 && observed > sourceRequested + tolerance)
+            && sourceWork->Presentation.PresentSucceeded && sourceRequested > 0.0 && observed > intervalRequested + tolerance)
         {
             if (backend == RendererBackend::NVRHID3D12) candidates.push_back({ RendererEffectiveLimitingSource::D3D12SynchronizedPresent, sourceWork->FrameIndex });
             if (backend == RendererBackend::NVRHIVulkan) candidates.push_back({ RendererEffectiveLimitingSource::VulkanFifoPresent, sourceWork->FrameIndex });
         }
         return candidates.size() == 1 ? candidates.front() : RendererEffectiveLimitingClassification {};
     }
+
+    // A person's launch that runs on the other native API because its own could not start.
+    struct RendererStartFallback
+    {
+        RHI::Backend Running = RHI::Backend::None;
+        const char* FailedName = "";
+        const char* RunningName = "";
+        std::string Reason;
+    };
 
     struct RendererBackendOption
     {
@@ -394,6 +412,8 @@ namespace Engine
         static void BeginFrame(u64 applicationFrameIndex, const FramePacingWaitResult& preFramePacing = {});
         static void EndFrame();
         static bool InitializeImGui(void* nativeWindow);
+        // Why the device or the presentation did not start: the last error that step logged.
+        static const std::string& GetStartFailure();
         static void ShutdownImGui();
         static bool IsNativeImGuiEnabled();
         static void BeginImGuiFrame();
@@ -439,6 +459,16 @@ namespace Engine
         // Diagnostic only (waits for device idle): renders `drawData` into a private
         // target and returns RGBA8 pixels. Vulkan only.
         static bool CaptureUiDrawDataOffscreen(ImDrawData* drawData, u32 width, u32 height, std::vector<u8>& outRgba);
+        // Diagnostic only (waits for the GPU): the scene viewport image of the last rendered frame.
+        static bool ReadbackViewportColor(RHI::TextureReadback& outReadback);
+        // The one place that picks the native API of a first start, for a build with these APIs.
+        static RHI::Backend ChooseNativeApi(const ApplicationCommandLineArgs& args, bool hasD3D12, bool hasVulkan);
+        // After a start that threw, once the failed Application is gone: true when the next
+        // start uses the other native API. That happens once, only for a person's launch, and
+        // never when the command line names an API (RENDERER_CAPABILITY_CONTRACT.md).
+        static bool FallBackAfterFailedStart(std::string_view reason);
+        // Null unless this run uses the other API than the one it had to start with.
+        static const RendererStartFallback* GetStartFallback();
         static RendererBackend GetActiveBackend();
         static const char* GetActiveBackendName();
         static const std::vector<RendererBackendOption>& GetBackendOptions();
@@ -450,6 +480,8 @@ namespace Engine
         static const RendererFrameTiming& GetLastCompletedFrameTiming();
         static bool PublishRenderGraphTimestampScopes(
             const std::vector<RenderGraph::RawTimestampScope>& scopes);
+        // The newest finished scene graph, also outside an application frame.
+        static const RendererGpuTimingPublication& GetLastRenderGraphTiming();
         static void SetFramePacingPolicy(const ResolvedFramePacingPolicy& policy);
         static ResolvedFramePacingPolicy GetFramePacingPolicy();
         static void SetPresentationPolicy(PresentationPolicy policy);
@@ -478,12 +510,16 @@ namespace Engine
         static void RecordFrameWait(u64 applicationFrameIndex, RendererFrameWaitKind kind, bool applied, double milliseconds);
         static void RecordCpuPassTiming(std::string name, double milliseconds);
         static FramePacingWaitResult ApplySmoothFrametimeCandidate(SmoothFrametimeCandidate candidate);
+        // Pacing smoke only: from now on the pacer is told how long each frame took. See ScriptedFramePacingClock.
+        static void SetScriptedFrameMilliseconds(double milliseconds);
         static void BeginFramePacingBenchmark(size_t capacity, double targetFramesPerSecond, u32 warmupFrames,
             FramePacingBenchmarkIdentity identity = {});
         static std::shared_ptr<const FramePacingBenchmarkSnapshot> GetFramePacingBenchmarkSnapshot();
         static void RecordGpuCompletionObservation(u64 completedApplicationFrameIndex);
         static void PublishSceneRenderSnapshot(SceneRenderSnapshot snapshot);
         static std::shared_ptr<const SceneRenderSnapshot> GetSceneRenderSnapshot();
+        // Counts the published views that were cuts, also those no renderer drew.
+        static u64 GetSceneCutCount();
         static void PublishArtifactResolvers(const AssetRegistry& registry);
         static void PublishArtifactResolvers(
             const AssetRegistry& registry, const MaterialLibrary& materials);

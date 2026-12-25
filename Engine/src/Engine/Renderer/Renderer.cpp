@@ -81,8 +81,10 @@ namespace Engine
         PresentationPolicy s_PresentationPolicy = PresentationPolicy::Synchronized;
         RendererPresentationPolicyDiagnostics s_PresentationPolicyDiagnostics;
         SystemFramePacingClock s_FramePacingClock;
+        std::optional<ScriptedFramePacingClock> s_ScriptedFramePacingClock;
         SmoothFrametimePacer s_SmoothFrametimePacer;
         AtomicSharedPointer<SceneRenderSnapshot> s_SceneRenderSnapshot;
+        std::atomic<u64> s_SceneCutCount { 0 };
         AtomicSharedPointer<SceneRasterFrame> s_PreparedSceneRasterFrame;
         AtomicSharedPointer<SceneRasterFrame> s_SceneRasterFrame;
         Scope<RenderBackend> s_Backend;
@@ -92,6 +94,36 @@ namespace Engine
         double s_InFrameIntentionalPacingMilliseconds = 0.0;
         RendererBackend s_ActiveBackend = RendererBackend::Headless;
         bool s_Initialized = false;
+        std::string s_StartFailure = "The renderer could not start";
+        // These outlive Shutdown: the second start runs in a new Application.
+        std::optional<RHI::Backend> s_StartingApi; // under way, or failed
+        bool s_MayFallBack = false;
+        std::optional<RendererStartFallback> s_StartFallback;
+
+        // Every step of the start logs its own reason before it fails. This keeps the last
+        // one, an error before a warning, so no failure path has to pass it along.
+        class StartFailureCapture
+        {
+        public:
+            StartFailureCapture()
+            {
+                s_StartFailure = "The renderer could not start";
+                m_Sink = Log::AddSink([this](Log::Level level, std::string_view message)
+                {
+                    if (level < m_Level)
+                        return;
+                    m_Level = level;
+                    s_StartFailure = message;
+                });
+            }
+            ~StartFailureCapture() { Log::RemoveSink(m_Sink); }
+            StartFailureCapture(const StartFailureCapture&) = delete;
+            StartFailureCapture& operator=(const StartFailureCapture&) = delete;
+
+        private:
+            Log::Level m_Level = Log::Level::Warn;
+            Log::SinkId m_Sink = Log::kInvalidSinkId;
+        };
         // Published once by ImGuiLayer after both ImGui backends exist.
         bool s_UiViewportsRequested = false;
         UiViewportDecision s_UiViewportDecision;
@@ -100,6 +132,7 @@ namespace Engine
         bool s_UiViewportsActive = false;
         bool s_HasDeviceCapabilities = false;
         bool s_RendererFrameTimingActive = false;
+        RendererGpuTimingPublication s_LastRenderGraphTiming;
         bool s_FramePacingBenchmarkQpcActive = false;
         Scope<FramePacingBenchmarkCapture> s_FramePacingBenchmark;
         std::optional<OpticalResponseMarker> s_OpticalResponseMarker;
@@ -112,6 +145,11 @@ namespace Engine
                 if (timing.FrameIndex == frameIndex)
                     return &timing;
             return nullptr;
+        }
+
+        FramePacingClock& PacingClock()
+        {
+            return s_ScriptedFramePacingClock ? static_cast<FramePacingClock&>(*s_ScriptedFramePacingClock) : s_FramePacingClock;
         }
 
         void RefreshEffectiveLimitingSource(RendererFrameTiming& cadence)
@@ -227,6 +265,53 @@ namespace Engine
             return "Unknown";
         }
 
+        const char* ApiName(RHI::Backend api)
+        {
+            return api == RHI::Backend::NVRHIVulkan ? "Vulkan" : "Direct3D 12";
+        }
+
+        // Which native API this start uses, and whether a failure may try the other one.
+        RHI::Backend ChooseStartApi(const ApplicationCommandLineArgs& args)
+        {
+            // Takes the place of a person whose first API is the given one.
+            const std::string_view smoke = args.GetOptionValue("--renderer-fallback-smoke");
+            if (!smoke.empty() && smoke != "D3D12" && smoke != "Vulkan")
+                throw std::runtime_error("--renderer-fallback-smoke requires D3D12 or Vulkan");
+            const bool named = args.HasFlag("--renderer-vulkan") || args.HasFlag("--vulkan-render-smoke")
+                || args.HasFlag("--renderer-d3d12");
+            s_MayFallBack = !named && !s_StartFallback && HasNVRHID3D12() && HasNVRHIVulkan()
+                && (!Application::IsUnattended() || !smoke.empty());
+            if (s_StartFallback)
+                return s_StartFallback->Running;
+            return Renderer::ChooseNativeApi(args, HasNVRHID3D12(), HasNVRHIVulkan());
+        }
+
+        // When the second API fails too, its reason alone would hide the first one.
+        void NoteFailedStart()
+        {
+            if (s_StartFallback)
+                s_StartFailure = std::string(s_StartFallback->FailedName) + " could not start: " + s_StartFallback->Reason
+                    + ". " + s_StartFallback->RunningName + " could not start: " + s_StartFailure;
+        }
+
+        // Runs one step of the start. Its reason, logged or thrown, ends in s_StartFailure.
+        template <typename Step>
+        bool RunStartStep(Step&& step)
+        {
+            try
+            {
+                const StartFailureCapture capture;
+                if (step())
+                    return true;
+            }
+            catch (const std::exception& failure)
+            {
+                s_StartFailure = failure.what();
+            }
+            NoteFailedStart();
+            return false;
+        }
+
         double ToMilliseconds(Clock::duration duration)
         {
             return static_cast<double>(std::chrono::duration_cast<std::chrono::microseconds>(duration).count()) / 1000.0;
@@ -274,6 +359,16 @@ namespace Engine
             group->Qualification = RHI::QualificationLevel::Presentation;
         }
 
+        void RecordPacingWait(const FramePacingWaitResult& result, SmoothFrametimeCandidate candidate)
+        {
+            RendererFrameWaitTiming& wait = s_FrameTiming.Waits.emplace_back(RendererFrameWaitKind::IntentionalPacing,
+                result.Applied, result.WaitMilliseconds, candidate, result.DeadlineMissed,
+                result.RequestedDeadlineMilliseconds, result.ActualReleaseMilliseconds, result.Telemetry);
+            wait.BeganMillisecondsFromFrameStart = ToMilliseconds(result.Began - s_RendererFrameStart);
+            wait.ReleasedMillisecondsFromFrameStart = ToMilliseconds(result.Released - s_RendererFrameStart);
+            s_FrameTiming.IntentionalPacingMilliseconds += result.WaitMilliseconds;
+        }
+
         void BeginTimingFrame(u64 applicationFrameIndex, const FramePacingWaitResult& preFramePacing)
         {
             if (s_RendererFrameTimingActive)
@@ -299,12 +394,7 @@ namespace Engine
             // an opted-in candidate adds a separately classified record.
             s_FrameTiming.Waits.push_back({ RendererFrameWaitKind::IntentionalPacing, false, 0.0 });
             if (s_FramePacingPolicy.EffectiveMode == FramePacingMode::SmoothFrametime && s_FramePacingPolicy.Candidate == SmoothFrametimeCandidate::InterFrame)
-            {
-                s_FrameTiming.Waits.push_back({ RendererFrameWaitKind::IntentionalPacing, preFramePacing.Applied, preFramePacing.WaitMilliseconds,
-                    SmoothFrametimeCandidate::InterFrame, preFramePacing.DeadlineMissed, preFramePacing.RequestedDeadlineMilliseconds,
-                    preFramePacing.ActualReleaseMilliseconds, preFramePacing.Telemetry });
-                s_FrameTiming.IntentionalPacingMilliseconds += preFramePacing.WaitMilliseconds;
-            }
+                RecordPacingWait(preFramePacing, SmoothFrametimeCandidate::InterFrame);
             RefreshEffectiveLimitingSource(s_FrameTiming);
         }
 
@@ -438,27 +528,26 @@ namespace Engine
         s_CompletedFrameTimings.clear();
         s_RendererFrameTimingActive = false;
         s_SmoothFrametimePacer.Reset();
+        s_ScriptedFramePacingClock.reset();
         s_HasDeviceCapabilities = false;
         s_PresentationPolicyDiagnostics = {};
         s_PresentationPolicyDiagnostics.Requested = s_PresentationPolicy;
 
         if (HasNativeWindow() && HasNVRHI())
         {
-            const ApplicationCommandLineArgs& args = Application::Get().GetSpecification().CommandLineArgs;
-            const bool requestVulkan = args.HasFlag("--renderer-vulkan") || args.HasFlag("--vulkan-render-smoke");
+            s_StartingApi = ChooseStartApi(Application::Get().GetSpecification().CommandLineArgs);
             Scope<NVRHIRenderBackend> backend = CreateScope<NVRHIRenderBackend>();
             NVRHIRenderBackend* backendPtr = backend.get();
-            if (requestVulkan)
-                backendPtr->SetRequestedBackend(RHI::Backend::NVRHIVulkan);
+            backendPtr->SetRequestedBackend(*s_StartingApi);
             s_Backend = std::move(backend);
-            if (!s_Backend->Initialize())
+            if (!RunStartStep([] { return s_Backend->Initialize(); }))
             {
                 s_Backend.reset();
-                if (requestVulkan || args.HasFlag("--renderer-adapter-strict"))
-                    throw std::runtime_error("The requested renderer or strict adapter could not be initialized");
+                throw std::runtime_error(s_StartFailure);
             }
             else
             {
+                s_StartingApi.reset();
                 s_ActiveBackend = backendPtr->GetRendererBackend();
                 if (const RHI::DeviceCapabilities* capabilities = backendPtr->GetDeviceCapabilities())
                 {
@@ -506,6 +595,7 @@ namespace Engine
         s_CompletedFrameTimings.clear();
         s_RendererFrameTimingActive = false;
         s_SmoothFrametimePacer.Reset();
+        s_ScriptedFramePacingClock.reset();
         s_FramePacingBenchmark.reset();
         s_FramePacingBenchmarkQpcActive = false;
         s_PresentationPolicyDiagnostics = {};
@@ -531,7 +621,7 @@ namespace Engine
 
     FramePacingWaitResult Renderer::WaitForInterFrameBeforeFrame()
     {
-        return s_SmoothFrametimePacer.Apply(s_FramePacingPolicy, SmoothFrametimeCandidate::InterFrame, s_FramePacingClock);
+        return s_SmoothFrametimePacer.Apply(s_FramePacingPolicy, SmoothFrametimeCandidate::InterFrame, PacingClock());
     }
 
     void Renderer::BeginFrame(u64 applicationFrameIndex, const FramePacingWaitResult& preFramePacing)
@@ -568,11 +658,50 @@ namespace Engine
     bool Renderer::InitializeImGui(void* nativeWindow)
     {
         NVRHIRenderBackend* backend = GetNVRHIBackend();
-        if (!backend)
+        // Without a native device the reason stays the one the device gave.
+        if (!backend || s_ActiveBackend == RendererBackend::NVRHICommon)
             return false;
 
         Window& window = Application::Get().GetWindow();
-        return backend->InitializeImGui(nativeWindow, window.GetWidth(), window.GetHeight());
+        s_StartingApi = s_ActiveBackend == RendererBackend::NVRHIVulkan ? RHI::Backend::NVRHIVulkan : RHI::Backend::NVRHID3D12;
+        if (!RunStartStep([&] { return backend->InitializeImGui(nativeWindow, window.GetWidth(), window.GetHeight()); }))
+        {
+            backend->ShutdownImGui(); // also after a throw, while the ImGui context still exists
+            return false;
+        }
+        s_StartingApi.reset();
+        return true;
+    }
+
+    RHI::Backend Renderer::ChooseNativeApi(const ApplicationCommandLineArgs& args, bool hasD3D12, bool hasVulkan)
+    {
+        // A named API stays, also when the build lacks it: its start then says so and fails.
+        if (args.HasFlag("--renderer-vulkan") || args.HasFlag("--vulkan-render-smoke"))
+            return RHI::Backend::NVRHIVulkan;
+        if (args.HasFlag("--renderer-d3d12"))
+            return RHI::Backend::NVRHID3D12;
+        const bool vulkanFirst = !hasD3D12 || args.GetOptionValue("--renderer-fallback-smoke") == "Vulkan";
+        return vulkanFirst && hasVulkan ? RHI::Backend::NVRHIVulkan : RHI::Backend::NVRHID3D12;
+    }
+
+    bool Renderer::FallBackAfterFailedStart(std::string_view reason)
+    {
+        if (!s_StartingApi || !s_MayFallBack)
+            return false;
+        const RHI::Backend other = *s_StartingApi == RHI::Backend::NVRHIVulkan ? RHI::Backend::NVRHID3D12 : RHI::Backend::NVRHIVulkan;
+        s_StartFallback = RendererStartFallback { other, ApiName(*s_StartingApi), ApiName(other), std::string(reason) };
+        Log::Warn(s_StartFallback->FailedName, " could not start, trying ", s_StartFallback->RunningName, " once. Reason: ", reason);
+        return true;
+    }
+
+    const RendererStartFallback* Renderer::GetStartFallback()
+    {
+        return s_StartFallback ? &*s_StartFallback : nullptr;
+    }
+
+    const std::string& Renderer::GetStartFailure()
+    {
+        return s_StartFailure;
     }
 
     void Renderer::ShutdownImGui()
@@ -765,6 +894,12 @@ namespace Engine
         return backend && backend->CaptureUiDrawDataOffscreen(drawData, width, height, outRgba);
     }
 
+    bool Renderer::ReadbackViewportColor(RHI::TextureReadback& outReadback)
+    {
+        NVRHIRenderBackend* backend = GetNVRHIBackend();
+        return backend && backend->ReadbackViewportColor(outReadback);
+    }
+
     UiTextureError Renderer::GetLastUiTextureError()
     {
         const NVRHIRenderBackend* backend = dynamic_cast<const NVRHIRenderBackend*>(s_Backend.get());
@@ -841,18 +976,24 @@ namespace Engine
         return s_CompletedFrameTimings.empty() ? s_FrameTiming : s_CompletedFrameTimings.back();
     }
 
+    const RendererGpuTimingPublication& Renderer::GetLastRenderGraphTiming()
+    {
+        return s_LastRenderGraphTiming;
+    }
+
     bool Renderer::PublishRenderGraphTimestampScopes(
         const std::vector<RenderGraph::RawTimestampScope>& scopes)
     {
+        RendererGpuTimingPublication publication;
+        std::string error;
+        const bool built = BuildRendererGpuTimingPublication(scopes, publication, &error);
+        s_LastRenderGraphTiming = publication;
         // Backend bootstrap/offscreen qualification can execute the same scene
         // renderer before Application has opened an authoritative timing frame.
         // P3A evidence remains valid there, but P3B must not invent frame state.
         if (!s_RendererFrameTimingActive)
             return true;
-
-        RendererGpuTimingPublication publication;
-        std::string error;
-        if (!BuildRendererGpuTimingPublication(scopes, publication, &error))
+        if (!built)
         {
             Log::Error("Renderer GPU timing conversion failed: ", error);
             return false;
@@ -912,6 +1053,9 @@ namespace Engine
                 " frame=", publication.FrameIndex, " passes=", publication.Passes.size(),
                 " wholeMs=", publication.GpuMilliseconds, " status=", ToString(publication.Status),
                 " capability=", RHI::ToString(selectedPath), " result=pass");
+        if (perFrameTrace)
+            for (const RendererPassTiming& pass : publication.Passes)
+                Log::Info("RendererGpuPassTimingV1 frame=", publication.FrameIndex, " ms=", pass.GpuMilliseconds, " pass=", pass.Name);
         return true;
     }
 
@@ -1006,6 +1150,13 @@ namespace Engine
         s_FrameTiming.Passes.push_back(std::move(pass));
     }
 
+    void Renderer::SetScriptedFrameMilliseconds(double milliseconds)
+    {
+        if (!s_ScriptedFramePacingClock)
+            s_ScriptedFramePacingClock.emplace(s_FramePacingClock);
+        s_ScriptedFramePacingClock->SetFrameMilliseconds(milliseconds);
+    }
+
     FramePacingWaitResult Renderer::ApplySmoothFrametimeCandidate(SmoothFrametimeCandidate candidate)
     {
         FramePacingWaitResult result;
@@ -1013,14 +1164,11 @@ namespace Engine
             return result;
 
         const ResolvedFramePacingPolicy& framePolicy = s_FrameTiming.FramePacingPolicy;
-        result = s_SmoothFrametimePacer.Apply(framePolicy, candidate, s_FramePacingClock);
+        result = s_SmoothFrametimePacer.Apply(framePolicy, candidate, PacingClock());
         if (framePolicy.EffectiveMode == FramePacingMode::SmoothFrametime
             && framePolicy.Candidate == candidate)
         {
-            s_FrameTiming.Waits.push_back({ RendererFrameWaitKind::IntentionalPacing, result.Applied,
-                result.WaitMilliseconds, candidate, result.DeadlineMissed,
-                result.RequestedDeadlineMilliseconds, result.ActualReleaseMilliseconds, result.Telemetry });
-            s_FrameTiming.IntentionalPacingMilliseconds += result.WaitMilliseconds;
+            RecordPacingWait(result, candidate);
             s_InFrameIntentionalPacingMilliseconds += result.WaitMilliseconds;
             AddLifecyclePhase(RendererFrameLifecyclePhase::IntentionalPacingWait);
             RefreshTimingFrameTotal();
@@ -1104,9 +1252,16 @@ namespace Engine
 
     void Renderer::PublishSceneRenderSnapshot(SceneRenderSnapshot snapshot)
     {
+        if (!snapshot.Views.empty() && snapshot.Views.front().Camera.Cut)
+            ++s_SceneCutCount;
         std::shared_ptr<const SceneRenderSnapshot> published =
             std::make_shared<const SceneRenderSnapshot>(std::move(snapshot));
         s_SceneRenderSnapshot.Store(std::move(published));
+    }
+
+    u64 Renderer::GetSceneCutCount()
+    {
+        return s_SceneCutCount;
     }
 
     std::shared_ptr<const SceneRenderSnapshot> Renderer::GetSceneRenderSnapshot()

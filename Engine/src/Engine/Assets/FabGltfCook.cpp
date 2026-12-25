@@ -931,7 +931,10 @@ namespace Engine
                 const cgltf_specular& specular = material.specular;
                 const std::pair<bool, const char*> ignored[] = {
                     { material.has_clearcoat && material.clearcoat.clearcoat_factor > 0.0f, "the clear coat layer is not drawn" },
-                    { material.has_transmission && material.transmission.transmission_factor > 0.0f, "see-through glass is drawn solid" },
+                    { material.has_transmission && !material.unlit && material.transmission.transmission_factor > 0.0f, kGltfGlassNotice },
+                    { material.has_transmission && !material.unlit && material.transmission.transmission_factor > 0.0f
+                        && material.transmission.transmission_texture.texture,
+                        "the picture that says where glass is clear is ignored, so the whole part is" },
                     { material.has_volume && material.volume.thickness_factor > 0.0f, "colour from the thickness of glass is not drawn" },
                     { material.has_dispersion && material.dispersion.dispersion > 0.0f, "colour splitting in glass is not drawn" },
                     { material.has_diffuse_transmission && material.diffuse_transmission.diffuse_transmission_factor > 0.0f,
@@ -1646,6 +1649,8 @@ namespace Engine
                         material.EmissiveStrength = QuantizeToMaterialPrecision(source.emissive_strength.emissive_strength);
                     ReadGltfAlpha(source, material);
                     material.AlphaCutoff = QuantizeToMaterialPrecision(material.AlphaCutoff);
+                    material.Opacity = QuantizeToMaterialPrecision(material.Opacity);
+                    material.Transmission = QuantizeToMaterialPrecision(material.Transmission);
                     std::copy(std::begin(source.pbr_metallic_roughness.base_color_factor),
                         std::begin(source.pbr_metallic_roughness.base_color_factor) + 3, baseColor);
                     metallic = source.pbr_metallic_roughness.metallic_factor * resolved.AverageMetallic;
@@ -1906,7 +1911,8 @@ namespace Engine
                 && left.Metallic == right.Metallic && left.Roughness == right.Roughness
                 && left.NormalScale == right.NormalScale && left.OcclusionStrength == right.OcclusionStrength
                 && vec(left.EmissiveColor, right.EmissiveColor) && left.EmissiveStrength == right.EmissiveStrength
-                && left.AlphaCutoff == right.AlphaCutoff
+                && left.AlphaCutoff == right.AlphaCutoff && left.Opacity == right.Opacity
+                && left.Transmission == right.Transmission
                 && left.Textures.BaseColor == right.Textures.BaseColor && left.Textures.Normal == right.Textures.Normal
                 && left.Textures.Orm == right.Textures.Orm && left.Textures.Emissive == right.Textures.Emissive
                 && left.Textures.Opacity == right.Textures.Opacity

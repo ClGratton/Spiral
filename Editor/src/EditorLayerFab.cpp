@@ -108,6 +108,12 @@ namespace
     }
 }
 
+std::filesystem::path EditorLayer::UserDataFolder()
+{
+    const fs::path base = XdgBase("XDG_DATA_HOME", ".local/share");
+    return base.empty() ? base : base / "Spiral";
+}
+
 // ---------------------------------------------------------------- project location
 
 void EditorLayer::RefreshProjectLocation()
@@ -137,6 +143,15 @@ std::filesystem::path EditorLayer::ResolveProjectPath(std::string_view path, boo
     if (m_ProjectPathsRelativeToManifest)
         return m_ProjectRoot / relative;
     return searchLegacyRoots ? Engine::AssetFileSystem::ResolvePath(path) : relative;
+}
+
+// Where a material is written. One below the registry's folder is this project's own: the search
+// would find, and save over, one of the same name that another project left above the program.
+std::filesystem::path EditorLayer::ResolveMaterialForSave(std::string_view path) const
+{
+    const fs::path inside = fs::path(std::string(path)).lexically_normal().lexically_relative(
+        fs::path(m_AssetRegistryPath).lexically_normal().parent_path());
+    return ResolveProjectPath(path, inside.empty() || *inside.begin() == "..");
 }
 
 bool EditorLayer::RefreshManifestDigest()
@@ -190,8 +205,15 @@ bool EditorLayer::OpenCommandLineProject(const Engine::ApplicationCommandLineArg
     RefreshProjectLocation();
     if (fs::exists(manifest, error))
     {
-        if (!LoadProject())
+        if (LoadProject())
+            return true;
+        // A script needs the failure; a person can go on under a new name.
+        if (!m_AttendedRun)
             throw std::runtime_error("could not open the --project manifest " + m_ProjectPath);
+        m_ScenePath = "Scenes/Main.spiral";
+        m_AssetRegistryPath = "Assets/assets.spiralassets";
+        MarkProjectUnreadable();
+        EnsureDefaultSceneEntities();
         return true;
     }
 

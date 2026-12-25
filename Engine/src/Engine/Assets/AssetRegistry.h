@@ -3,6 +3,7 @@
 #include "Engine/Assets/AssetHandle.h"
 
 #include <filesystem>
+#include <iosfwd>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -75,12 +76,23 @@ namespace Engine
 
         bool SaveToFile(const std::filesystem::path& path) const;
         bool LoadFromFile(const std::filesystem::path& path);
+        // The file format without the file. path is where the registry belongs: it anchors
+        // the cooked roots and names the text in messages.
+        bool WriteText(std::string& outText, const std::filesystem::path& path) const;
+        bool ReadText(std::istream& input, const std::filesystem::path& path);
 
         static AssetHandle GenerateStableHandle(AssetType type, std::string_view sourcePath);
         static std::string NormalizeSourcePath(std::string_view sourcePath);
-        // Empty means the legacy mutable cooked location. A nonempty root must be
-        // a canonical project-relative portable path before it can be published.
+        // Empty means the Editor's shared output/imports: generated content, and imports of
+        // earlier versions until the project opens. A nonempty root must be a canonical
+        // project-relative portable path before it can be published.
         static bool IsValidCookedRoot(std::string_view cookedRoot);
+        // A model or texture imported from a file into the project's own folder (LocalImports.h).
+        // Its source path may change with the project; the path inside the cooked file does not.
+        static bool IsProjectOwnedImport(const AssetMetadata& metadata)
+        {
+            return metadata.SourcePolicy == AssetSourcePolicy::PhysicalFile && !metadata.CookedRoot.empty();
+        }
 
     private:
         const AssetMetadata* FindByPath(AssetType type, std::string_view normalizedSourcePath) const;

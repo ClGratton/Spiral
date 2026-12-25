@@ -10,6 +10,10 @@ param(
 )
 
 $ErrorActionPreference = "Stop"
+. (Join-Path $PSScriptRoot "IsolatedEditorState.ps1")
+$EditorStateRoot = (Resolve-Path (Join-Path $PSScriptRoot "..")).Path
+Save-EditorState $EditorStateRoot
+try {
 $Root = (Resolve-Path (Join-Path $PSScriptRoot "..")).Path
 . (Join-Path $PSScriptRoot "InvokeBoundedProcess.ps1")
 
@@ -68,3 +72,4 @@ try {
     $env:SPIRAL_KEEP_SMOKE_ARTIFACTS = $SavedKeep
     Pop-Location
 }
+} finally { Restore-EditorState $EditorStateRoot }

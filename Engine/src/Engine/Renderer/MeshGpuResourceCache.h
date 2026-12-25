@@ -21,6 +21,8 @@ namespace Engine
         // DrawIndexed therefore uses this explicit zero base vertex.
         int BaseVertex = 0;
         u32 MaterialSlot = 0;
+        // Centre of the vertices' box in mesh space; see-through parts are sorted by it.
+        float BoundsCenter[3] {};
     };
 
     // This bundle is intentionally Ref-owned so an accepted RenderGraph frame

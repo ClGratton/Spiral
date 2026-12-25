@@ -14,11 +14,15 @@ function Invoke-BoundedProcess {
         [int]$TimeoutSeconds = 180,
 
         [ValidateRange(1, 200)]
-        [int]$LastOutputLineCount = 40
+        [int]$LastOutputLineCount = 40,
+
+        # Called with each output line and the process while it runs, to act on an event instead of after a time.
+        [scriptblock]$OnLine
     )
 
     function Get-ProcessTreeIds([int]$RootProcessId) {
-        $Processes = @(Get-CimInstance Win32_Process -ErrorAction SilentlyContinue)
+        # A process older than the root is not its child: its parent died and the root got that number.
+        $Processes = @(Get-CimInstance Win32_Process -ErrorAction SilentlyContinue | Where-Object CreationDate -ge $Process.StartTime)
         $Pending = [System.Collections.Generic.Queue[int]]::new()
         $Seen = [System.Collections.Generic.HashSet[int]]::new()
         $Pending.Enqueue($RootProcessId)
@@ -62,6 +66,8 @@ function Invoke-BoundedProcess {
         $StartInfo.UseShellExecute = $false
         $StartInfo.RedirectStandardOutput = $true
         $StartInfo.RedirectStandardError = $true
+        # A detached caller has no standard input, and tools such as sha256sum fail without one.
+        $StartInfo.RedirectStandardInput = $true
         $StartInfo.CreateNoWindow = $true
         # Engine windows of a supervised child never take focus.
         $StartInfo.EnvironmentVariables["GE_BACKGROUND_WINDOW"] = "1"
@@ -72,6 +78,7 @@ function Invoke-BoundedProcess {
         if (!$Process.Start()) {
             throw "[$Label] Failed to start child process: $FilePath"
         }
+        $Process.StandardInput.Close()
 
         $StandardOutputReader = $Process.StandardOutput
         $StandardErrorReader = $Process.StandardError
@@ -93,6 +100,7 @@ function Invoke-BoundedProcess {
                     }
                     $Lines.Add($Line)
                     Write-Host $Line
+                    if ($OnLine) { & $OnLine $Line $Process }
                     if ($Read.Stream -eq "StandardOutput") {
                         $StandardOutputRead = $StandardOutputReader.ReadLineAsync()
                         $Read.Task = $StandardOutputRead

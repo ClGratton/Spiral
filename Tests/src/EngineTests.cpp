@@ -10,8 +10,10 @@
     #endif
 #endif
 
+#include "Engine/Core/Application.h"
 #include "Engine/Platform/WindowBackgroundPolicy.h"
 #include "Engine/Core/Log.h"
+#include "Engine/Core/LongPaths.h"
 #include "Engine/Core/LayerStack.h"
 #include "Engine/Core/Sha256.h"
 #include "Engine/Diagnostics/CrashHandler.h"
@@ -32,6 +34,7 @@
 #include "Engine/Renderer/ColorPipelineSettings.h"
 #include "Engine/Renderer/FramePacingPolicy.h"
 #include "Engine/Renderer/FramePacingBenchmark.h"
+#include "Engine/Renderer/FramePacingSmoke.h"
 #include "Engine/Renderer/Renderer.h"
 #include "Engine/Renderer/AsyncShaderPackageService.h"
 #include "Engine/Renderer/NVRHI/D3D12ViewportShaderReloadCoordinator.h"
@@ -73,12 +76,14 @@
 #include "ProjectManifestTests.h"
 #include "FabBrowserCoreTests.h"
 #include "EditorHistoryStateTests.h"
+#include "RecoveryCopyTests.h"
 #include "HistoryStoreTests.h"
 #include "CommandsCoreTests.h"
 #include "SelectionLayoutTests.h"
 #include "SceneExposureTests.h"
 #include "SkyScatteringTests.h"
 #include "MaterialSlotTests.h"
+#include "SceneTransparencyTests.h"
 #include "SurfaceTangentTests.h"
 #include "GizmoInteractionTests.h"
 #include "GizmoSessionTests.h"
@@ -102,6 +107,7 @@
 #include "RhiTextureWriteTests.h"
 #include "FabImportReceiptTests.h"
 #include "TestSupport/GeneratedTest.h"
+#include "TestSupport/PrivateTempFolder.h"
 #include "TestSupport/StructuredFuzz.h"
 
 #include <algorithm>
@@ -184,6 +190,62 @@ namespace
     };
 
     std::string g_SkipReason;
+
+    // Keeps what a test writes to stderr, so a failure can repeat it beside the test's name.
+    class StderrCapture final : public std::streambuf
+    {
+    public:
+        StderrCapture() : m_Previous(std::cerr.rdbuf(this)) {}
+        ~StderrCapture() override { std::cerr.rdbuf(m_Previous); }
+        StderrCapture(const StderrCapture&) = delete;
+        StderrCapture& operator=(const StderrCapture&) = delete;
+
+        std::string Take()
+        {
+            const std::lock_guard lock(m_Mutex);
+            return std::exchange(m_Text, {});
+        }
+
+    private:
+        int_type overflow(int_type character) override
+        {
+            if (traits_type::eq_int_type(character, traits_type::eof()))
+                return traits_type::not_eof(character);
+            const char value = traits_type::to_char_type(character);
+            return xsputn(&value, 1) == 1 ? character : traits_type::eof();
+        }
+
+        std::streamsize xsputn(const char* text, std::streamsize size) override
+        {
+            const std::lock_guard lock(m_Mutex);
+            m_Text.append(text, static_cast<size_t>(size));
+            return m_Previous->sputn(text, size);
+        }
+
+        int sync() override
+        {
+            const std::lock_guard lock(m_Mutex);
+            return m_Previous->pubsync();
+        }
+
+        std::streambuf* m_Previous;
+        std::mutex m_Mutex;
+        std::string m_Text;
+    };
+
+    void PrintFailureReason(const std::string& captured)
+    {
+        // The last lines: a hostile-input test can log hundreds before the check that failed.
+        constexpr size_t maximumLines = 40;
+        std::vector<std::string> lines;
+        std::istringstream input(captured);
+        for (std::string line; std::getline(input, line);)
+            lines.push_back(std::move(line));
+        if (lines.empty())
+            lines.push_back("the test printed no reason");
+        for (size_t index = lines.size() > maximumLines ? lines.size() - maximumLines : 0; index < lines.size(); ++index)
+            std::cout << "    " << lines[index] << '\n';
+    }
 
     enum class SelectionKind
     {
@@ -736,7 +798,7 @@ namespace
             return result;
         }
 
-        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+        const auto deadline = std::chrono::steady_clock::now() + SpiralTests::kHangGuard;
         while (std::chrono::steady_clock::now() < deadline)
         {
             const pid_t waited = ::waitpid(child, &result.Status, WNOHANG);
@@ -759,7 +821,7 @@ namespace
                 result.Waited = true;
         }
 
-        const auto cleanupDeadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+        const auto cleanupDeadline = std::chrono::steady_clock::now() + SpiralTests::kHangGuard;
         while (std::chrono::steady_clock::now() < cleanupDeadline)
         {
             if (::kill(-child, 0) != 0 && errno == ESRCH)
@@ -1620,7 +1682,7 @@ namespace
             created = LocalPackageSnapshot::Create(source, staging, options, snapshot, error);
             finished = true;
         });
-        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(20);
+        const auto deadline = std::chrono::steady_clock::now() + SpiralTests::kHangGuard;
         while (!finished && std::chrono::steady_clock::now() < deadline)
             std::this_thread::sleep_for(std::chrono::milliseconds(5));
         const bool blocked = !finished;
@@ -2418,6 +2480,118 @@ namespace
                 "target and candidate changes rebase from the last release without reusing stale deadlines");
     }
 
+    // Behavior: the live pacing smoke passes a correct pacer however late the computer delivers, and
+    // rejects a missing wait, a wait in the wrong place and an ignored target change.
+    // Oracle: the production pacer on the scripted clock, with one defect put into its record.
+    bool TestFramePacingSmokeRejectsEachDefect()
+    {
+        enum class Defect { None, NoWait, WaitNotPassed, WrongPlace, IgnoredTarget, WrongLimiter };
+        // Returns whether every frame passed. `lateness` is what a busy computer adds to each interval.
+        const auto run = [](Engine::SmoothFrametimeCandidate candidate, double newTarget, double lateness, Defect defect)
+        {
+            using Phase = Engine::RendererFrameLifecyclePhase;
+            const bool interFrame = candidate == Engine::SmoothFrametimeCandidate::InterFrame;
+            FakeFramePacingClock real;
+            Engine::ScriptedFramePacingClock clock(real);
+            Engine::SmoothFrametimePacer pacer;
+            Engine::FramePacingSmoke smoke(5.0);
+            Engine::RendererFrameTiming previous;
+            double previousInterval = 0.0;
+            bool passed = true;
+            for (Engine::u64 frame = 0; frame < Engine::FramePacingSmoke::kScriptedFrames; ++frame)
+            {
+                const double target = frame >= 2 ? newTarget : 5.0;
+                Engine::RendererFrameTiming timing;
+                timing.FrameIndex = frame;
+                timing.FramePacingPolicy.EffectiveMode = Engine::FramePacingMode::SmoothFrametime;
+                timing.FramePacingPolicy.Candidate = candidate;
+                timing.FramePacingPolicy.SmoothTargetFramesPerSecond = defect == Defect::IgnoredTarget ? 5.0 : target;
+                clock.SetFrameMilliseconds(smoke.NextFrameMilliseconds(target));
+                const double realStart = real.Now;
+                Engine::FramePacingWaitResult result = pacer.Apply(timing.FramePacingPolicy, candidate, clock);
+                const double interval = real.Now - realStart + lateness;
+                timing.StartToStartMilliseconds = frame == 0 ? 0.0 : interFrame ? interval : previousInterval;
+                previousInterval = interval;
+                if (frame > 0)
+                    timing.CadencePreviousFrameIndex = frame - 1;
+                if (defect == Defect::NoWait)
+                    result = {};
+                const double passedMs = defect == Defect::WaitNotPassed ? 0.0 : result.WaitMilliseconds;
+                double released = interFrame ? -0.5 : 3.0 + passedMs;
+                if (defect == Defect::WrongPlace)
+                    released += interFrame ? 1.0 : 5.0;
+                timing.Waits.push_back({ Engine::RendererFrameWaitKind::IntentionalPacing, false, 0.0 });
+                Engine::RendererFrameWaitTiming wait(Engine::RendererFrameWaitKind::IntentionalPacing, result.Applied,
+                    result.WaitMilliseconds, candidate, result.DeadlineMissed);
+                wait.BeganMillisecondsFromFrameStart = released - passedMs;
+                wait.ReleasedMillisecondsFromFrameStart = released;
+                timing.Waits.push_back(wait);
+                const double submitted = interFrame ? 4.0 : 4.0 + passedMs;
+                timing.Lifecycle = { { Phase::FrameStart, 0.0 }, { Phase::InputSimulation, 2.0 },
+                    { Phase::RenderSubmission, submitted }, { Phase::PresentEnd, submitted + 1.0 } };
+                timing.Presentation.PresentSucceeded = true;
+                timing.Presentation.ApplicationFrameIndex = frame;
+                const auto limiter = Engine::ClassifyEffectiveLimitingSource(timing, frame ? &previous : nullptr,
+                    Engine::RendererBackend::NVRHID3D12);
+                timing.EffectiveLimitingSource = defect == Defect::WrongLimiter
+                    ? Engine::RendererEffectiveLimitingSource::Unresolved : limiter.Source;
+                timing.EffectiveLimitingSourceFrameIndex = limiter.SourceFrameIndex;
+                passed = smoke.Check(timing, target, 0.0).empty() && passed;
+                previous = timing;
+            }
+            return passed && smoke.IsComplete();
+        };
+
+        bool ok = true;
+        for (const auto candidate : { Engine::SmoothFrametimeCandidate::InterFrame, Engine::SmoothFrametimeCandidate::SubmissionGate })
+        {
+            const std::string name = Engine::ToString(candidate);
+            for (const double newTarget : { 5.0, 2.0, 10.0, 1000.0 })
+                for (const double lateness : { 0.0, 40.0, 5000.0 })
+                    ok = Expect(run(candidate, newTarget, lateness, Defect::None), name + " correct pacing passes at "
+                        + std::to_string(newTarget) + " fps, " + std::to_string(lateness) + " ms late") && ok;
+            for (const double lateness : { 0.0, 5000.0 })
+            {
+                ok = Expect(!run(candidate, 5.0, lateness, Defect::NoWait), name + " without a wait is rejected") && ok;
+                ok = Expect(!run(candidate, 5.0, lateness, Defect::WaitNotPassed), name + " wait that did not pass is rejected") && ok;
+                ok = Expect(!run(candidate, 5.0, lateness, Defect::WrongPlace), name + " wait in the wrong place is rejected") && ok;
+                ok = Expect(!run(candidate, 2.0, lateness, Defect::IgnoredTarget)
+                    && !run(candidate, 1000.0, lateness, Defect::IgnoredTarget), name + " ignored target change is rejected") && ok;
+            }
+            ok = Expect(!run(candidate, 5.0, 0.0, Defect::WrongLimiter), name + " unnamed limiter of an on-time frame is rejected") && ok;
+        }
+        return ok;
+    }
+
+    // Behavior: the interval that ends with the first frame after a target change is judged against the
+    // new target. Failure hypothesis: the old target was used, so the longer interval of a lowered
+    // target was also blamed on Present, and two sources gave none.
+    bool TestFrameLimiterFollowsTheNewTargetAtOnce()
+    {
+        Engine::RendererFrameTiming source, cadence;
+        source.FrameIndex = 1;
+        source.CpuActiveMilliseconds = 27.0;
+        source.FramePacingPolicy.EffectiveMode = Engine::FramePacingMode::SmoothFrametime;
+        source.FramePacingPolicy.SmoothTargetFramesPerSecond = 5.0;
+        source.Presentation.PresentSucceeded = true;
+        source.Presentation.ApplicationFrameIndex = 1;
+        cadence.FrameIndex = 2;
+        cadence.CadencePreviousFrameIndex = 1;
+        cadence.FramePacingPolicy = source.FramePacingPolicy;
+        cadence.FramePacingPolicy.SmoothTargetFramesPerSecond = 2.0;
+        cadence.StartToStartMilliseconds = 500.008;
+        cadence.Waits = { { Engine::RendererFrameWaitKind::IntentionalPacing, true, 466.9742 } };
+        const auto lowered = Engine::ClassifyEffectiveLimitingSource(cadence, &source, Engine::RendererBackend::NVRHIVulkan);
+        cadence.FramePacingPolicy.SmoothTargetFramesPerSecond = 1000.0;
+        cadence.StartToStartMilliseconds = 50.0;
+        cadence.Waits.clear();
+        const auto raised = Engine::ClassifyEffectiveLimitingSource(cadence, &source, Engine::RendererBackend::NVRHIVulkan);
+        return Expect(lowered.Source == Engine::RendererEffectiveLimitingSource::RequestedTargetCadence && lowered.SourceFrameIndex == 2,
+                "a lowered target limits its first interval")
+            && Expect(raised.Source == Engine::RendererEffectiveLimitingSource::VulkanFifoPresent && raised.SourceFrameIndex == 1,
+                "a raised target that is missed names the present of the previous frame");
+    }
+
     bool TestFrameLifecycleTelemetryOrderAndUnavailableStates()
     {
         Engine::RendererFrameTiming trace;
@@ -2896,7 +3070,8 @@ namespace
         std::string error;
         const bool wrote = Engine::FramePacingBenchmarkCapture::WriteAttachmentReadiness(readiness, path / "ready.json", error);
         const std::string ready = wrote ? [&] { std::ifstream input(path / "ready.json"); return std::string(std::istreambuf_iterator<char>(input), {}); }() : std::string();
-        const std::filesystem::path noParentPath = "frame-pacing-attachment-ready.json";
+        // In the working folder, which two runs may share.
+        const std::filesystem::path noParentPath = Spiral::Tests::PrivateTempFolder::Name() + "-ready.json";
         const bool wroteWithoutParent = Engine::FramePacingBenchmarkCapture::WriteAttachmentReadiness(readiness, noParentPath, error);
         const bool valid = Engine::FramePacingBenchmarkCapture::IsValidAttachmentRelease(readiness, "schema=1\nrunId=run-attachment-7\npid=77\n", error);
         const bool staleRejected = !Engine::FramePacingBenchmarkCapture::IsValidAttachmentRelease(readiness, "schema=1\nrunId=old-run\npid=77\n", error);
@@ -5116,6 +5291,7 @@ namespace
             5120, false, true, true, 4, signedByteNormals);
 
         AssetRegistry registry;
+        registry.SetCookedArtifactBasePath("output/tests/gltf-imports");
         const GltfImportResult authored = GltfImporter::Import(authoredFiles.first, registry);
         MeshArtifact authoredArtifact;
         std::string error;
@@ -5197,6 +5373,7 @@ namespace
             && signedByteConverted && signedShortConverted;
 
         std::error_code filesystemError;
+        std::filesystem::remove_all("output/tests/gltf-imports", filesystemError);
         for (const auto& files : { authoredFiles, fallbackFiles, clockwiseFiles, malformedFiles,
                  malformedTypeFiles, nonfiniteFiles, degenerateFiles, quantizedByteFiles,
                  quantizedShortFiles, quantizedMissingExtensionFiles, quantizedOptionalExtensionFiles,
@@ -5762,6 +5939,7 @@ namespace
             && rowPitch == 32 && byteCount == 64
             && RHI::IsTextureReadbackFormatSupported(RHI::Format::R8G8B8A8Unorm)
             && RHI::IsTextureReadbackFormatSupported(RHI::Format::R16G16B16A16Float)
+            && RHI::IsTextureReadbackFormatSupported(RHI::Format::R16G16Float)
             && RHI::IsTextureReadbackFormatSupported(RHI::Format::BC5Unorm)
             && RHI::IsTextureReadbackFormatSupported(RHI::Format::BC7UnormSrgb)
             && !RHI::IsTextureReadbackFormatSupported(RHI::Format::R8Unorm)
@@ -6204,6 +6382,9 @@ namespace
         request.DiscontinuousRelocation = true;
         const CameraView teleported = tracker.BuildView(request, snappedPolicy);
         request.DiscontinuousRelocation = false;
+        // The exposure of a view starts over at a cut, not when its floating origin moves.
+        if (!initial.Cut || !crossedForwardBand.TemporalHistoryInvalidated || crossedForwardBand.Cut || !teleported.Cut)
+            return false;
 
         TrackedCameraViewRequest secondView = request;
         secondView.StableViewId = 202;
@@ -6754,7 +6935,10 @@ namespace
             && std::string_view(ToString(SceneDebugView::Lit)) == "Lit"
             && std::string_view(ToString(SceneDebugView::MaterialId)) == "MaterialId"
             && std::string_view(ToString(SceneDebugView::GeometricNormal)) == "GeometricNormal"
-            && std::string_view(ToString(SceneDebugView::ShadowCaster)) == "ShadowCaster";
+            && std::string_view(ToString(SceneDebugView::ShadowCaster)) == "ShadowCaster"
+            && TryParseSceneDebugView("AmbientOcclusion", parsed)
+            && parsed == SceneDebugView::AmbientOcclusion
+            && std::string_view(ToString(SceneDebugView::AmbientOcclusion)) == "AmbientOcclusion";
         const SceneDebugView beforeUnknownParse = parsed;
         const bool unknownRejected = !TryParseSceneDebugView("material-id", parsed)
             && parsed == beforeUnknownParse;
@@ -7361,7 +7545,11 @@ namespace
         SceneMaterialRow blendedRow = opaqueRow;
         blendedRow.Id = 3;
         blendedRow.Material.AlphaMode = MaterialAlphaMode::Blend;
-        frame.MaterialRows = { errorRow, opaqueRow, maskedRow, blendedRow };
+        // Glass casts no shadow in any alpha mode.
+        SceneMaterialRow glassRow = maskedRow;
+        glassRow.Id = 4;
+        glassRow.Material.Transmission = 0.5f;
+        frame.MaterialRows = { errorRow, opaqueRow, maskedRow, blendedRow, glassRow };
         const auto instance = [](u32 materialId, bool casts, Math::Vec3 translation)
         {
             SceneRasterInstance result;
@@ -7375,7 +7563,8 @@ namespace
             instance(2, true, { 0.0f, 0.0f, 4.0f }),
             instance(3, true, { 2.0f, 0.0f, 4.0f }),
             instance(1, false, { 0.0f, 2.0f, 4.0f }),
-            instance(0, true, { 0.0f, -2.0f, 4.0f })
+            instance(0, true, { 0.0f, -2.0f, 4.0f }),
+            instance(4, true, { 0.0f, 0.0f, 5.0f })
         };
         ClusteredLightRecord light;
         light.SourceEntity = 91;
@@ -7398,7 +7587,7 @@ namespace
             && prepared.OpaqueCasterCount == 1
             && prepared.AlphaTestedCasterCount == 1
             && prepared.ConservativeErrorCasterCount == 1
-            && prepared.BlendExcludedCount == 1
+            && prepared.BlendExcludedCount == 2
             && prepared.ComponentExcludedCount == 1
             && prepared.Casters.size() == 3
             && prepared.Casters[0].InstanceIndex == 0
@@ -12361,9 +12550,14 @@ float4 main(VertexInput input) : SV_Position
             m_Table = &table;
             return true;
         }
-        bool BindGraphicsSampledTexture(Engine::RHI::Texture& texture) override
+        bool BindGraphicsSampledTextures(std::span<Engine::RHI::Texture* const> textures) override
         {
             m_FixedTexture = nullptr;
+            if (!m_Recording || !m_Pipeline || textures.empty()
+                || !m_Pipeline->GetDescription().FixedSampledTexture
+                || textures.size() != m_Pipeline->GetDescription().FixedSampledTexture->TextureCount)
+                return false;
+            Engine::RHI::Texture& texture = *textures.front();
             Engine::RHI::ResourceState state = Engine::RHI::ResourceState::Unknown;
             if (!m_Recording || !m_Pipeline
                 || !Engine::RHI::IsValidFixedSampledTexturePipeline(m_Pipeline->GetDescription())
@@ -12904,6 +13098,16 @@ float4 main(VertexInput input) : SV_Position
         combined.FixedSampledTexture->PointSampling = true;
         PipelineDescription invalidFixedSpace = combined;
         invalidFixedSpace.FixedSampledTexture->RegisterSpace = 1;
+        PipelineDescription twoFixed = combined;
+        twoFixed.FixedSampledTexture->TextureCount = 2;
+        ShaderDescription twoFixedDescription = combinedPixelDescription;
+        twoFixedDescription.Reflection.push_back({ "SceneAmbientOcclusionMap", 't', 1, 2, ShaderStage::Pixel,
+            "Texture2D", "float32x2", 1, 0, 1, 2 });
+        SampledTextureTableTestShader twoFixedPixel(twoFixedDescription);
+        PipelineDescription twoFixedMatch = twoFixed;
+        twoFixedMatch.PixelShader = &twoFixedPixel;
+        PipelineDescription threeFixed = twoFixedMatch;
+        threeFixed.FixedSampledTexture->TextureCount = 3;
         PipelineDescription missingFixedSampler = combined;
         ShaderDescription missingFixedSamplerDescription = combinedPixelDescription;
         missingFixedSamplerDescription.Reflection.pop_back();
@@ -12961,6 +13165,7 @@ float4 main(VertexInput input) : SV_Position
             && (combinedList->SetGraphicsPipeline(*combinedPipeline), true)
             && !combinedList->BindGraphicsSampledTexture(*error)
             && combinedList->BindGraphicsSampledTextureTable(*table)
+            && !combinedList->BindGraphicsSampledTextures(std::array<Texture*, 2> { error.get(), error.get() })
             && combinedList->BindGraphicsSampledTexture(*error)
             && (combinedList->DrawIndexed(3, 1, 0, 0, 0),
                 combinedRecording->DrawCount == 1
@@ -12980,6 +13185,9 @@ float4 main(VertexInput input) : SV_Position
                     && combinedBindingFlow && !rejectedFixedSpace
                     && !rejectedMissingFixedSampler,
                 "one point-sampled fixed texture coexists with the bounded material table and requires table-first exact binding")
+            && Expect(IsValidFixedSampledTexturePipeline(twoFixedMatch) && !IsValidFixedSampledTexturePipeline(twoFixed)
+                    && !IsValidFixedSampledTexturePipeline(threeFixed),
+                "a second fixed texture must be declared by the shader, and there is no third")
             && Expect(IsValidFixedSampledTexturePipeline(multisampledMatch)
                     && !IsValidFixedSampledTexturePipeline(multisampledRead)
                     && !IsValidFixedSampledTexturePipeline(multisampledMissing)
@@ -13039,6 +13247,12 @@ float4 main(VertexInput input) : SV_Position
         badCount.SampleCount = 3;
         SceneRenderingSettings badShadow = defaults;
         badShadow.ShadowResolution = 1000;
+        SceneRenderingSettings badRadius = defaults;
+        badRadius.AmbientOcclusionRadius = 0.0;
+        SceneRenderingSettings badStrength = defaults;
+        badStrength.AmbientOcclusionStrength = std::numeric_limits<double>::quiet_NaN();
+        SceneRenderingSettings onlyOcclusion = defaults;
+        onlyOcclusion.AmbientOcclusion = NewProjectSceneRenderingSettings().AmbientOcclusion;
         const SceneRenderingSettings before = Renderer::GetSceneRenderingSettings();
         return Expect(defaults.SampleCount == 4 && defaults.Cleanup == SceneEdgeCleanup::Cmaa2
                 && status.Active == defaults && status.Fallback.empty()
@@ -13049,7 +13263,12 @@ float4 main(VertexInput input) : SV_Position
             && Expect(overridden.Active.SampleCount == 1 && overridden.Active.Cleanup == SceneEdgeCleanup::None
                 && !overridden.Fallback.empty() && badOverride.Active == defaults,
                 "a valid command-line override wins and an invalid one is ignored")
+            && Expect(defaults.AmbientOcclusion == SceneAmbientOcclusion::Off
+                && NewProjectSceneRenderingSettings().AmbientOcclusion != SceneAmbientOcclusion::Off
+                && NewProjectSceneRenderingSettings() == onlyOcclusion && IsValidSceneRenderingSettings(onlyOcclusion),
+                "ambient occlusion is on in a new project only, and nothing else differs")
             && Expect(!Renderer::SetSceneRenderingSettings(badCount) && !Renderer::SetSceneRenderingSettings(badShadow)
+                && !Renderer::SetSceneRenderingSettings(badRadius) && !Renderer::SetSceneRenderingSettings(badStrength)
                 && Renderer::GetSceneRenderingSettings() == before, "invalid settings are rejected unchanged");
     }
 
@@ -13984,6 +14203,71 @@ static bool TestSceneShaderDoesNotQueryRootDescriptorSize()
     return !source.empty() && source.find("SceneLightPayload.GetDimensions") == std::string::npos;
 }
 
+// A person's launch may change its graphics API and opens a message window, so nothing
+// a script starts may count as one.
+static bool TestUnattendedLaunchDecision()
+{
+    const auto unattended = [](const char* argument, bool headless, bool background)
+    {
+        char program[] = "Editor";
+        std::string text = argument;
+        char* values[] = { program, text.data() };
+        Engine::ApplicationSpecification specification;
+        specification.CommandLineArgs = { 2, values };
+        specification.Window.Headless = headless;
+        return Engine::IsUnattendedLaunch(specification, background);
+    };
+    using Engine::ResolveBackgroundWindow;
+    return !unattended("--project=Game", false, ResolveBackgroundWindow(false, nullptr, false))
+        && !unattended("--renderer-vulkan", false, ResolveBackgroundWindow(false, "0", true))
+        && unattended("--project=Game", true, false)
+        && unattended("--project=Game", false, ResolveBackgroundWindow(false, nullptr, true))
+        && unattended("--project=Game", false, ResolveBackgroundWindow(false, "1", false))
+        // Also when somebody asked to see the window of an automated run.
+        && unattended("--smoke-test", false, ResolveBackgroundWindow(true, "0", false))
+        && unattended("--capture-viewport", false, false)
+        && unattended("--frame-pacing-benchmark", false, false)
+        && unattended("--renderer-fallback-smoke=D3D12", false, false);
+}
+
+static bool TestProcessHasItsOwnTempFolder()
+{
+    // Canonical, because Windows gets a folder past MAX_PATH by its short name.
+    return (std::filesystem::canonical(std::filesystem::temp_directory_path()) / "file").parent_path().filename()
+        == Spiral::Tests::PrivateTempFolder::Name();
+}
+
+// The API of a start, for builds this machine cannot make. Rows: build, argument, expected.
+static bool TestNativeApiChoice()
+{
+    constexpr auto D3D12 = Engine::RHI::Backend::NVRHID3D12;
+    constexpr auto Vulkan = Engine::RHI::Backend::NVRHIVulkan;
+    const struct { bool HasD3D12; bool HasVulkan; const char* Argument; Engine::RHI::Backend Expected; } rows[] = {
+        { true, true, "--project=Game", D3D12 },
+        { true, true, "--renderer-vulkan", Vulkan },
+        { true, true, "--vulkan-render-smoke", Vulkan },
+        { true, true, "--renderer-d3d12", D3D12 },
+        { true, true, "--renderer-fallback-smoke=Vulkan", Vulkan },
+        { true, true, "--renderer-fallback-smoke=D3D12", D3D12 },
+        { true, false, "--project=Game", D3D12 },
+        { true, false, "--renderer-fallback-smoke=Vulkan", D3D12 },
+        { true, false, "--renderer-vulkan", Vulkan },
+        { false, true, "--project=Game", Vulkan },
+        { false, true, "--smoke-test", Vulkan },
+        { false, true, "--renderer-fallback-smoke=D3D12", Vulkan },
+        { false, true, "--renderer-d3d12", D3D12 },
+    };
+    for (const auto& row : rows)
+    {
+        char program[] = "Editor";
+        std::string text = row.Argument;
+        char* values[] = { program, text.data() };
+        if (Engine::Renderer::ChooseNativeApi({ 2, values }, row.HasD3D12, row.HasVulkan) != row.Expected)
+            return false;
+    }
+    return true;
+}
+
 static bool TestBackgroundWindowDecision()
 {
     using Engine::ResolveBackgroundWindow;
@@ -14029,6 +14313,7 @@ int ReportGltfImports(const std::filesystem::path& folder)
     for (const std::filesystem::path& file : files)
     {
         AssetRegistry registry;
+        registry.SetCookedArtifactBasePath("output/tests/gltf-report");
         const GltfImportResult result = GltfImporter::Import(file, registry);
         std::cout << "GLTF\t" << file.generic_string() << '\t';
         MeshArtifact mesh;
@@ -14084,6 +14369,7 @@ int main(int argc, char** argv)
     _CrtSetReportMode(_CRT_ERROR, _CRTDBG_MODE_FILE);
     _CrtSetReportFile(_CRT_ERROR, _CRTDBG_FILE_STDERR);
 #endif
+    Engine::EnableLongPaths(); // as EntryPoint.h does for the engine
 #if defined(GE_PLATFORM_LINUX)
     if (argc >= 2 && std::string_view(argv[1]) == kLinuxFatalSignalProbeArgument)
         return RunLinuxFatalSignalProbe(argc, argv);
@@ -14098,6 +14384,9 @@ int main(int argc, char** argv)
         FAST_TEST("New project exposure shows the default scene unclipped", TestNewProjectExposureShowsDefaultSceneUnclipped),
         FAST_TEST("Scene shader never queries a root descriptor size", TestSceneShaderDoesNotQueryRootDescriptorSize),
         FAST_TEST("Background window decision honours the on-screen override", TestBackgroundWindowDecision),
+        FAST_TEST("Only a launch by a person counts as attended", TestUnattendedLaunchDecision),
+        FAST_TEST("A start without a named backend uses an API the build has", TestNativeApiChoice),
+        FAST_TEST("Every test process has a temp folder of its own", TestProcessHasItsOwnTempFolder),
         FAST_TEST("Core SHA-256 matches independent vectors and streaming boundaries", TestCoreSha256VectorsAndStreaming),
         FAST_TEST("External HTTPS navigation accepts only the declared host", TestExternalHttpsUrlPolicy),
         INTEGRATION_TEST("Fab receipts derive stable identity and preserve provenance transactionally", Spiral::Tests::TestFabImportReceiptAuthority),
@@ -14108,10 +14397,16 @@ int main(int argc, char** argv)
         INTEGRATION_TEST("Asset watcher resolves against an explicit project root and reports every transition", SpiralTests::TestAssetWatcherUsesExplicitProjectRootAndReportsEveryTransition),
         INTEGRATION_TEST("Asset watcher poll cost scales linearly with the asset count", SpiralTests::TestAssetWatcherScalesLinearlyWithAssetCount),
         INTEGRATION_TEST("glTF import places every node, mirrors into engine space and keeps earlier imports", SpiralTests::TestGltfImportPlacesEveryNodeAndKeepsEarlierImports),
+        INTEGRATION_TEST("Project imports: a copied or moved project keeps its own", SpiralTests::TestCopiedProjectsKeepTheirOwnImports),
+        INTEGRATION_TEST("Project imports: a project from before owns them after opening", SpiralTests::TestProjectsFromBeforeOwnTheirImportsAfterOpening),
+        INTEGRATION_TEST("Project imports: an interrupted one leaves the project as it was", SpiralTests::TestInterruptedImportsLeaveTheProjectAsItWas),
+        INTEGRATION_TEST("Project imports: saving removes only what nobody uses", SpiralTests::TestSavingRemovesOnlyImportsNobodyUses),
         INTEGRATION_TEST("glTF importer rejects unsupported geometry encodings escaping buffers and overflowing accessors", SpiralTests::TestGltfImporterRejectsUnsupportedEncodingsAndEscapingBuffers),
         INTEGRATION_TEST("Mesh and texture artifact loaders reject declared counts the file cannot supply", SpiralTests::TestMeshAndTextureArtifactsRejectDeclaredCountsTheFileCannotSupply),
         INTEGRATION_TEST("Mesh and texture artifact stores publish atomically across processes", SpiralTests::TestMeshAndTextureArtifactStoresPublishAtomicallyAcrossProcesses),
         INTEGRATION_TEST("Material asset saves non-finite and precise values that reload exactly", SpiralTests::TestMaterialAssetSavesNonFiniteAndPreciseValuesRoundTripExactly),
+        FAST_TEST("Decimal text reads the same on every system", SpiralTests::TestDecimalTextReadsTheSameOnEverySystem),
+        INTEGRATION_TEST("Project text files hold every value on every system", SpiralTests::TestProjectTextFilesHoldEveryValueOnEverySystem),
         INTEGRATION_TEST("Fab glTF prepare bakes node transforms and derives normals against independent oracles", SpiralTests::TestFabGltfPrepareBakesGeometryAgainstIndependentOracles),
         INTEGRATION_TEST("Fab glTF prepare maps materials textures roles and colour spaces exactly", SpiralTests::TestFabGltfPrepareMapsMaterialsTexturesRolesAndColorSpaces),
         INTEGRATION_TEST("Fab glTF prepare accepts optional content and names what is lost", SpiralTests::TestFabGltfPrepareAcceptsOptionalContentAndNamesWhatIsLost),
@@ -14126,6 +14421,8 @@ int main(int argc, char** argv)
         FAST_TEST("Generated mesh tangents match analytic frames and split mirrored seams", SpiralTests::TestGeneratedTangentsMatchAnalyticFrames),
         INTEGRATION_TEST("Old mesh artifacts gain tangents in memory and stay untouched on disk", SpiralTests::TestOldMeshArtifactsGainTangentsWithoutBeingRewritten),
         INTEGRATION_TEST("Invalid mesh tangents are rejected, not repaired", SpiralTests::TestInvalidMeshTangentsAreRejected),
+        FAST_TEST("See-through parts are sorted back to front", SpiralTests::TestSeeThroughPartsAreSorted),
+        FAST_TEST("Opacity and transmission are stored only when used", SpiralTests::TestSeeThroughMaterialFormat),
         FAST_TEST("Surface flags follow the material and the transform's mirroring", SpiralTests::TestSurfaceFlagsFollowMaterialAndTransform),
         INTEGRATION_TEST("Fab glTF cook stages deterministic generations and stable identities", SpiralTests::TestFabGltfCookStagesDeterministicGenerationsAndStableIdentities),
         INTEGRATION_TEST("Fab glTF candidate construction is failure-atomic and preserves old resolvers", SpiralTests::TestFabGltfCandidateConstructionIsFailureAtomicAndPreservesOldResolvers),
@@ -14140,6 +14437,7 @@ int main(int argc, char** argv)
         INTEGRATION_TEST("Fab project validation always finishes with a result", SpiralTests::TestFabProjectValidatorAlwaysFinishes),
         INTEGRATION_TEST("Fab immutable materials load from their generation root", SpiralTests::TestFabImmutableMaterialLoad),
         INTEGRATION_TEST("Fab ZIP staging sink writes owner-only exact trees and removes only what it owns", SpiralTests::TestFabZipStagingSinkWritesOwnerOnlyExactTrees),
+        INTEGRATION_TEST("Fab import controller works in project paths around and past MAX_PATH", SpiralTests::TestFabImportControllerWorksInLongProjectPaths),
         INTEGRATION_TEST("Fab import controller imports folder ZIP and bare GLB packages end to end", SpiralTests::TestFabImportControllerImportsFolderZipAndGlbPackages),
         INTEGRATION_TEST("Fab import controller classifies reimport replacement update and conflict", SpiralTests::TestFabImportControllerClassifiesReimportReplacementAndConflict),
         INTEGRATION_TEST("Fab import controller rejects hostile packages without changing the project", SpiralTests::TestFabImportControllerRejectsHostilePackagesWithoutChangingTheProject),
@@ -14306,6 +14604,8 @@ int main(int argc, char** argv)
         FAST_TEST("Layer stack clear detaches exactly once before subsystem teardown", TestLayerStackClearDetachesExactlyOnce),
         FAST_TEST("Monotonic deadline waiter retries early wakes and exposes fallback cleanup", TestMonotonicDeadlineWaiterDeterministicFailureAndTailPaths),
         FAST_TEST("Smooth Frametime pacer preserves deadlines overruns and mode switches", TestSmoothFrametimePacerDeadlinesAndModeSwitch),
+        FAST_TEST("Smooth Frametime smoke accepts correct pacing and rejects each defect", TestFramePacingSmokeRejectsEachDefect),
+        FAST_TEST("Frame limiter follows the new target from its first interval", TestFrameLimiterFollowsTheNewTargetAtOnce),
         FAST_TEST("Frame lifecycle telemetry orders phases and retains unavailable feedback", TestFrameLifecycleTelemetryOrderAndUnavailableStates),
         FAST_TEST("Renderer GPU timing preserves exact frame pass and status identity", TestRendererGpuTimingPublicationPreservesExactFrameAndStatuses),
         INTEGRATION_TEST("Frame pacing benchmark retains, aggregates, and exports stable capture artifacts", TestFramePacingBenchmarkRetentionStatisticsAndStableExport),
@@ -14393,13 +14693,23 @@ int main(int argc, char** argv)
         FAST_TEST("Profile scopes can share a block and take a temporary name", SpiralTests::TestProfileScopesCanShareABlock),
         INTEGRATION_TEST("JobSystem WaitIdle outlasts the destruction of a job's captured state", SpiralTests::TestJobSystemWaitIdleOutlastsJobCaptureDestruction),
         INTEGRATION_TEST("JobSystem accounts for a job only after its work and captured state are finished", SpiralTests::TestJobSystemAccountsForJobAfterItsWorkFinished),
+        INTEGRATION_TEST("A recovery copy restores everything unsaved, exactly", SpiralTests::TestRecoveryCopyRestoresEverythingUnsaved),
+        INTEGRATION_TEST("A recovery copy reads its numbers the same on every system", SpiralTests::TestRecoveryCopyReadsNumbersTheSameOnEverySystem),
+        INTEGRATION_TEST("Recovery copies in earlier formats and below long paths open", SpiralTests::TestRecoveryCopyOpensEarlierFormatsAndLongPaths),
+        INTEGRATION_TEST("Damaged, newer and foreign recovery copies are never offered or removed", SpiralTests::TestRecoveryCopyRejectsDamageAndForeignCopies),
+        INTEGRATION_TEST("A failed recovery write and a second Editor keep every good copy", SpiralTests::TestRecoveryCopyFailuresKeepTheGoodCopy),
+        INTEGRATION_TEST("An atomic replacement is confirmed on disk and leaves no temporary file", SpiralTests::TestAtomicFileKeepsOldBytesUntilReplaced),
+        INTEGRATION_TEST("Only an abandoned Save As copy is removed, and no link is followed", SpiralTests::TestAbandonedSaveAsCopiesAreTheOnlyFoldersRemoved),
         INTEGRATION_TEST("Atomic file replacement keeps the mode, follows a symlinked directory and bounds temporary names", SpiralTests::TestAtomicFilePreservesModeFollowsSymlinkedParentAndBoundsTemporaryNames),
+        INTEGRATION_TEST("Long paths work without the registry setting and keep the name refusals", SpiralTests::TestLongPathsWorkWithoutTheRegistrySetting),
+        INTEGRATION_TEST("A reader waits for a file being replaced and a blocked save keeps the old file and says why", SpiralTests::TestAtomicFileReadersWaitForReplacementAndBlockedSavesSayWhy),
         INTEGRATION_TEST("Frame task graph runs worker tasks on the caller when every worker is busy", SpiralTests::TestFrameTaskGraphRunsWorkerTasksWhenEveryWorkerIsBusy),
         INTEGRATION_TEST("Minimized application loop runs no UI phase, latches one decision and waits instead of spinning", SpiralTests::TestApplicationMinimizeLatchesOneUiDecisionAndBacksOff),
         INTEGRATION_TEST("Application teardown cancels layer jobs before the job system joins its workers", SpiralTests::TestApplicationShutdownCancelsLayerJobsBeforeJoiningWorkers),
         INTEGRATION_TEST("Scene load rejects unrenderable transforms, invalid cameras and wrapped ids atomically", SpiralTests::TestSceneLoadRejectsUnrenderableTransformsCamerasAndWrappedIds),
         INTEGRATION_TEST("Scene save refuses everything the loader rejects and keeps the last good file", SpiralTests::TestSceneSaveRefusesEverythingTheLoaderRejectsAndKeepsTheLastGoodFile),
         FAST_TEST("Camera projection validation reaches every producer", SpiralTests::TestCameraProjectionValidationReachesEveryProducer),
+        INTEGRATION_TEST("Scene files hold every value exactly on every system", SpiralTests::TestSceneFilesHoldEveryValueExactlyOnEverySystem),
         INTEGRATION_TEST("Scene main camera absence survives save and reload", SpiralTests::TestSceneMainCameraAbsenceSurvivesSaveAndReload),
         INTEGRATION_TEST("Scene entity id counter saturates instead of wrapping", SpiralTests::TestSceneEntityIdCounterSaturatesInsteadOfWrapping),
         INTEGRATION_TEST("Scene load and entity creation scale linearly", SpiralTests::TestSceneLoadAndLookupScaleLinearly),
@@ -14506,7 +14816,9 @@ int main(int argc, char** argv)
     g_GeneratedReplay = options.ReplayTrace;
     g_GeneratedFailureDirectory = options.FailureDirectory;
     g_TestExecutable = argv[0];
+    Spiral::Tests::PrivateTempFolder temporary;
     Engine::Log::Init();
+    StderrCapture capturedStderr;
 
     const auto suiteStart = std::chrono::steady_clock::now();
     std::vector<TestResult> results;
@@ -14519,6 +14831,7 @@ int main(int argc, char** argv)
         const auto start = std::chrono::steady_clock::now();
         bool passed = false;
         g_SkipReason.clear();
+        capturedStderr.Take();
         try
         {
             passed = test->Function();
@@ -14544,6 +14857,7 @@ int main(int argc, char** argv)
         else
         {
             std::cout << "[  FAILED  ] " << test->Name << " (" << std::fixed << std::setprecision(3) << durationMs << " ms)\n";
+            PrintFailureReason(capturedStderr.Take());
             std::cerr << "  Rerun: \"" << argv[0] << "\" --test \"" << test->Name << "\"\n";
             ++failures;
         }
@@ -14564,6 +14878,11 @@ int main(int argc, char** argv)
 
     Engine::JobSystem::Get().Shutdown();
     Engine::Log::Shutdown();
+    if (failures != 0)
+    {
+        temporary.Keep();
+        std::cout << "The temporary files of this run are kept in " << std::filesystem::temp_directory_path().string() << '\n';
+    }
     std::cout << selected.size() - failures - skipped << "/" << selected.size() << " selected tests passed, "
         << skipped << " skipped\n";
     std::cout << "EngineTestSummaryV1 selection=\"" << selection
@@ -14575,5 +14894,9 @@ int main(int argc, char** argv)
         << " budgetExceeded=" << (budgetExceeded ? "yes" : "no")
         << " report=" << (options.ReportPath ? (reportWritten ? "written" : "failed") : "not-requested")
         << " skipped=" << skipped << '\n';
-    return failures == 0 && !budgetExceeded && reportWritten ? 0 : 1;
+    // The default budget is what a quiet computer keeps. A slow run is reported, not failed; only a
+    // budget that the caller asks for is a limit.
+    if (budgetExceeded)
+        std::cout << "The run took longer than its budget; that says nothing about a test on a busy computer.\n";
+    return failures == 0 && !(options.BudgetMs && budgetExceeded) && reportWritten ? 0 : 1;
 }

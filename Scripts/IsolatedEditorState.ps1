@@ -1,7 +1,7 @@
 # The smokes load and save the Editor's default project under output/. Run them from
-# an empty state and give the previous files back, so results do not depend on the
+# an empty state and give the previous files back, so results do not depend on the Editor settings or the
 # last run and a saved default project is never overwritten.
-$script:EditorStateParts = @("assets", "projects", "scenes")
+$script:EditorStateParts = @("assets", "editor", "projects", "scenes")
 
 function Save-EditorState([string]$Root) {
     $Aside = Join-Path $Root "output/editor-state-aside"

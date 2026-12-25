@@ -111,6 +111,7 @@ REQUIRED_MARKERS=(
     "SceneSkyAtmosphereV1 backend=Vulkan model=Hillaire2020"
     "skyDome=procedural-fullscreen diffuseIrradiance=first-order-zonal graphLabel=Scene-Sky-Atmosphere result=pass"
     "SceneViewportRenderGraphV1 backend=Vulkan passes=8 labels=light-payload-copy,primary-directional-shadow-map,clear,sky-atmosphere,raster,tone-map,spatial-antialiasing,output-handoff execution=pass reference=direct comparator=exact-byte-pass"
+    "SceneViewportRenderGraphV1 backend=Vulkan passes=13 labels=light-payload-copy,primary-directional-shadow-map,ambient-occlusion-geometry,ambient-occlusion,ambient-occlusion-denoise,clear,sky-atmosphere,raster,exposure-metering,tone-map,spatial-antialiasing,debug-overlay,output-handoff execution=pass reference=direct comparator=exact-byte-pass"
     "SceneColorPipelineV2 backend=Vulkan sceneLinear=pre-exposed-finite-RGBA16F exposurePlacement=before-storage toneMapExposure=none finiteClamp=65504 manualExposureEV100=0"
     "ScenePreExposedHdrV1 backend=Vulkan placement=before-RGBA16F scale=exp2-negative-EV toneMapExposure=none finiteClamp=65504 hdrEV2=exact-half doubleApplication=rejected finiteEverywhere=pass singleApplication=pass result=pass"
     "SceneExposureControlV1 backend=Vulkan ev100=-2,0,+2 graph=exact-byte-pass monotonic=pass constants=immutable-retained-cached"
@@ -136,6 +137,7 @@ REQUIRED_MARKERS=(
     "SceneMaterialTextureShaderReadbackV1 backend=Vulkan roles=exact-pass colorSpace=sRGB-linear-pass samplers=declared-pass mip1=pass missing=semantic-defaults-pass invalid=error-resource-pass retention=exact-token-pass result=pass"
     "SceneNormalMapReadbackV1 backend=Vulkan cases=13 oracle=positions-and-uvs result=pass"
     "SceneReliefReadbackV1 backend=Vulkan cases=6 reference=modelled-dome result=pass"
+    "SceneAmbientOcclusionReadbackV1 backend=Vulkan scenes=5 reference=cpu-ray-traced result=pass"
     "SceneMaterialSlotReadbackV1 backend=Vulkan mesh=one materials=opaque,cut-out,two-sided-mapped result=pass"
     "RenderGraphExecutionSmokeV1 backend=Vulkan, barriers=3, callbacks=ordered-pass, undeclared=rejected, submission=pass, topology="
     "RenderGraphTransientAllocationSmokeV1 backend=Vulkan, mode=NonAliasedGpuRetiredPool, lifetime=compatible-sequential-pass, estimatedLogicalAllocatedBytes=64, estimatedLogicalPooledBytes=64, retirement=exact-token-pass, reuse=retired-pass, result=pass"
@@ -240,6 +242,44 @@ for ((ATTEMPT = 1; ATTEMPT <= ITERATIONS; ++ATTEMPT)); do
     if ! grep -Fq 'SceneSurfaceBasisMaterialIdV1 backend=Vulkan invocation=dedicated productionPSMain=preserved authoredNormal=1,2,3-normalized scale=1.3,0.7,2 rotationDegrees=0,0,23' "$SURFACE_LOG" \
         || ! grep -Eq 'expectedDirection=-?[0-9]+([.][0-9]+)?,-?[0-9]+([.][0-9]+)?,-?[0-9]+([.][0-9]+)? readback=[0-9]+,[0-9]+,[0-9]+ expected=[0-9]+,[0-9]+,[0-9]+ tolerance=4 materialId=1 normalTransform=S\^-1\*R interface=production-scene retention=exact-graph-token result=pass' "$SURFACE_LOG"; then
         echo "Dedicated Vulkan surface-basis smoke did not prove oblique normal transformation and material-ID readback." >&2
+        exit 1
+    fi
+
+    TRANSPARENCY_LOG="$LOG_BASE-transparency-attempt-$ATTEMPT.log"
+    set +e
+    (cd "$ROOT" && perl -e '
+        my $timeout = shift;
+        my $child = fork();
+        die "fork failed: $!\n" unless defined $child;
+        if ($child == 0) {
+            setpgrp(0, 0) or die "setpgrp failed: $!\n";
+            exec @ARGV or die "exec failed: $!\n";
+        }
+        $SIG{ALRM} = sub {
+            warn "Vulkan transparency child timed out after ${timeout}s; terminating process group\n";
+            kill "TERM", -$child;
+            sleep 1;
+            kill "KILL", -$child;
+            waitpid($child, 0);
+            exit 124;
+        };
+        alarm $timeout;
+        waitpid($child, 0);
+        alarm 0;
+        my $status = $?;
+        exit(128 + ($status & 127)) if $status & 127;
+        exit($status >> 8);
+    ' "$CHILD_TIMEOUT_SECONDS" "$EDITOR" --vulkan-render-smoke --scene-transparency-smoke --scene-viewport-render-graph-smoke) 2>&1 | tee "$TRANSPARENCY_LOG"
+    TRANSPARENCY_STATUS=${PIPESTATUS[0]}
+    set -e
+    if [[ $TRANSPARENCY_STATUS -ne 0 ]]; then
+        print_crash_reports
+        echo "Dedicated Vulkan transparency smoke failed with exit code $TRANSPARENCY_STATUS on attempt $ATTEMPT/$ITERATIONS." >&2
+        exit "$TRANSPARENCY_STATUS"
+    fi
+    if ! grep -Fq 'SceneTransparencyReadbackV1 backend=Vulkan settings=msaa4-cmaa2,fxaa,none oracle=hand-computed-and-opaque-renders result=pass' "$TRANSPARENCY_LOG" \
+        || ! grep -Eq 'SceneViewportRenderGraphV1 backend=Vulkan .+raster,transparency,tone-map,.+comparator=exact-byte-pass' "$TRANSPARENCY_LOG"; then
+        echo "Dedicated Vulkan transparency smoke did not prove the see-through colours and the graph/reference match." >&2
         exit 1
     fi
 
@@ -542,7 +582,7 @@ for ((ATTEMPT = 1; ATTEMPT <= ITERATIONS; ++ATTEMPT)); do
     fi
     GPU_TIMING_COUNT=0
     while IFS= read -r GPU_TIMING_LINE; do
-        if [[ "$GPU_TIMING_LINE" =~ frame=([0-9]+)[[:space:]]passes=(7|8|9|10)[[:space:]]wholeMs=[0-9]+([.][0-9]+)?[[:space:]]status=Ready[[:space:]]capability=GpuTimestamps[[:space:]]result=pass ]]; then
+        if [[ "$GPU_TIMING_LINE" =~ frame=([0-9]+)[[:space:]]passes=(7|8|9|10|11|12|13)[[:space:]]wholeMs=[0-9]+([.][0-9]+)?[[:space:]]status=Ready[[:space:]]capability=GpuTimestamps[[:space:]]result=pass ]]; then
             GPU_TIMING_FRAME="${BASH_REMATCH[1]}"
             GPU_TIMING_PASSES="${BASH_REMATCH[2]}"
             if grep -Eq "RenderGraphTimestampScopesV1 backend=Vulkan frame=${GPU_TIMING_FRAME} scopes=${GPU_TIMING_PASSES} raw=ready cpuWaitBetween=no result=pass" "$LOG_FILE"; then

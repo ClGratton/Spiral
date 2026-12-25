@@ -35,12 +35,63 @@ SamplerState ReadOnlySamplers[GE_READ_ONLY_TEXTURE_CAPACITY] : register(s0, spac
 #if GE_SCENE_LIGHT_PAYLOAD
 StructuredBuffer<uint4> SceneLightPayload : register(t0, space3);
 #endif
+// Samples per pixel of the depth that a see-through layer is peeled from; zero without peeling.
+#ifndef GE_SCENE_PEEL_SAMPLES
+#define GE_SCENE_PEEL_SAMPLES 0
+#endif
+#if GE_SCENE_PEEL_SAMPLES > 1
+Texture2DMS<float> PeelDepth : register(t0, space2);
+#elif GE_SCENE_PEEL_SAMPLES
+Texture2D<float> PeelDepth : register(t0, space2);
+#endif
+#if GE_SCENE_PEEL_SAMPLES
+SamplerState PeelDepthSampler : register(s0, space2);
+#endif
 #ifndef GE_SCENE_SHADOW_MAP
 #define GE_SCENE_SHADOW_MAP 0
 #endif
 #if GE_SCENE_SHADOW_MAP
 Texture2D<float> SceneShadowDepth : register(t0, space2);
 SamplerState SceneShadowSampler : register(s0, space2);
+// Red is the visible share of the surroundings, green the view depth it was found at.
+Texture2D<float2> SceneAmbientOcclusionMap : register(t1, space2);
+
+// The map holds one surface per pixel, but with multisampling several can share a pixel. A surface
+// takes the value found at its own depth, from a neighbor if need be, so that no edge gets the
+// darkness of what is behind it. `slope` is the screen derivative of 1 / viewZ.
+float SceneAmbientVisibility(float2 position, float viewZ, float2 slope)
+{
+    uint width, height;
+    SceneAmbientOcclusionMap.GetDimensions(width, height);
+    const int2 pixel = int2(position);
+    const int2 last = int2(width, height) - 1;
+    const float2 centre = SceneAmbientOcclusionMap.Load(int3(clamp(pixel, 0, last), 0));
+    if (abs(centre.y / viewZ - 1.0f) <= min(0.002f + 0.5f * (abs(slope.x) + abs(slope.y)) * viewZ, 0.05f))
+        return centre.x;
+    float sum = 0.0f;
+    float count = 0.0f;
+    float nearest = 1.0f;
+    float nearestError = 0.1f;
+    [loop] for (int y = -1; y <= 1; ++y)
+    {
+        [loop] for (int x = -1; x <= 1; ++x)
+        {
+            const float2 found = SceneAmbientOcclusionMap.Load(int3(clamp(pixel + int2(x, y), 0, last), 0));
+            const float error = abs(found.y * (1.0f / viewZ + dot(slope, float2(x, y))) - 1.0f);
+            if (error < 0.01f)
+            {
+                sum += found.x;
+                count += 1.0f;
+            }
+            else if (error < nearestError)
+            {
+                nearestError = error;
+                nearest = found.x;
+            }
+        }
+    }
+    return count > 0.0f ? sum / count : nearest;
+}
 #endif
 
 float4 StoreSceneLinearHdr(float3 sceneLinear, float alpha, float preExposure)
@@ -72,6 +123,7 @@ struct VSInput
 // Bits of TextureIndices1.z (SceneSurfaceFlags).
 static const uint SurfaceTwoSided = 1u;
 static const uint SurfaceMirrored = 2u;
+static const uint SurfaceAmbientOcclusion = 4u;
 
 struct VSOutput
 {
@@ -117,6 +169,54 @@ ShadowVSOutput VSShadowCaster(VSInput input)
     return output;
 }
 
+float SampledAlpha(float2 uv)
+{
+    float alpha = 1.0f;
+    if ((TextureState.x & (1u << 0u)) != 0u)
+        alpha *= ReadOnlyTextures[TextureIndices0.x].Sample(ReadOnlySamplers[TextureIndices0.x], uv).a;
+    if ((TextureState.x & (1u << 4u)) != 0u)
+        alpha *= ReadOnlyTextures[TextureIndices1.x].Sample(ReadOnlySamplers[TextureIndices1.x], uv).x;
+    return alpha;
+}
+
+#if GE_SCENE_PEEL_SAMPLES
+// Depth peeling (Everitt 2001), back to front: with a depth test that keeps the greatest value,
+// this leaves in each sample the farthest see-through surface nearer than `PeelDepth`.
+// The shader runs per sample, so crossing surfaces stay antialiased. The depth needs `sample`:
+// otherwise it is the pixel centre's, and a sloped surface would be found again as its own next layer.
+struct PeelInput
+{
+    sample float4 Position : SV_Position;
+    float3 Color : COLOR0;
+    float2 UV : TEXCOORD0;
+};
+
+void PeelSceneLayer(PeelInput input, uint sampleIndex, bool touching)
+{
+#if GE_SCENE_PEEL_SAMPLES > 1
+    const float behind = PeelDepth.Load(int2(input.Position.xy), sampleIndex);
+#else
+    const float behind = PeelDepth.Load(int3(input.Position.xy, 0));
+#endif
+    const float depth = input.Position.z;
+    // A texel with no coverage draws nothing, so it must not use up a layer.
+    const bool empty = TextureState.z == 2u && !(SampledAlpha(input.UV) * BaseColorAndAlphaCutoff.a > 0.0f);
+    if (empty || depth > behind || (!touching && depth == behind))
+        discard;
+}
+
+// Against the opaque depth, which a film lying on a solid surface may equal.
+void PSPeelFirstLayer(PeelInput input, uint sampleIndex : SV_SampleIndex)
+{
+    PeelSceneLayer(input, sampleIndex, true);
+}
+
+void PSPeelNextLayer(PeelInput input, uint sampleIndex : SV_SampleIndex)
+{
+    PeelSceneLayer(input, sampleIndex, false);
+}
+#endif
+
 uint SceneShadowCasterMode()
 {
     return ShadowState.w & 255u;
@@ -126,15 +226,7 @@ void PSShadowCaster(ShadowVSOutput input)
 {
     if (SceneShadowCasterMode() == 1u)
     {
-        const uint declared = TextureState.x;
-        float alpha = 1.0f;
-        if ((declared & (1u << 0u)) != 0u)
-            alpha *= ReadOnlyTextures[TextureIndices0.x]
-                .Sample(ReadOnlySamplers[TextureIndices0.x], input.UV).a;
-        if ((declared & (1u << 4u)) != 0u)
-            alpha *= ReadOnlyTextures[TextureIndices1.x]
-                .Sample(ReadOnlySamplers[TextureIndices1.x], input.UV).x;
-        clip(alpha - BaseColorAndAlphaCutoff.a);
+        clip(SampledAlpha(input.UV) - BaseColorAndAlphaCutoff.a);
     }
     else if (SceneShadowCasterMode() > 2u)
     {
@@ -365,6 +457,19 @@ bool TryNormalizeDirection(float3 value, out float3 normalized)
 }
 #endif
 
+// The share of light entering a non-metal that passes through it (KHR_materials_transmission).
+float SceneTransmission()
+{
+    return asfloat(TextureIndices1.w);
+}
+
+// Only solid surfaces are in the ambient occlusion map. A see-through one takes nothing from it: the
+// value at its pixel belongs to what is behind, which already has it.
+bool ReadsAmbientOcclusionMap()
+{
+    return (TextureIndices1.z & SurfaceAmbientOcclusion) != 0u && TextureState.z != 2u && !(SceneTransmission() > 0.0f);
+}
+
 float3 EvaluateDirectBrdf(float3 surfaceBaseColor, float metallic,
     float perceptualRoughness, float3 N, float3 V, float3 L,
     float3 incidentIlluminance)
@@ -391,7 +496,7 @@ float3 EvaluateDirectBrdf(float3 surfaceBaseColor, float metallic,
     const float fd90 = 0.5f + 2.0f * alphaRoughness * VoH * VoH;
     const float lightScatter = 1.0f + (fd90 - 1.0f) * pow(1.0f - NoL, 5.0f);
     const float viewScatter = 1.0f + (fd90 - 1.0f) * pow(1.0f - NoV, 5.0f);
-    const float3 diffuseBrdf = surfaceBaseColor * (1.0f - metallic)
+    const float3 diffuseBrdf = surfaceBaseColor * (1.0f - metallic) * (1.0f - SceneTransmission())
         * lightScatter * viewScatter / 3.14159265359f;
     return (diffuseBrdf + specularBrdf) * incidentIlluminance * NoL;
 }
@@ -593,6 +698,25 @@ float3 ApplySceneHaze(float3 radiance, float3 viewPosition)
 #endif
 }
 
+// What one see-through pixel adds, for color = result.rgb + behind * (1 - result.a).
+// glTF separates two kinds. Alpha is coverage: it says how much surface there is, so highlights
+// fade with it and nothing is left at zero. Transmission is clear material: only its body gives
+// way to what is behind, dimmed by the base colour, and its reflections stay whole.
+// `behind` already holds the haze between the viewer and this surface, so that part is taken out
+// of the light passing through.
+// shortcut: one grey factor for all channels, so coloured glass darkens but does not tint;
+// upgrade with the pass that reads a copy of the scene.
+float4 StoreSceneSeeThrough(float3 shaded, float3 passing, float alpha, float3 viewPosition, float preExposure)
+{
+    const float coverage = TextureState.z == 2u ? saturate(alpha * BaseColorAndAlphaCutoff.a) : 1.0f;
+    const float through = saturate(dot(passing, float3(0.2126f, 0.7152f, 0.0722f)));
+    const float3 light = ApplySceneHaze(shaded, viewPosition)
+        - (through > 0.0f ? through * ApplySceneHaze(0.0f.xxx, viewPosition) : 0.0f.xxx);
+    if (!all(isfinite(light)))
+        return StoreSceneLinearHdr(float3(4.0f, 0.0f, 4.0f), 1.0f, preExposure);
+    return StoreSceneLinearHdr(coverage * light, coverage * (1.0f - through), preExposure);
+}
+
 float4 PSMain(VSOutput input, bool frontFacing : SV_IsFrontFace) : SV_Target0
 {
     float preExposure = 1.0f;
@@ -602,7 +726,7 @@ float4 PSMain(VSOutput input, bool frontFacing : SV_IsFrontFace) : SV_Target0
         return float4(4.0f, 0.0f, 4.0f, 1.0f);
     preExposure = lightHeader.PreExposure;
 #endif
-    if (MaterialState.z > 3u)
+    if (MaterialState.z > 4u)
         return float4(4.0f, 0.0f, 4.0f, 1.0f);
 #if GE_SCENE_SHADOW_MAP
     if (!ValidateSceneShadowState())
@@ -665,11 +789,24 @@ float4 PSMain(VSOutput input, bool frontFacing : SV_IsFrontFace) : SV_Target0
             return float4(4.0f, 0.0f, 4.0f, 1.0f);
         return StoreSceneDebugColor(casterColor, preExposure);
     }
+    // Of the surroundings only: direct light has shadows of its own.
+    float screenVisibility = 1.0f;
+#if GE_SCENE_SHADOW_MAP
+    if (ReadsAmbientOcclusionMap())
+    {
+        const float inverseDepth = 1.0f / input.ViewPosition.z;
+        screenVisibility = SceneAmbientVisibility(input.Position.xy, input.ViewPosition.z,
+            float2(ddx(inverseDepth), ddy(inverseDepth)));
+    }
+#endif
+    if (MaterialState.z == 4u)
+        return StoreSceneDebugColor(screenVisibility.xxx, preExposure);
     const float3 emissive = max(EmissiveAndStrength.rgb, 0.0f)
         * max(EmissiveAndStrength.a, 0.0f) * emissiveSample;
+    if (TextureState.w == 1u && TextureState.z == 2u)
+        return StoreSceneSeeThrough(baseColor + emissive, 0.0f.xxx, alpha, input.ViewPosition, preExposure);
     if (TextureState.w == 1u)
-        return StoreSceneLinearHdr(ApplySceneHaze(baseColor + emissive, input.ViewPosition),
-            TextureState.z == 2u ? alpha : 1.0f, preExposure);
+        return StoreSceneLinearHdr(ApplySceneHaze(baseColor + emissive, input.ViewPosition), 1.0f, preExposure);
 
     const float3 surfaceN = NormalizeOrFallback(input.ViewNormal, float3(0.0f, 0.0f, -1.0f));
     const float3 V = NormalizeOrFallback(-input.ViewPosition, surfaceN);
@@ -694,6 +831,7 @@ float4 PSMain(VSOutput input, bool frontFacing : SV_IsFrontFace) : SV_Target0
         if (facing < 0.001f && dot(geometricN, V) > 0.0f)
             N = normalize(N + V * (0.001f - facing));
     }
+    float3 specularAlbedo = 0.0f.xxx;
 #if GE_SCENE_LIGHT_PAYLOAD
     // Shadow texels per tap: three quarters of the pixel's footprint, at least one.
     // Taken here because derivatives are undefined inside the light loops.
@@ -745,12 +883,21 @@ float4 PSMain(VSOutput input, bool frontFacing : SV_IsFrontFace) : SV_Target0
         SkyIrradianceUpper.rgb, skyWeight) * SkyIrradianceUpper.w;
     const float ambientOcclusion = lerp(1.0f, saturate(ormSample.r),
         saturate(SurfaceFactors.w));
-    float3 specularAlbedo = 0.0f.xxx;
+    // The material's map and the screen describe the same crevices, so the darker one counts once.
+    float diffuseVisibility = ambientOcclusion;
+    float specularVisibility = ambientOcclusion;
+    if (ReadsAmbientOcclusionMap())
+    {
+        diffuseVisibility = min(ambientOcclusion, screenVisibility);
+        // Lagarde and de Rousiers 2014: a mirror is occluded only where its reflection is.
+        specularVisibility = min(ambientOcclusion, saturate(pow(saturate(dot(N, V)) + screenVisibility,
+            exp2(-16.0f * perceptualRoughness * perceptualRoughness - 1.0f)) - 1.0f + screenVisibility));
+    }
     const float3 skySpecular = EvaluateInterimSkyReflection(
         lerp(0.04f.xxx, surfaceBaseColor, metallic), perceptualRoughness, N, V, specularAlbedo)
-        * SkyIrradianceUpper.w * ambientOcclusion;
-    const float3 skyDiffuse = surfaceBaseColor * (1.0f - metallic) * (1.0f - specularAlbedo)
-        * skyIrradiance * ambientOcclusion / 3.14159265359f;
+        * SkyIrradianceUpper.w * specularVisibility;
+    const float3 skyDiffuse = surfaceBaseColor * (1.0f - metallic) * (1.0f - SceneTransmission()) * (1.0f - specularAlbedo)
+        * skyIrradiance * diffuseVisibility / 3.14159265359f;
     const float3 shaded = direct + skyDiffuse + skySpecular + emissive;
 #else
     // Shader-tool probes without the Scene payload retain deterministic
@@ -759,10 +906,13 @@ float4 PSMain(VSOutput input, bool frontFacing : SV_IsFrontFace) : SV_Target0
     const float3 shaded = EvaluateDirectBrdf(surfaceBaseColor, metallic,
         perceptualRoughness, N, V, previewL, 4.0f.xxx) + emissive;
 #endif
+    if (TextureState.z == 2u || SceneTransmission() > 0.0f)
+        return StoreSceneSeeThrough(all(isfinite(shaded)) ? max(shaded, 0.0f) : shaded,
+            SceneTransmission() * (1.0f - metallic) * surfaceBaseColor * (1.0f - specularAlbedo),
+            alpha, input.ViewPosition, preExposure);
     const float3 finiteShaded = all(isfinite(shaded))
         ? ApplySceneHaze(max(shaded, 0.0f), input.ViewPosition) : float3(4.0f, 0.0f, 4.0f);
-    return StoreSceneLinearHdr(finiteShaded,
-        TextureState.z == 2u ? alpha : 1.0f, preExposure);
+    return StoreSceneLinearHdr(finiteShaded, 1.0f, preExposure);
 }
 
 // Native cross-backend acceptance entry point. Each eight-pixel cell exposes

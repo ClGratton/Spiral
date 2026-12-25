@@ -7,6 +7,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cerrno>
 #include <chrono>
 #include <filesystem>
 #include <fstream>
@@ -18,7 +19,9 @@
 #include <thread>
 #include <vector>
 
-#if defined(__linux__)
+#if defined(_WIN32)
+    #include <cstdlib>
+#elif defined(__linux__)
     #include <csignal>
     #include <sys/resource.h>
     #include <unistd.h>
@@ -100,8 +103,8 @@ namespace
     }
 
     // Hand-written independent oracle for the current format. Not produced by the code under test.
-    constexpr std::string_view kGoldenV9 =
-        "SpiralProject 9\n"
+    constexpr std::string_view kGoldenV10 =
+        "SpiralProject 10\n"
         "Scene \"Scenes/Main.spiral\"\n"
         "AssetRegistry \"Assets/assets.spiralassets\"\n"
         "FabReceipts \"Assets/Fab/receipts.spiralfab\"\n"
@@ -125,7 +128,10 @@ namespace
         "SceneEdgeCleanup fxaa\n"
         "SceneShadows off\n"
         "SceneShadowResolution 2048\n"
-        "SceneShadowFilterTexels 5\n";
+        "SceneShadowFilterTexels 5\n"
+        "SceneAmbientOcclusion high\n"
+        "SceneAmbientOcclusionRadius 2.5\n"
+        "SceneAmbientOcclusionStrength 0.75\n";
 
     ProjectManifest GoldenManifest()
     {
@@ -148,7 +154,8 @@ namespace
         manifest.ColorPipelineSettings.CameraApertureFNumber = 2.0;
         manifest.ColorPipelineSettings.CameraShutterSeconds = 0.25;
         manifest.ColorPipelineSettings.CameraISO = 200.0;
-        manifest.SceneRendering = { 2, SceneEdgeCleanup::Fxaa, false, 2048, 5 };
+        manifest.SceneRendering = { 2, SceneEdgeCleanup::Fxaa, false, 2048, 5,
+            SceneAmbientOcclusion::High, 2.5, 0.75 };
         return manifest;
     }
 
@@ -223,12 +230,12 @@ namespace SpiralTests
         std::string bytes;
         std::string error;
         const ProjectManifest golden = GoldenManifest();
-        Check(SerializeProjectManifest(golden, bytes, error) && bytes == kGoldenV9,
+        Check(SerializeProjectManifest(golden, bytes, error) && bytes == kGoldenV10,
             "format 8 serializes to the hand-written golden bytes");
         ProjectManifest parsed;
-        Check(DeserializeProjectManifest(kGoldenV9, parsed, error) && parsed == golden,
+        Check(DeserializeProjectManifest(kGoldenV10, parsed, error) && parsed == golden,
             "format 8 golden parses to the expected fields");
-        std::string reordered(kGoldenV9);
+        std::string reordered(kGoldenV10);
         ReplaceOnce(reordered, "ProjectRevision 3\n", "");
         reordered += "ProjectRevision 3\n";
         ProjectManifest reorderedParsed;
@@ -240,78 +247,84 @@ namespace SpiralTests
         {
             std::string_view Name;
             std::string_view Text;
-            std::string_view ExpectedV9;
+            std::string_view ExpectedV10;
         };
         const Migration migrations[] = {
             { "v1",
                 "SpiralProject 1\nScene \"legacy.spiral\"\nAssetRegistry \"legacy.spiralassets\"\n",
-                "SpiralProject 9\nScene \"legacy.spiral\"\nAssetRegistry \"legacy.spiralassets\"\nProjectRevision 0\n"
+                "SpiralProject 10\nScene \"legacy.spiral\"\nAssetRegistry \"legacy.spiralassets\"\nProjectRevision 0\n"
                 "FramePacingMode Responsive\nFramePacingTargetFps 60\nPresentationPolicy Synchronized\n"
                 "ManualExposureEV100 0\nPostToneMapSaturation 1\nPostToneMapContrast 1\n"
                 "ExposureMode ManualEV100\nCameraApertureFNumber 1\nCameraShutterSeconds 1\nCameraISO 100\n"
                 "ExposureCompensation 0.5\nAutomaticMinimumEV100 -1\nAutomaticMaximumEV100 16\nAdaptationSpeedBrighter 3\nAdaptationSpeedDarker 1\n"
                 "SceneSampleCount 4\nSceneEdgeCleanup cmaa2\nSceneShadows on\n"
-                "SceneShadowResolution 1024\nSceneShadowFilterTexels 3\n" },
+                "SceneShadowResolution 1024\nSceneShadowFilterTexels 3\n"
+                "SceneAmbientOcclusion off\nSceneAmbientOcclusionRadius 1\nSceneAmbientOcclusionStrength 1\n" },
             { "v3",
                 "SpiralProject 3\nScene \"v3.spiral\"\nAssetRegistry \"v3.spiralassets\"\n"
                 "FramePacingMode SmoothFrametime\nFramePacingTargetFps 90\nPresentationPolicy TearingAllowed\n",
-                "SpiralProject 9\nScene \"v3.spiral\"\nAssetRegistry \"v3.spiralassets\"\nProjectRevision 0\n"
+                "SpiralProject 10\nScene \"v3.spiral\"\nAssetRegistry \"v3.spiralassets\"\nProjectRevision 0\n"
                 "FramePacingMode SmoothFrametime\nFramePacingTargetFps 90\nPresentationPolicy TearingAllowed\n"
                 "ManualExposureEV100 0\nPostToneMapSaturation 1\nPostToneMapContrast 1\n"
                 "ExposureMode ManualEV100\nCameraApertureFNumber 1\nCameraShutterSeconds 1\nCameraISO 100\n"
                 "ExposureCompensation 0.5\nAutomaticMinimumEV100 -1\nAutomaticMaximumEV100 16\nAdaptationSpeedBrighter 3\nAdaptationSpeedDarker 1\n"
                 "SceneSampleCount 4\nSceneEdgeCleanup cmaa2\nSceneShadows on\n"
-                "SceneShadowResolution 1024\nSceneShadowFilterTexels 3\n" },
+                "SceneShadowResolution 1024\nSceneShadowFilterTexels 3\n"
+                "SceneAmbientOcclusion off\nSceneAmbientOcclusionRadius 1\nSceneAmbientOcclusionStrength 1\n" },
             { "v5",
                 "SpiralProject 5\nScene \"v5.spiral\"\nAssetRegistry \"v5.spiralassets\"\n"
                 "FramePacingMode Responsive\nFramePacingTargetFps 60\nPresentationPolicy Synchronized\n"
                 "ManualExposureEV100 -1\nPostToneMapSaturation 0.25\nPostToneMapContrast 1.5\n",
-                "SpiralProject 9\nScene \"v5.spiral\"\nAssetRegistry \"v5.spiralassets\"\nProjectRevision 0\n"
+                "SpiralProject 10\nScene \"v5.spiral\"\nAssetRegistry \"v5.spiralassets\"\nProjectRevision 0\n"
                 "FramePacingMode Responsive\nFramePacingTargetFps 60\nPresentationPolicy Synchronized\n"
                 "ManualExposureEV100 -1\nPostToneMapSaturation 0.25\nPostToneMapContrast 1.5\n"
                 "ExposureMode ManualEV100\nCameraApertureFNumber 1\nCameraShutterSeconds 1\nCameraISO 100\n"
                 "ExposureCompensation 0.5\nAutomaticMinimumEV100 -1\nAutomaticMaximumEV100 16\nAdaptationSpeedBrighter 3\nAdaptationSpeedDarker 1\n"
                 "SceneSampleCount 4\nSceneEdgeCleanup cmaa2\nSceneShadows on\n"
-                "SceneShadowResolution 1024\nSceneShadowFilterTexels 3\n" },
+                "SceneShadowResolution 1024\nSceneShadowFilterTexels 3\n"
+                "SceneAmbientOcclusion off\nSceneAmbientOcclusionRadius 1\nSceneAmbientOcclusionStrength 1\n" },
             // The checked-in default project as the previous writer produced it.
             { "v6 default project",
                 "SpiralProject 6\nScene \"output/scenes/sample.spiral\"\nAssetRegistry \"output/assets/sample.assets\"\n"
                 "FramePacingMode Responsive\nFramePacingTargetFps 60\nPresentationPolicy Synchronized\n"
                 "ManualExposureEV100 0\nPostToneMapSaturation 1\nPostToneMapContrast 1\n"
                 "ExposureMode ManualEV100\nCameraApertureFNumber 1\nCameraShutterSeconds 1\nCameraISO 100\n",
-                "SpiralProject 9\nScene \"output/scenes/sample.spiral\"\nAssetRegistry \"output/assets/sample.assets\"\n"
+                "SpiralProject 10\nScene \"output/scenes/sample.spiral\"\nAssetRegistry \"output/assets/sample.assets\"\n"
                 "ProjectRevision 0\n"
                 "FramePacingMode Responsive\nFramePacingTargetFps 60\nPresentationPolicy Synchronized\n"
                 "ManualExposureEV100 0\nPostToneMapSaturation 1\nPostToneMapContrast 1\n"
                 "ExposureMode ManualEV100\nCameraApertureFNumber 1\nCameraShutterSeconds 1\nCameraISO 100\n"
                 "ExposureCompensation 0.5\nAutomaticMinimumEV100 -1\nAutomaticMaximumEV100 16\nAdaptationSpeedBrighter 3\nAdaptationSpeedDarker 1\n"
                 "SceneSampleCount 4\nSceneEdgeCleanup cmaa2\nSceneShadows on\n"
-                "SceneShadowResolution 1024\nSceneShadowFilterTexels 3\n" },
+                "SceneShadowResolution 1024\nSceneShadowFilterTexels 3\n"
+                "SceneAmbientOcclusion off\nSceneAmbientOcclusionRadius 1\nSceneAmbientOcclusionStrength 1\n" },
             { "v6 camera calibration",
                 "SpiralProject 6\nScene \"v6.spiral\"\nAssetRegistry \"v6.spiralassets\"\n"
                 "FramePacingMode Responsive\nFramePacingTargetFps 60\nPresentationPolicy Synchronized\n"
                 "ManualExposureEV100 -1\nPostToneMapSaturation 0.25\nPostToneMapContrast 1.5\n"
                 "ExposureMode CameraCalibration\nCameraApertureFNumber 2\nCameraShutterSeconds 0.25\nCameraISO 200\n",
-                "SpiralProject 9\nScene \"v6.spiral\"\nAssetRegistry \"v6.spiralassets\"\nProjectRevision 0\n"
+                "SpiralProject 10\nScene \"v6.spiral\"\nAssetRegistry \"v6.spiralassets\"\nProjectRevision 0\n"
                 "FramePacingMode Responsive\nFramePacingTargetFps 60\nPresentationPolicy Synchronized\n"
                 "ManualExposureEV100 -1\nPostToneMapSaturation 0.25\nPostToneMapContrast 1.5\n"
                 "ExposureMode CameraCalibration\nCameraApertureFNumber 2\nCameraShutterSeconds 0.25\nCameraISO 200\n"
                 "ExposureCompensation 0.5\nAutomaticMinimumEV100 -1\nAutomaticMaximumEV100 16\nAdaptationSpeedBrighter 3\nAdaptationSpeedDarker 1\n"
                 "SceneSampleCount 4\nSceneEdgeCleanup cmaa2\nSceneShadows on\n"
-                "SceneShadowResolution 1024\nSceneShadowFilterTexels 3\n" },
+                "SceneShadowResolution 1024\nSceneShadowFilterTexels 3\n"
+                "SceneAmbientOcclusion off\nSceneAmbientOcclusionRadius 1\nSceneAmbientOcclusionStrength 1\n" },
             // Format 7 had every key except the scene rendering settings.
             { "v7",
                 "SpiralProject 7\nScene \"v7.spiral\"\nAssetRegistry \"v7.spiralassets\"\nProjectRevision 0\n"
                 "FramePacingMode Responsive\nFramePacingTargetFps 60\nPresentationPolicy Synchronized\n"
                 "ManualExposureEV100 0\nPostToneMapSaturation 1\nPostToneMapContrast 1\n"
                 "ExposureMode ManualEV100\nCameraApertureFNumber 1\nCameraShutterSeconds 1\nCameraISO 100\n",
-                "SpiralProject 9\nScene \"v7.spiral\"\nAssetRegistry \"v7.spiralassets\"\nProjectRevision 0\n"
+                "SpiralProject 10\nScene \"v7.spiral\"\nAssetRegistry \"v7.spiralassets\"\nProjectRevision 0\n"
                 "FramePacingMode Responsive\nFramePacingTargetFps 60\nPresentationPolicy Synchronized\n"
                 "ManualExposureEV100 0\nPostToneMapSaturation 1\nPostToneMapContrast 1\n"
                 "ExposureMode ManualEV100\nCameraApertureFNumber 1\nCameraShutterSeconds 1\nCameraISO 100\n"
                 "ExposureCompensation 0.5\nAutomaticMinimumEV100 -1\nAutomaticMaximumEV100 16\nAdaptationSpeedBrighter 3\nAdaptationSpeedDarker 1\n"
                 "SceneSampleCount 4\nSceneEdgeCleanup cmaa2\nSceneShadows on\n"
-                "SceneShadowResolution 1024\nSceneShadowFilterTexels 3\n" },
+                "SceneShadowResolution 1024\nSceneShadowFilterTexels 3\n"
+                "SceneAmbientOcclusion off\nSceneAmbientOcclusionRadius 1\nSceneAmbientOcclusionStrength 1\n" },
             // Format 8 had every key except the automatic exposure ones.
             { "v8",
                 "SpiralProject 8\nScene \"v8.spiral\"\nAssetRegistry \"v8.spiralassets\"\nProjectRevision 0\n"
@@ -320,13 +333,31 @@ namespace SpiralTests
                 "ExposureMode ManualEV100\nCameraApertureFNumber 1\nCameraShutterSeconds 1\nCameraISO 100\n"
                 "SceneSampleCount 4\nSceneEdgeCleanup cmaa2\nSceneShadows on\n"
                 "SceneShadowResolution 1024\nSceneShadowFilterTexels 3\n",
-                "SpiralProject 9\nScene \"v8.spiral\"\nAssetRegistry \"v8.spiralassets\"\nProjectRevision 0\n"
+                "SpiralProject 10\nScene \"v8.spiral\"\nAssetRegistry \"v8.spiralassets\"\nProjectRevision 0\n"
                 "FramePacingMode Responsive\nFramePacingTargetFps 60\nPresentationPolicy Synchronized\n"
                 "ManualExposureEV100 13\nPostToneMapSaturation 1\nPostToneMapContrast 1\n"
                 "ExposureMode ManualEV100\nCameraApertureFNumber 1\nCameraShutterSeconds 1\nCameraISO 100\n"
                 "ExposureCompensation 0.5\nAutomaticMinimumEV100 -1\nAutomaticMaximumEV100 16\nAdaptationSpeedBrighter 3\nAdaptationSpeedDarker 1\n"
                 "SceneSampleCount 4\nSceneEdgeCleanup cmaa2\nSceneShadows on\n"
-                "SceneShadowResolution 1024\nSceneShadowFilterTexels 3\n" },
+                "SceneShadowResolution 1024\nSceneShadowFilterTexels 3\n"
+                "SceneAmbientOcclusion off\nSceneAmbientOcclusionRadius 1\nSceneAmbientOcclusionStrength 1\n" },
+            // Format 9 had every key except the ambient occlusion ones, which must read as off.
+            { "v9",
+                "SpiralProject 9\nScene \"v9.spiral\"\nAssetRegistry \"v9.spiralassets\"\nProjectRevision 0\n"
+                "FramePacingMode Responsive\nFramePacingTargetFps 60\nPresentationPolicy Synchronized\n"
+                "ManualExposureEV100 13\nPostToneMapSaturation 1\nPostToneMapContrast 1\n"
+                "ExposureMode Automatic\nCameraApertureFNumber 1\nCameraShutterSeconds 1\nCameraISO 100\n"
+                "ExposureCompensation 0.25\nAutomaticMinimumEV100 -1\nAutomaticMaximumEV100 16\nAdaptationSpeedBrighter 3\nAdaptationSpeedDarker 1\n"
+                "SceneSampleCount 2\nSceneEdgeCleanup fxaa\nSceneShadows on\n"
+                "SceneShadowResolution 2048\nSceneShadowFilterTexels 5\n",
+                "SpiralProject 10\nScene \"v9.spiral\"\nAssetRegistry \"v9.spiralassets\"\nProjectRevision 0\n"
+                "FramePacingMode Responsive\nFramePacingTargetFps 60\nPresentationPolicy Synchronized\n"
+                "ManualExposureEV100 13\nPostToneMapSaturation 1\nPostToneMapContrast 1\n"
+                "ExposureMode Automatic\nCameraApertureFNumber 1\nCameraShutterSeconds 1\nCameraISO 100\n"
+                "ExposureCompensation 0.25\nAutomaticMinimumEV100 -1\nAutomaticMaximumEV100 16\nAdaptationSpeedBrighter 3\nAdaptationSpeedDarker 1\n"
+                "SceneSampleCount 2\nSceneEdgeCleanup fxaa\nSceneShadows on\n"
+                "SceneShadowResolution 2048\nSceneShadowFilterTexels 5\n"
+                "SceneAmbientOcclusion off\nSceneAmbientOcclusionRadius 1\nSceneAmbientOcclusionStrength 1\n" },
         };
         for (const Migration& migration : migrations)
         {
@@ -336,8 +367,8 @@ namespace SpiralTests
             Check(parsedOk && migrated.FabReceiptsPath.empty() && migrated.ProjectRevision == 0,
                 std::string(migration.Name) + " migrates to no receipts and revision 0");
             Check(parsedOk && SerializeProjectManifest(migrated, migratedBytes, error)
-                    && migratedBytes == migration.ExpectedV9,
-                std::string(migration.Name) + " serializes to the hand-written format 9 golden");
+                    && migratedBytes == migration.ExpectedV10,
+                std::string(migration.Name) + " serializes to the hand-written format 10 golden");
             ProjectManifest again;
             std::string againBytes;
             Check(parsedOk && DeserializeProjectManifest(migratedBytes, again, error) && again == migrated
@@ -365,7 +396,7 @@ namespace SpiralTests
             Check(rejected && !rejectError.empty() && target == sentinel,
                 std::string("rejects transactionally: ") + std::string(name));
         };
-        const std::string valid(kGoldenV9);
+        const std::string valid(kGoldenV10);
         const auto Mutated = [&valid](std::string_view from, std::string_view to)
         {
             std::string text = valid;
@@ -375,13 +406,13 @@ namespace SpiralTests
 
         Rejects("empty input", "");
         Rejects("magic only", "SpiralProject");
-        Rejects("future version", Mutated("SpiralProject 9", "SpiralProject 10"));
-        Rejects("version zero", Mutated("SpiralProject 9", "SpiralProject 0"));
-        Rejects("leading-zero version", Mutated("SpiralProject 9", "SpiralProject 09"));
-        Rejects("version with suffix", Mutated("SpiralProject 9", "SpiralProject 9x"));
+        Rejects("future version", Mutated("SpiralProject 10", "SpiralProject 11"));
+        Rejects("version zero", Mutated("SpiralProject 10", "SpiralProject 0"));
+        Rejects("leading-zero version", Mutated("SpiralProject 10", "SpiralProject 010"));
+        Rejects("version with suffix", Mutated("SpiralProject 10", "SpiralProject 10x"));
         Rejects("wrong magic", Mutated("SpiralProject", "SpiralProjecT"));
 
-        // Every strict prefix of a format 9 file is rejected, including a cut inside the
+        // Every strict prefix of a format 10 file is rejected, including a cut inside the
         // last number, which would otherwise be a valid shorter number.
         size_t acceptedPrefixes = 0;
         for (size_t length = 0; length < valid.size(); ++length)
@@ -392,7 +423,7 @@ namespace SpiralTests
                 || !(target == sentinel))
                 ++acceptedPrefixes;
         }
-        Check(acceptedPrefixes == 0, "every truncated prefix of a format 9 manifest is rejected");
+        Check(acceptedPrefixes == 0, "every truncated prefix of a format 10 manifest is rejected");
 
         Rejects("duplicate Scene", valid + "Scene \"other.spiral\"\n");
         Rejects("duplicate ProjectRevision", valid + "ProjectRevision 4\n");
@@ -404,10 +435,10 @@ namespace SpiralTests
             std::string(migrations[3].Text) + "ProjectRevision 1\n");
         Rejects("format 6 with FabReceipts",
             std::string(migrations[3].Text) + "FabReceipts \"Assets/Fab/r.spiralfab\"\n");
-        Rejects("format 9 without ProjectRevision", Mutated("ProjectRevision 3\n", ""));
-        Rejects("format 9 without FramePacingMode", Mutated("FramePacingMode SmoothFrametime\n", ""));
-        Rejects("format 9 without AssetRegistry", Mutated("AssetRegistry \"Assets/assets.spiralassets\"\n", ""));
-        Rejects("format 9 without trailing newline", valid.substr(0, valid.size() - 1));
+        Rejects("format 10 without ProjectRevision", Mutated("ProjectRevision 3\n", ""));
+        Rejects("format 10 without FramePacingMode", Mutated("FramePacingMode SmoothFrametime\n", ""));
+        Rejects("format 10 without AssetRegistry", Mutated("AssetRegistry \"Assets/assets.spiralassets\"\n", ""));
+        Rejects("format 10 without trailing newline", valid.substr(0, valid.size() - 1));
 
         for (const char* revision : { "01", "-1", "1.5", "0x10", "18446744073709551615", "18446744073709551616", "abc" })
             Rejects(std::string("ProjectRevision ") + revision, Mutated("ProjectRevision 3", std::string("ProjectRevision ") + revision));
@@ -421,14 +452,14 @@ namespace SpiralTests
         Rejects("smooth fps above range", Mutated("FramePacingTargetFps 144", "FramePacingTargetFps 1001"));
         Rejects("saturation above range", Mutated("PostToneMapSaturation 0.25", "PostToneMapSaturation 2.25"));
         Rejects("iso zero", Mutated("CameraISO 200", "CameraISO 0"));
-        Rejects("format 9 without SceneSampleCount", Mutated("SceneSampleCount 2\n", ""));
+        Rejects("format 10 without SceneSampleCount", Mutated("SceneSampleCount 2\n", ""));
         Rejects("format 7 with a scene rendering key",
             std::string(migrations[5].Text) + "SceneSampleCount 4\n");
         for (const char* count : { "0", "3", "16", "-2", "2x", "4294967298" })
             Rejects(std::string("SceneSampleCount ") + count,
                 Mutated("SceneSampleCount 2", std::string("SceneSampleCount ") + count));
-        Rejects("format 9 without AutomaticMinimumEV100", Mutated("AutomaticMinimumEV100 -3\n", ""));
-        Rejects("format 9 with a repeated key",
+        Rejects("format 10 without AutomaticMinimumEV100", Mutated("AutomaticMinimumEV100 -3\n", ""));
+        Rejects("format 10 with a repeated key",
             Mutated("AdaptationSpeedDarker 0.75\n", "ExposureCompensation 0.5\n"));
         Rejects("format 8 with an automatic exposure key",
             std::string(migrations[6].Text) + "ExposureCompensation 0\n");
@@ -444,6 +475,17 @@ namespace SpiralTests
         Rejects("unknown shadows value", Mutated("SceneShadows off", "SceneShadows 1"));
         Rejects("shadow resolution", Mutated("SceneShadowResolution 2048", "SceneShadowResolution 1000"));
         Rejects("shadow filter", Mutated("SceneShadowFilterTexels 5", "SceneShadowFilterTexels 7"));
+        Rejects("format 9 with an ambient occlusion key",
+            std::string(migrations[7].Text) + "SceneAmbientOcclusion high\n");
+        for (const char* key : { "SceneAmbientOcclusion high\n", "SceneAmbientOcclusionRadius 2.5\n", "SceneAmbientOcclusionStrength 0.75\n" })
+            Rejects(std::string("format 10 without ") + key, Mutated(key, ""));
+        Rejects("unknown ambient occlusion", Mutated("SceneAmbientOcclusion high", "SceneAmbientOcclusion ultra"));
+        for (const char* radius : { "0", "-1", "11", "nan", "wide" })
+            Rejects(std::string("ambient occlusion radius ") + radius,
+                Mutated("SceneAmbientOcclusionRadius 2.5", std::string("SceneAmbientOcclusionRadius ") + radius));
+        for (const char* strength : { "-1", "5", "inf" })
+            Rejects(std::string("ambient occlusion strength ") + strength,
+                Mutated("SceneAmbientOcclusionStrength 0.75", std::string("SceneAmbientOcclusionStrength ") + strength));
         Rejects("unknown presentation policy", Mutated("TearingAllowed", "NotAPolicy"));
         Rejects("unknown exposure mode", Mutated("CameraCalibration", "AperturePriority"));
         Rejects("unknown frame pacing mode", Mutated("SmoothFrametime", "Turbo"));
@@ -505,7 +547,7 @@ namespace SpiralTests
             return false;
         const std::filesystem::path file = root.Path() / "round.spiralproject";
         bool durable = false;
-        Check(StoreProjectManifest(file, golden, error, &durable) && ReadAll(file) == kGoldenV9,
+        Check(StoreProjectManifest(file, golden, error, &durable) && ReadAll(file) == kGoldenV10,
             "Store writes the golden bytes");
         ProjectManifest loaded;
         Check(LoadProjectManifest(file, loaded, error) && loaded == golden, "Load reads what Store wrote");
@@ -691,6 +733,7 @@ namespace SpiralTests
             std::atomic<bool> done { false };
             std::atomic<u64> failedReads { 0 };
             std::atomic<u64> reads { 0 };
+            std::string firstFailedRead;
             std::thread reader([&]()
             {
                 while (!done.load(std::memory_order_acquire))
@@ -698,26 +741,49 @@ namespace SpiralTests
                     ProjectManifest manifest;
                     std::string readError;
                     MaterialAsset material;
-                    if (!LoadProjectManifest(manifestTarget, manifest, readError)
-                        || !(manifest == manifestA || manifest == manifestB)
-                        || !MaterialAsset::LoadFromFile(materialTarget, material)
-                        || (material.Name != "A" && material.Name != "B"))
+                    const auto started = std::chrono::steady_clock::now();
+                    std::string failure;
+                    errno = 0;
+                    if (!LoadProjectManifest(manifestTarget, manifest, readError))
+                        failure = "manifest did not load: " + readError;
+                    else if (!(manifest == manifestA || manifest == manifestB))
+                        failure = "manifest holds neither version";
+                    else if (errno = 0; !MaterialAsset::LoadFromFile(materialTarget, material))
+                        failure = "material did not load";
+                    else if (material.Name != "A" && material.Name != "B")
+                        failure = "material holds neither version: " + material.Name;
+                    if (!failure.empty())
+                    {
+                        failure += " (errno " + std::to_string(errno)
+#if defined(_WIN32)
+                            + ", system error " + std::to_string(_doserrno)
+#endif
+                            + ", after " + std::to_string(std::chrono::duration<double, std::milli>(
+                                std::chrono::steady_clock::now() - started).count()) + " ms, read "
+                            + std::to_string(reads.load(std::memory_order_relaxed)) + ")";
+                        if (firstFailedRead.empty())
+                            firstFailedRead = failure;
                         failedReads.fetch_add(1, std::memory_order_relaxed);
+                    }
                     reads.fetch_add(1, std::memory_order_relaxed);
                 }
             });
-            bool writesSucceeded = true;
-            for (u32 iteration = 0; iteration < 400 && writesSucceeded; ++iteration)
+            std::string writeFailure;
+            for (u32 iteration = 0; iteration < 400 && writeFailure.empty(); ++iteration)
             {
                 std::string writeError;
-                writesSucceeded = StoreProjectManifest(manifestTarget, iteration % 2 ? manifestA : manifestB, writeError)
-                    && (iteration % 2 ? materialA : materialB).SaveToFile(materialTarget);
+                if (!StoreProjectManifest(manifestTarget, iteration % 2 ? manifestA : manifestB, writeError))
+                    writeFailure = "manifest " + std::to_string(iteration) + ": " + writeError;
+                else if (!(iteration % 2 ? materialA : materialB).SaveToFile(materialTarget))
+                    writeFailure = "material " + std::to_string(iteration);
             }
             done.store(true, std::memory_order_release);
             reader.join();
-            Check(writesSucceeded, "400 alternating atomic replacements succeeded");
+            Check(writeFailure.empty(), "400 alternating atomic replacements succeeded; " + writeFailure);
             Check(reads.load() > 0 && failedReads.load() == 0,
-                "a concurrent reader never observed a missing, torn, or unknown manifest or material");
+                "a concurrent reader never observed a missing, torn, or unknown manifest or material; "
+                    + std::to_string(failedReads.load()) + " of " + std::to_string(reads.load())
+                    + " reads failed, first: " + firstFailedRead);
         }
 
         // ----- no-replace directory publication -----

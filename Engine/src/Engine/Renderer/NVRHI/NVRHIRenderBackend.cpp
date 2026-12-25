@@ -1,7 +1,9 @@
 #include "Engine/Renderer/NVRHI/ViewportCaptureBmp.h"
 #include "Engine/Renderer/NVRHI/NVRHIRenderBackend.h"
+#include "Engine/Renderer/NVRHI/SceneAmbientOcclusionSmoke.h"
 #include "Engine/Renderer/NVRHI/SceneExposureSmoke.h"
 #include "Engine/Renderer/NVRHI/SceneNormalMapSmoke.h"
+#include "Engine/Renderer/NVRHI/SceneTransparencySmoke.h"
 
 #include "Engine/Renderer/ShaderLibrary.h"
 #include "Engine/Renderer/SlangShaderCompiler.h"
@@ -63,6 +65,27 @@ namespace Engine
             Presentation& m_Presentation;
             const bool& m_FrameOpen;
         };
+
+        // --renderer-fail-at=device|check|presentation breaks that step of the start on
+        // purpose, so Scripts/TestRendererStartFailure.ps1 can prove how the engine stops.
+        // "throw-" before a step breaks it by an exception instead of a logged reason, after
+        // the step did its real work. crash and presentation-crash make a real crash.
+        // A comma separates steps, and "device@Vulkan" breaks the step for that API only.
+        bool FailsOnPurpose(std::string_view step, RHI::Backend api)
+        {
+            const std::string steps = "," + std::string(Application::Get().GetSpecification().CommandLineArgs.GetOptionValue("--renderer-fail-at")) + ",";
+            const auto named = [&](const std::string& wanted)
+            {
+                return steps.find(wanted + ",") != std::string::npos
+                    || steps.find(wanted + (api == RHI::Backend::NVRHIVulkan ? "@Vulkan," : "@D3D12,")) != std::string::npos;
+            };
+            if (named(",throw-" + std::string(step)))
+                throw std::runtime_error("Renderer start failed on purpose at: " + std::string(step));
+            if (!named("," + std::string(step)))
+                return false;
+            Log::Error("Renderer start failed on purpose at: ", step);
+            return true;
+        }
     }
 
     const char* NVRHIRenderBackend::GetName() const
@@ -78,9 +101,32 @@ namespace Engine
 
     bool NVRHIRenderBackend::Initialize()
     {
+        // The one end of every failed start: what is still alive is released here in
+        // shutdown order, when no local of InitializeDevice can use the device any more.
+        // A check that fails only has to log its reason and return false.
+        bool started = false;
+        try
+        {
+            started = InitializeDevice();
+        }
+        catch (...)
+        {
+            Shutdown();
+            throw;
+        }
+        if (!started)
+            Shutdown();
+        return started;
+    }
+
+    bool NVRHIRenderBackend::InitializeDevice()
+    {
         m_AdapterInfo = RHI::QueryNVRHIAdapter();
         if (!m_AdapterInfo.Available)
             return false;
+
+        if (FailsOnPurpose("crash", m_RequestedBackend))
+            *static_cast<volatile int*>(nullptr) = 0;
 
         RHI::DeviceDescription description {};
         description.RequestedBackend = RHI::Backend::NVRHID3D12;
@@ -105,7 +151,8 @@ namespace Engine
             if (!m_VulkanContext->Initialize(
                     Application::Get().GetWindow().GetNativeWindow(),
                     description,
-                    m_AdapterInfo))
+                    m_AdapterInfo)
+                || FailsOnPurpose("device", m_RequestedBackend))
             {
                 m_VulkanContext.reset();
                 return false;
@@ -189,8 +236,11 @@ namespace Engine
                 && (!RunRHISampledTextureTableSmoke(*m_VulkanContext->GetRHIDevice(), "Vulkan")
                     || !RunRHIMaterialTextureShaderSmoke(*m_VulkanContext->GetRHIDevice(), "Vulkan")
                     || !RunSceneNormalMapSmoke(*m_VulkanContext->GetRHIDevice(), "Vulkan")
-                    || !RunSceneExposureSmoke(*m_VulkanContext->GetRHIDevice(), "Vulkan")))
+                    || !RunSceneExposureSmoke(*m_VulkanContext->GetRHIDevice(), "Vulkan")
+                    || !RunSceneAmbientOcclusionSmoke(*m_VulkanContext->GetRHIDevice(), "Vulkan")))
             { Log::Error("Vulkan RHI sampled-table smoke failed"); m_VulkanContext->Shutdown(); m_VulkanContext.reset(); return false; }
+            if (args.HasFlag("--scene-transparency-smoke") && !RunSceneTransparencySmoke(*m_VulkanContext->GetRHIDevice(), "Vulkan"))
+            { Log::Error("Vulkan scene transparency smoke failed"); m_VulkanContext->Shutdown(); m_VulkanContext.reset(); return false; }
             if (args.HasFlag("--rhi-fixed-structured-buffer-smoke")
                 && !RunRHIFixedStructuredBufferSmoke(*m_VulkanContext->GetRHIDevice(), "Vulkan"))
             { Log::Error("Vulkan RHI fixed structured-buffer smoke failed"); m_VulkanContext->Shutdown(); m_VulkanContext.reset(); return false; }
@@ -213,20 +263,27 @@ namespace Engine
                 m_VulkanContext.reset();
                 return false;
             }
-            return true;
+            return !FailsOnPurpose("check", m_RequestedBackend);
         }
 
-        const bool requirePreferredAdapter = description.RequirePreferredAdapter;
         m_Device = RHI::CreateNVRHID3D12Device(std::move(description), m_AdapterInfo, &m_D3D12NativeHandles);
+        if (FailsOnPurpose("device", m_RequestedBackend))
+            return false;
         if (m_Device)
         {
-            RHI::BufferDescription copyQueueProbeDescription;
-            copyQueueProbeDescription.DebugName = "Renderer Startup Copy Queue Upload Probe";
-            copyQueueProbeDescription.SizeBytes = sizeof(u32);
-            copyQueueProbeDescription.Usage = RHI::BufferUsage::CopyDest;
-            Scope<RHI::Buffer> copyQueueProbe = m_Device->CreateBuffer(copyQueueProbeDescription);
-            const u32 copyQueueProbeValue = 0x53504952u;
-            if (!copyQueueProbe || !m_Device->UploadBuffer(*copyQueueProbe, &copyQueueProbeValue, sizeof(copyQueueProbeValue)))
+            // The probe lives only inside this call: a buffer reports its end to the device
+            // that made it, and every failure below releases the device.
+            const bool copyQueueReady = [this]
+            {
+                RHI::BufferDescription copyQueueProbeDescription;
+                copyQueueProbeDescription.DebugName = "Renderer Startup Copy Queue Upload Probe";
+                copyQueueProbeDescription.SizeBytes = sizeof(u32);
+                copyQueueProbeDescription.Usage = RHI::BufferUsage::CopyDest;
+                Scope<RHI::Buffer> copyQueueProbe = m_Device->CreateBuffer(copyQueueProbeDescription);
+                const u32 copyQueueProbeValue = 0x53504952u;
+                return copyQueueProbe && m_Device->UploadBuffer(*copyQueueProbe, &copyQueueProbeValue, sizeof(copyQueueProbeValue));
+            }();
+            if (!copyQueueReady)
             {
                 Log::Error("Could not create and submit the D3D12 copy-queue upload probe");
                 m_Device.reset();
@@ -296,8 +353,11 @@ namespace Engine
                 && (!RunRHISampledTextureTableSmoke(*m_Device, "D3D12")
                     || !RunRHIMaterialTextureShaderSmoke(*m_Device, "D3D12")
                     || !RunSceneNormalMapSmoke(*m_Device, "D3D12")
-                    || !RunSceneExposureSmoke(*m_Device, "D3D12")))
+                    || !RunSceneExposureSmoke(*m_Device, "D3D12")
+                    || !RunSceneAmbientOcclusionSmoke(*m_Device, "D3D12")))
             { Log::Error("D3D12 RHI sampled-table smoke failed"); m_Device.reset(); return false; }
+            if (args.HasFlag("--scene-transparency-smoke") && !RunSceneTransparencySmoke(*m_Device, "D3D12"))
+            { Log::Error("D3D12 scene transparency smoke failed"); m_Device.reset(); return false; }
             if (args.HasFlag("--rhi-fixed-structured-buffer-smoke")
                 && !RunRHIFixedStructuredBufferSmoke(*m_Device, "D3D12"))
             { Log::Error("D3D12 RHI fixed structured-buffer smoke failed"); m_Device.reset(); return false; }
@@ -305,15 +365,14 @@ namespace Engine
             {
                 Log::Error("D3D12 render-graph execution smoke failed"); return false;
             }
-            return true;
+            return !FailsOnPurpose("check", m_RequestedBackend);
         }
 
-        if (requirePreferredAdapter)
-            return false;
-
-        Log::Warn("NVRHI D3D12 device is unavailable; using NVRHI common probe backend");
-        m_RendererBackend = RendererBackend::NVRHICommon;
-        return m_AdapterInfo.Available;
+#if !defined(GE_HAS_NVRHI_D3D12)
+        // No scene without a device, so a start that got here says why and fails.
+        Log::Error("This build has no Direct3D 12 renderer");
+#endif
+        return false;
     }
 
     void NVRHIRenderBackend::Shutdown()
@@ -331,9 +390,11 @@ namespace Engine
         if (m_Device)
         {
             m_Device->WaitIdle();
-            m_Device.reset();
+            Log::Info("D3D12 device released: remainingReferences=",
+                RHI::ReleaseNVRHID3D12Device(m_Device, m_D3D12NativeHandles));
         }
 
+        m_D3D12NativeHandles = {};
         m_AdapterInfo = {};
         m_RendererBackend = RendererBackend::NVRHICommon;
         m_RequestedBackend = RHI::Backend::None;
@@ -387,13 +448,20 @@ namespace Engine
 
     bool NVRHIRenderBackend::InitializeImGui(void* nativeWindow, u32 width, u32 height)
     {
+        if (FailsOnPurpose("presentation-crash", m_RequestedBackend))
+            *static_cast<volatile int*>(nullptr) = 0;
+
         if (m_RendererBackend == RendererBackend::NVRHIVulkan && m_VulkanContext)
         {
             if (!m_VulkanPresentation)
                 m_VulkanPresentation = CreateScope<NVRHIVulkanPresentation>();
             m_VulkanPresentation->SetPresentationPolicy(Renderer::GetPresentationPolicy());
-            if (!m_VulkanPresentation->Initialize(m_VulkanContext.get(), nativeWindow, width, height))
+            if (!m_VulkanPresentation->Initialize(m_VulkanContext.get(), nativeWindow, width, height)
+                || FailsOnPurpose("presentation", m_RequestedBackend))
+            {
+                ShutdownImGui();
                 return false;
+            }
             InitializeUiTextureService(*m_VulkanContext->GetRHIDevice(),
                 CreateScope<PresentationUiTextureBridge<NVRHIVulkanPresentation>>(*m_VulkanPresentation, m_ImGuiFrameOpen), "Vulkan");
             return true;
@@ -406,8 +474,12 @@ namespace Engine
             m_D3D12Presentation = CreateScope<NVRHID3D12Presentation>();
         m_D3D12Presentation->SetPresentationPolicy(Renderer::GetPresentationPolicy());
 
-        if (!m_D3D12Presentation->Initialize(nativeWindow, m_Device.get(), m_D3D12NativeHandles, width, height))
+        if (!m_D3D12Presentation->Initialize(nativeWindow, m_Device.get(), m_D3D12NativeHandles, width, height)
+            || FailsOnPurpose("presentation", m_RequestedBackend))
+        {
+            ShutdownImGui();
             return false;
+        }
         InitializeUiTextureService(*m_Device,
             CreateScope<PresentationUiTextureBridge<NVRHID3D12Presentation>>(*m_D3D12Presentation, m_ImGuiFrameOpen), "D3D12");
         return true;
@@ -495,6 +567,13 @@ namespace Engine
     {
         outRgba.clear();
         return m_VulkanPresentation && m_VulkanPresentation->CaptureDrawDataOffscreen(drawData, width, height, outRgba);
+    }
+
+    bool NVRHIRenderBackend::ReadbackViewportColor(RHI::TextureReadback& outReadback)
+    {
+        if (m_D3D12Presentation)
+            return m_D3D12Presentation->ReadbackViewportColor(outReadback);
+        return m_VulkanSceneRenderer && m_VulkanSceneRenderer->ReadbackColor(outReadback);
     }
 
     bool NVRHIRenderBackend::PrepareViewportTexture(u32 width, u32 height)
@@ -3975,6 +4054,8 @@ float4 PSVertexStrideSmoke(RHIVertexStrideOutput input) : SV_Target0
                 || directLightingProbeRequested || shadowMapProbeRequested
                 || skyAtmosphereProbeRequested || debugVisualizationProbeRequested)
             || (firstRaster && m_VulkanSceneRenderer->ReadbackColor(firstDedicatedReadback));
+        // As PrepareViewportTexture does before a new size: a busy GPU can still be drawing the first one.
+        m_VulkanContext->WaitIdle();
         const bool resizedRaster = firstRaster && firstDedicatedRetired
             && m_VulkanSceneRenderer->RenderCurrentSnapshot(
                 secondWidth, secondHeight, background);

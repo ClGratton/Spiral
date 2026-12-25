@@ -17,14 +17,6 @@ namespace Engine
         return sourceFile;
     }
 
-    bool ShaderLibrary::ReloadSourceIfChanged(ShaderSourceFile& sourceFile)
-    {
-        if (!HasSourceChanged(sourceFile))
-            return false;
-
-        return LoadResolvedSource(sourceFile);
-    }
-
     bool ShaderLibrary::HasSourceChanged(const ShaderSourceFile& sourceFile)
     {
         std::error_code fileError;

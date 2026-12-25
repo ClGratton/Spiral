@@ -15,6 +15,7 @@
 #include <fstream>
 #include <stdexcept>
 #include <string>
+#include <utility>
 
 EditorUnsaved::ProjectMark EditorLayer::CurrentProjectMark() const
 {
@@ -39,7 +40,9 @@ std::string EditorLayer::ProjectLabel() const
 void EditorLayer::UpdateWindowTitle()
 {
     Engine::Application& application = Engine::Application::Get();
-    const std::string title = ProjectLabel() + " - " + application.GetSpecification().Window.Title;
+    std::string title = ProjectLabel() + " - " + application.GetSpecification().Window.Title;
+    if (const Engine::RendererStartFallback* fallback = Engine::Renderer::GetStartFallback())
+        title += std::string(" - running on ") + fallback->RunningName;
     if (application.GetWindow().GetTitle() != title)
         application.GetWindow().SetTitle(title);
 }
@@ -75,7 +78,15 @@ void EditorLayer::PerformProjectAction(ProjectAction action)
         break;
     case ProjectAction::OpenProject:
         m_FabImport.AbandonForProjectChange();
-        LoadProject();
+        if (!LoadProject())
+        {
+            if (!std::filesystem::exists(m_ProjectPath))
+                break;
+            // What is open now is the only readable version: it counts as unsaved.
+            MarkProjectUnreadable();
+            m_SavedMark.HistoryRevision = 0;
+        }
+        OfferRecovery();
         break;
     case ProjectAction::Exit:
         Engine::Application::Get().Close();
@@ -107,7 +118,8 @@ void EditorLayer::DrawUnsavedChangesDialog()
         ImGui::TextWrapped("%s", m_UnsavedPromptError.c_str());
 
     std::optional<EditorUnsaved::Answer> answer;
-    if (ImGui::Button("Save"))
+    const bool needsNewName = m_UnreadableProjectPath == m_ProjectPath;
+    if (ImGui::Button(needsNewName ? "Save As..." : "Save"))
         answer = EditorUnsaved::Answer::Save;
     if (ImGui::IsWindowAppearing())
     {
@@ -123,13 +135,20 @@ void EditorLayer::DrawUnsavedChangesDialog()
         answer = EditorUnsaved::Answer::Cancel;
 
     ProjectAction proceed = ProjectAction::None;
-    if (answer)
+    if (answer == EditorUnsaved::Answer::Save && needsNewName)
+    {
+        // Goes on with the pending action once the project has its new name.
+        OpenSaveAsDialog(std::exchange(m_PendingAction, ProjectAction::None));
+        ImGui::CloseCurrentPopup();
+    }
+    else if (answer)
     {
         if (EditorUnsaved::MayProceed(*answer, [this] { return SaveProject(); }))
             proceed = m_PendingAction;
         if (proceed != ProjectAction::None || *answer == EditorUnsaved::Answer::Cancel)
         {
             m_PendingAction = ProjectAction::None;
+            m_DiscardOnExit = proceed == ProjectAction::Exit && *answer == EditorUnsaved::Answer::DontSave;
             ImGui::CloseCurrentPopup();
         }
         else
@@ -290,7 +309,9 @@ void EditorLayer::RunUnsavedChangesSmoke()
 
     // Started on a manifest that cannot be read: the stand-in scene must not replace it.
     std::ofstream(m_ProjectPath, std::ios::trunc) << "damaged";
+    const bool attended = std::exchange(m_AttendedRun, true); // a run nobody watches stops here instead
     OpenStartupProject();
+    m_AttendedRun = attended;
     std::string kept;
     const bool saveRefused = !SaveProject() && !SaveAssetRegistry();
     std::getline(std::ifstream(m_ProjectPath), kept);

@@ -10,6 +10,7 @@ namespace Engine
     {
         RendererColorPipelineSettings Settings;
         bool ExactColors = false;
+        Math::Vec3 Background;
         Scope<RHI::Buffer> Buffer;
         u64 Generation = 0;
     };
@@ -34,12 +35,15 @@ namespace Engine
 
         // Exact colors take one sample per pixel instead of the average, so a
         // diagnostic view shows no color that the scene did not write.
+        // `background` fills what the scene's alpha leaves open.
         Ref<ToneMapPassConstants> AcquireConstants(
-            const RendererColorPipelineSettings& settings, bool exactColors = false) const;
+            const RendererColorPipelineSettings& settings, bool exactColors = false,
+            const Math::Vec3& background = {}) const;
         ToneMapPassConstantCacheDiagnostics GetConstantCacheDiagnostics() const;
+        // `gpuConstants` holds the same constants, but written by an earlier pass of the frame.
         bool Record(RHI::CommandList& commands, RHI::Texture& hdrScene,
             RHI::Texture& output, u32 width, u32 height,
-            const ToneMapPassConstants& constants) const;
+            const ToneMapPassConstants& constants, RHI::Buffer* gpuConstants = nullptr) const;
         bool IsInitialized() const { return m_Pipeline != nullptr; }
 
     private:

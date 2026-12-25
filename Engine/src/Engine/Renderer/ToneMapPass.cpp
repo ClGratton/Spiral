@@ -52,7 +52,7 @@ namespace Engine
             request.Defines = { "GE_SCENE_SAMPLE_COUNT=" + std::to_string(sceneSampleCount) };
             request.ExpectedLayout = {
                 { "ToneMapConstants", 'b', 0, 0, stage, "ConstantBuffer",
-                    "struct{ExposureAndOutput:float32x4@0}", 1, 16, 0, 0 },
+                    "struct{ExposureAndOutput:float32x4@0,Background:float32x4@16}", 1, 32, 0, 0 },
                 { "HdrSceneSampler", 's', 0, 2, stage, "SamplerState", "sampler", 1, 0, 0, 0 },
                 { "HdrScene", 't', 0, 2, stage,
                     sceneSampleCount > 1 ? "Texture2DMS" : "Texture2D", "float32x4", 1, 0, 1, 4 }
@@ -86,14 +86,15 @@ namespace Engine
             return true;
         }
 
-        std::array<float, 4> MakeToneMapConstants(
-            const RendererColorPipelineSettings& settings, bool exactColors)
+        std::array<float, 8> MakeToneMapConstants(
+            const RendererColorPipelineSettings& settings, bool exactColors, const Math::Vec3& background)
         {
             return {
                 exactColors ? 1.0f : 0.0f,
                 kPaperWhiteScale,
                 static_cast<float>(settings.PostToneMapSaturation),
-                static_cast<float>(settings.PostToneMapContrast)
+                static_cast<float>(settings.PostToneMapContrast),
+                background.X, background.Y, background.Z, 0.0f
             };
         }
     }
@@ -187,21 +188,23 @@ namespace Engine
     }
 
     Ref<ToneMapPassConstants> ToneMapPass::AcquireConstants(
-        const RendererColorPipelineSettings& settings, bool exactColors) const
+        const RendererColorPipelineSettings& settings, bool exactColors, const Math::Vec3& background) const
     {
         if (!m_Device || !IsValidRendererColorPipelineSettings(settings))
             return nullptr;
         if (m_CurrentConstants && m_CurrentConstants->Settings == settings
-            && m_CurrentConstants->ExactColors == exactColors)
+            && m_CurrentConstants->ExactColors == exactColors && m_CurrentConstants->Background.X == background.X
+            && m_CurrentConstants->Background.Y == background.Y && m_CurrentConstants->Background.Z == background.Z)
         {
             ++m_ConstantReuseCount;
             return m_CurrentConstants;
         }
 
-        const std::array<float, 4> constants = MakeToneMapConstants(settings, exactColors);
+        const std::array<float, 8> constants = MakeToneMapConstants(settings, exactColors, background);
         auto result = CreateRef<ToneMapPassConstants>();
         result->Settings = settings;
         result->ExactColors = exactColors;
+        result->Background = background;
         result->Generation = m_ConstantGeneration + 1;
         if (!InitializeBuffer(*m_Device, "Tone Map Constants", RHI::BufferUsage::Constant,
             constants.data(), sizeof(constants), 256, result->Buffer))
@@ -230,7 +233,7 @@ namespace Engine
 
     bool ToneMapPass::Record(RHI::CommandList& commands, RHI::Texture& hdrScene,
         RHI::Texture& output, u32 width, u32 height,
-        const ToneMapPassConstants& constants) const
+        const ToneMapPassConstants& constants, RHI::Buffer* gpuConstants) const
     {
         if (!m_Pipeline || !m_VertexBuffer || !m_IndexBuffer || !constants.Buffer
             || !IsValidRendererColorPipelineSettings(constants.Settings)
@@ -243,7 +246,7 @@ namespace Engine
         commands.SetScissorRect({ 0, 0, static_cast<int>(width), static_cast<int>(height) });
         commands.SetVertexBuffer(0, *m_VertexBuffer);
         commands.SetIndexBuffer(*m_IndexBuffer, RHI::IndexFormat::Uint32);
-        commands.SetGraphicsConstantBuffer(0, *constants.Buffer);
+        commands.SetGraphicsConstantBuffer(0, gpuConstants ? *gpuConstants : *constants.Buffer);
         commands.DrawIndexed(3, 1, 0, 0, 0);
         return true;
     }

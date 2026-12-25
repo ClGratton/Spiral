@@ -537,7 +537,7 @@ namespace Engine
             const std::uintmax_t byteCount = std::filesystem::file_size(path, filesystemError);
             if (filesystemError || byteCount == 0 || byteCount > maximumBytes)
                 return Fail(outError, "Fab receipt file size is invalid");
-            std::ifstream input(path, std::ios::binary);
+            std::ifstream input = OpenAtomicallyReplacedFile(path, std::ios::in | std::ios::binary);
             if (!input)
                 return Fail(outError, "could not open the Fab receipt");
             std::string bytes(static_cast<size_t>(byteCount), '\0');

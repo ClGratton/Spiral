@@ -153,6 +153,9 @@ namespace
         return count;
     }
 
+    // Nonzero makes every Workspace nest its project until that path is at least this long.
+    size_t g_ProjectPathLength = 0;
+
     class Workspace
     {
     public:
@@ -161,8 +164,11 @@ namespace
             static std::atomic<u64> sequence { 0 };
             std::error_code error;
             const u64 tick = static_cast<u64>(std::chrono::steady_clock::now().time_since_epoch().count());
-            m_Base = fs::temp_directory_path(error) / ("spiral-fab-import-controller-test-" + std::to_string(tick) + "-"
+            m_Top = fs::temp_directory_path(error) / ("fab-controller-" + std::to_string(tick) + "-"
                 + std::to_string(sequence.fetch_add(1, std::memory_order_relaxed)));
+            m_Base = m_Top;
+            while (g_ProjectPathLength && (m_Base / "project").native().size() < g_ProjectPathLength)
+                m_Base /= std::string(40, 'd');
             m_Ready = !error && fs::create_directories(m_Base / "project", error) && !error
                 && fs::create_directories(m_Base / "inputs", error) && !error;
         }
@@ -173,10 +179,10 @@ namespace
                 return;
             std::error_code error;
             for (const fs::directory_entry& entry :
-                fs::recursive_directory_iterator(m_Base, fs::directory_options::skip_permission_denied, error))
+                fs::recursive_directory_iterator(m_Top, fs::directory_options::skip_permission_denied, error))
                 if (entry.is_directory(error) && !entry.is_symlink(error))
                     fs::permissions(entry.path(), fs::perms::owner_all, fs::perm_options::add, error);
-            fs::remove_all(m_Base, error);
+            fs::remove_all(m_Top, error);
         }
 
         Workspace(const Workspace&) = delete;
@@ -192,6 +198,7 @@ namespace
         fs::path Input(std::string_view name) const { return Inputs() / std::string(name); }
 
     private:
+        fs::path m_Top;
         fs::path m_Base;
         bool m_Ready = false;
     };
@@ -1992,7 +1999,7 @@ namespace SpiralTests
         const FabImportSummary summary = controller.GetStatus().Summary;
         check(summary.MaterialName.starts_with("3 materials: ") && summary.MaterialName.ends_with(", Leaves, Glass"),
             "the preview lists the materials: " + summary.MaterialName);
-        check(summary.MaterialNote.find("drawn opaque for now: \"Glass\"") != std::string::npos, "the preview says what is drawn opaque: " + summary.MaterialNote);
+        check(summary.MaterialNote.find("opaque") == std::string::npos, "the preview no longer says that the blend material is drawn opaque: " + summary.MaterialNote);
 
         const TreeState before = TakeTree(workspace.Project(), ".fab-staging");
         FabAssignmentTarget target;
@@ -2402,5 +2409,20 @@ namespace SpiralTests
                 + "), failed imports (" + std::to_string(failedImports) + "), cancellations (" + std::to_string(cancelledImports)
                 + ") and refused calls (" + std::to_string(refusedCalls) + ")");
         return check.Passed;
+    }
+
+    bool TestFabImportControllerWorksInLongProjectPaths()
+    {
+        // 200: under MAX_PATH itself, published files past it. 320: the project folder is past it.
+        bool passed = true;
+        for (const size_t length : { size_t(200), size_t(320) })
+        {
+            g_ProjectPathLength = length;
+            passed = TestFabImportControllerImportsFolderZipAndGlbPackages() && passed;
+            passed = TestFabImportControllerClassifiesReimportReplacementAndConflict() && passed;
+            passed = TestFabImportControllerRejectsHostilePackagesWithoutChangingTheProject() && passed;
+            g_ProjectPathLength = 0;
+        }
+        return passed;
     }
 }

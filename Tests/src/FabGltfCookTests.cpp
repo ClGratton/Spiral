@@ -1604,7 +1604,7 @@ namespace
         }
         const std::tuple<const char*, const char*, const char*, const char*> ignored[] = {
             { "KHR_materials_clearcoat", "{\"clearcoatFactor\":1.0}", "{\"clearcoatFactor\":0}", "clear coat" },
-            { "KHR_materials_transmission", "{\"transmissionFactor\":0.5}", "{}", "glass is drawn solid" },
+            { "KHR_materials_transmission", "{\"transmissionFactor\":0.5}", "{}", "glass is see-through, but does not bend, blur or tint" },
             { "KHR_materials_specular", "{\"specularFactor\":0.5}", "{}", "reflection strength" },
             { "KHR_materials_ior", "{\"ior\":1.4}", "{\"ior\":1.5}", "reflection strength" },
             { "KHR_materials_sheen", "{\"sheenColorFactor\":[1,0,0]}", "{}", "sheen" },
@@ -1633,6 +1633,8 @@ namespace
                 const MaterialAsset& material = prepared.Package.Materials[0];
                 passed &= Check(Near(material.BaseColor.X, 0.5) && Near(material.Metallic, 0.5) && Near(material.Roughness, 0.75),
                     std::string(extension) + " leaves the standard values alone");
+                passed &= Check(material.Transmission == (value == body && notice == std::string_view("glass is see-through, but does not bend, blur or tint") ? 0.5f : 0.0f),
+                    std::string(extension) + " sets the transmission only when it is the transmission");
                 passed &= Check(value == body ? prepared.Package.Notices.size() == 1 && HasNotice(prepared.Package, notice)
                         && HasNotice(prepared.Package, ": \"Paint\"") : prepared.Package.Notices.empty(),
                     std::string(extension) + (value == body ? " is announced with its material" : " without effect is not announced"));
@@ -2259,6 +2261,7 @@ namespace
     {
         const auto same = [](const Math::Vec3& a, const Math::Vec3& b) { return a.X == b.X && a.Y == b.Y && a.Z == b.Z; };
         return left.Name == right.Name && left.ShadingModel == right.ShadingModel && left.AlphaMode == right.AlphaMode
+            && left.Opacity == right.Opacity && left.Transmission == right.Transmission
             && left.TwoSided == right.TwoSided && same(left.BaseColor, right.BaseColor) && left.Metallic == right.Metallic
             && left.Roughness == right.Roughness && left.NormalScale == right.NormalScale
             && left.OcclusionStrength == right.OcclusionStrength && same(left.EmissiveColor, right.EmissiveColor)
@@ -2819,7 +2822,7 @@ namespace SpiralTests
             "{\"name\":\"Leaves\",\"alphaMode\":\"MASK\",\"alphaCutoff\":0.3,\"doubleSided\":true,"
                 "\"pbrMetallicRoughness\":{\"baseColorTexture\":{\"index\":0},\"baseColorFactor\":[1,1,1,0.6]}}",
             "{\"name\":\"Glass\",\"alphaMode\":\"BLEND\",\"normalTexture\":{\"index\":1},"
-                "\"pbrMetallicRoughness\":{\"baseColorTexture\":{\"index\":0}}}" };
+                "\"pbrMetallicRoughness\":{\"baseColorTexture\":{\"index\":0},\"baseColorFactor\":[1,1,1,0.25]}}" };
         const auto quad = [&doc](int material, bool uv = true)
         {
             return AddPrimitive(doc, kQuadPositions, &kQuadNormals, uv ? &kQuadUv : nullptr, kQuadIndices, material);
@@ -2846,8 +2849,8 @@ namespace SpiralTests
             "opaque and blend modes are stored");
         passed &= Check(none.AlphaMode == MaterialAlphaMode::Opaque && Near(none.Metallic, 1) && Near(none.Roughness, 1)
             && Near(none.BaseColor.X, 1) && none.Textures.BaseColor == kInvalidAssetHandle, "no material means the glTF default one");
-        passed &= Check(DescribeBlendDrawnOpaque(result.Materials).find("\"Glass\"") != std::string::npos
-            && DescribeBlendDrawnOpaque({ leaves, bark }).empty(), "only the blend material is announced as drawn opaque");
+        passed &= Check(glass.Opacity == 0.25f && leaves.Opacity == 1.0f && bark.Opacity == 1.0f && glass.Transmission == 0.0f,
+            "only a blend material keeps the alpha factor, as its opacity");
         std::vector<std::string> roles;
         for (const FabGltfPreparedAsset& asset : result.Assets)
             roles.push_back(asset.SemanticRole);
@@ -2889,6 +2892,7 @@ namespace SpiralTests
         passed &= Expect(most, "256 materials") && Check(most.Package.Materials.size() == 256
             && most.Package.Mesh.Primitives.back().MaterialSlot == 255, "the documented maximum imports");
         AssetRegistry registry;
+        registry.SetCookedArtifactBasePath(fixture.Path("imported"));
         const std::filesystem::path tooMany = fixture.Path("too-many.glb");
         passed &= Check(WriteBytes(tooMany, ManyMaterials(257).Doc.RootBytes()), "too-many fixture is written");
         const GltfImportResult refused = GltfImporter::Import(tooMany, registry);
@@ -2938,7 +2942,6 @@ namespace SpiralTests
             { "along the normal", &parallel, "", fabGenerated },
             { "zero length", &zero, "", fabGenerated }
         };
-        std::vector<std::filesystem::path> cooked;
         for (const Case& test : cases)
         {
             Package package = MakeQuadPackage();
@@ -2952,13 +2955,13 @@ namespace SpiralTests
 
             const std::filesystem::path path = fixture.Path("tangent.glb");
             AssetRegistry registry;
+            registry.SetCookedArtifactBasePath(fixture.Path("imported"));
             MeshArtifact mesh;
             std::string error;
             const GltfImportResult imported = WriteBytes(path, package.Doc.RootBytes()) ? GltfImporter::Import(path, registry) : GltfImportResult {};
             passed &= Check(imported.Succeeded && ResolveMeshArtifact(registry, imported.MeshAsset, mesh, error)
                 && allTangents(mesh, test.Fab), std::string("glTF import tangents: ") + test.Name + " " + imported.Error);
             passed &= Check(imported.Materials.empty(), "a file without a material imports none");
-            cooked.push_back(GetCookedMeshArtifactPath(imported.MeshAsset));
         }
 
         // Surface detail of the older importer. 1x1 images hold values that survive unfiltered.
@@ -2973,6 +2976,7 @@ namespace SpiralTests
         const std::filesystem::path path = fixture.Path("leaf.glb");
         passed &= Check(WriteBytes(path, doc.RootBytes()), "leaf fixture is written");
         AssetRegistry registry;
+        registry.SetCookedArtifactBasePath(fixture.Path("imported"));
         const GltfImportResult imported = GltfImporter::Import(path, registry);
         passed &= CheckWith(imported.Succeeded && imported.Materials.size() == 1 && imported.Note.empty(), "leaf imports",
             imported.Error + imported.Note);
@@ -2988,23 +2992,23 @@ namespace SpiralTests
                 std::string error;
                 const bool resolved = asset != kInvalidAssetHandle
                     && ResolveTextureArtifact(registry, asset, TextureTargetProfile::RGBAFallback, texture, error);
-                cooked.push_back(GetCookedTextureArtifactPath(asset, TextureTargetProfile::RGBAFallback));
                 return resolved && texture.Role == role && texture.ColorSpace == TextureColorSpace::Linear
                     && std::search(texture.Payload.begin(), texture.Payload.end(), expected.begin(), expected.end()) != texture.Payload.end();
             };
             passed &= Check(texel(material.Textures.Normal, TextureRole::Normal, { 190, 96, 224, 255 }), "leaf normal map keeps its texel");
             passed &= Check(texel(material.Textures.Orm, TextureRole::Orm, { 255, 120, 40, 255 }), "unsupplied occlusion becomes white");
         }
-        cooked.push_back(GetCookedMeshArtifactPath(imported.MeshAsset));
 
         // Every material of a file arrives, in the order the mesh first uses them.
         doc.Materials.push_back("{\"name\":\"Other\",\"normalTexture\":{\"index\":0}}");
-        doc.Materials.push_back("{\"name\":\"Glass\",\"alphaMode\":\"BLEND\"}");
+        doc.Materials.push_back("{\"name\":\"Glass\",\"alphaMode\":\"BLEND\",\"pbrMetallicRoughness\":{\"baseColorFactor\":[1,1,1,0.25]},"
+            "\"extensions\":{\"KHR_materials_transmission\":{\"transmissionFactor\":0.75}}}");
         for (const int material : { 1, 0, 2, -1 })
             doc.Meshes.push_back("{\"primitives\":[" + AddPrimitive(doc, kQuadPositions, &kQuadNormals, &kQuadUv, kQuadIndices, material) + "]}");
         doc.Nodes = { doc.Nodes.front(), "{\"mesh\":1}", "{\"mesh\":2}", "{\"mesh\":3}", "{\"mesh\":4}" };
         doc.Scenes = "[{\"nodes\":[0,1,2,3,4]}]";
         AssetRegistry severalRegistry;
+        severalRegistry.SetCookedArtifactBasePath(fixture.Path("imported"));
         const std::filesystem::path several = fixture.Path("several.glb");
         passed &= Check(WriteBytes(several, doc.RootBytes()), "several-material fixture is written");
         const GltfImportResult severalImport = GltfImporter::Import(several, severalRegistry);
@@ -3017,19 +3021,24 @@ namespace SpiralTests
         passed &= CheckWith(ResolveMeshArtifact(severalRegistry, severalImport.MeshAsset, severalMesh, severalError)
             && MaterialSlots(severalMesh) == std::vector<u32> { 0, 1, 0, 2, 3 }, "its mesh remembers which part wears which", severalError);
         passed &= Check(severalImport.Note.find("\"Glass\"") != std::string::npos
-            && severalImport.Note.find("Leaf") == std::string::npos, "the transparent material is announced as drawn opaque");
+            && severalImport.Note.find("does not bend, blur or tint") != std::string::npos
+            && severalImport.Note.find("Leaf") == std::string::npos, "the note says what the glass still lacks");
+        passed &= Check(severalImport.Materials.size() == 4 && severalImport.Materials[2].Opacity == 0.25f
+            && severalImport.Materials[2].Transmission == 0.75f && severalImport.Materials[0].Transmission == 0.0f,
+            "the direct import keeps the alpha factor and the transmission");
+        // A corrected model beside an earlier one is cooked again under its own name.
+        AssetRegistry besideRegistry = severalRegistry;
+        const GltfImportResult besideImport = GltfImporter::Import(several / "2", besideRegistry);
+        passed &= CheckWith(besideImport.Succeeded && besideImport.SourcePath == severalImport.SourcePath + "/2"
+            && besideImport.MeshAsset != severalImport.MeshAsset
+            && GltfImporter::Import(several / "2", besideRegistry).MeshAsset == besideImport.MeshAsset,
+            "the corrected model can be cooked again by its own name", besideImport.Error);
         if (severalImport.Materials.size() == 4)
         {
             const auto& textures = severalImport.Materials[0].Textures;
             passed &= Check(textures.Normal != kInvalidAssetHandle && severalImport.Materials[1].Textures.Normal == textures.Normal,
                 "a shared normal map is cooked once");
-            for (const AssetHandle asset : { textures.Normal, textures.Orm })
-                cooked.push_back(GetCookedTextureArtifactPath(asset, TextureTargetProfile::RGBAFallback));
         }
-        cooked.push_back(GetCookedMeshArtifactPath(severalImport.MeshAsset));
-        std::error_code ignored;
-        for (const std::filesystem::path& file : cooked)
-            std::filesystem::remove(file, ignored);
         return passed;
     }
 
@@ -3102,13 +3111,12 @@ namespace SpiralTests
 
                     const std::filesystem::path path = fixture.Path("slope.glb");
                     AssetRegistry registry;
+                    registry.SetCookedArtifactBasePath(fixture.Path("imported"));
                     MeshArtifact mesh;
                     std::string error;
                     const GltfImportResult imported = WriteBytes(path, doc.RootBytes()) ? GltfImporter::Import(path, registry) : GltfImportResult {};
                     passed &= CheckWith(imported.Succeeded && ResolveMeshArtifact(registry, imported.MeshAsset, mesh, error)
                         && aligned(mesh, layout), "glTF import keeps the slope: " + label, imported.Error + error);
-                    std::error_code ignored;
-                    std::filesystem::remove(GetCookedMeshArtifactPath(imported.MeshAsset), ignored);
                 }
         return passed;
     }

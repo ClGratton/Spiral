@@ -54,6 +54,8 @@ namespace Engine
         FrameTaskStatus Status = FrameTaskStatus::Pending;
         std::thread::id Thread;
         u32 WorkerIndex = kInvalidJobWorkerIndex;
+        // A worker-lane task of a parallel graph that the calling thread ran because no worker was free.
+        bool CallerFallback = false;
         double DurationMicroseconds = 0.0;
     };
 

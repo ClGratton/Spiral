@@ -21,6 +21,9 @@ param(
     [int]$EditorTimeoutSeconds = 180,
     [ValidateRange(1, 600)]
     [int]$PresentMonTimeoutSeconds = 180,
+    # Counts from the exit of the Editor, however long the run took.
+    [ValidateRange(1, 600)]
+    [int]$PresentMonFinalizationTimeoutSeconds = 180,
     [ValidateRange(1500, 10000)]
     [int]$CollectorSettleMilliseconds = 1500,
     [ValidateRange(1, 10000000)]
@@ -34,7 +37,7 @@ param(
     [string]$TestEditorBehavior = "success",
     [ValidateSet("success", "linger-holding-csv", "bad-header", "failure-before-ready", "exit-during-settle", "timeout")]
     [string]$TestCollectorBehavior = "success",
-    [ValidateRange(10, 1500)]
+    [ValidateRange(10, 60000)]
     [int]$TestCollectorSettleMilliseconds = 50,
     [ValidateSet("none", "success", "failure", "survives", "timeout")]
     [string]$TestExactSessionTeardown = "none",
@@ -142,8 +145,9 @@ function Write-Atomically([string]$Path, [string]$Text) {
     }
 }
 
-function Get-ProcessTreeIds([int]$RootProcessId) {
-    $processes = @(Get-CimInstance Win32_Process -ErrorAction SilentlyContinue)
+function Get-ProcessTreeIds([int]$RootProcessId, [datetime]$Since) {
+    # A process older than the root is not its child: its parent died and the root got that number.
+    $processes = @(Get-CimInstance Win32_Process -ErrorAction SilentlyContinue | Where-Object CreationDate -ge $Since)
     $children = @{}
     foreach ($candidate in $processes) {
         $parent = [int]$candidate.ParentProcessId
@@ -165,7 +169,7 @@ function Get-ProcessTreeIds([int]$RootProcessId) {
 
 function Capture-ProcessTree($State) {
     if ($null -eq $State) { return }
-    foreach ($processId in @(Get-ProcessTreeIds $State.Process.Id)) { [void]$State.OwnedProcessIds.Add([int]$processId) }
+    foreach ($processId in @(Get-ProcessTreeIds $State.Process.Id $State.Process.StartTime)) { [void]$State.OwnedProcessIds.Add([int]$processId) }
 }
 
 function Start-LoggedProcess([string]$FilePath, [string[]]$Arguments, [string]$Label, [string]$StdoutPath, [string]$StderrPath) {
@@ -482,12 +486,13 @@ try {
     # Editor exit only triggers PresentMon's -terminate_on_proc_exit path. It does not prove that
     # PresentMon has flushed and relinquished its CSV or exact ETW session. Finalize the owned
     # collector before treating either raw input as immutable.
+    $finalizationWatch = [Diagnostics.Stopwatch]::StartNew()
     while (!$collectorState.Process.HasExited) {
         Pump-ProcessOutput $collectorState
         Capture-ProcessTree $collectorState
-        if ($collectorState.Stopwatch.Elapsed.TotalSeconds -ge $PresentMonTimeoutSeconds) {
+        if ($finalizationWatch.Elapsed.TotalSeconds -ge $PresentMonFinalizationTimeoutSeconds) {
             $collectorTimedOut = $true
-            throw "PresentMon finalization timed out after $PresentMonTimeoutSeconds seconds"
+            throw "PresentMon finalization timed out after $PresentMonFinalizationTimeoutSeconds seconds"
         }
         Start-Sleep -Milliseconds 25
     }
@@ -499,7 +504,7 @@ try {
         $collectorSurvivors = @($collectorState.OwnedProcessIds | Where-Object { Get-Process -Id $_ -ErrorAction SilentlyContinue })
         $exactSessionAlive = !$TestMode -and (Test-ExactEtwSession $sessionName)
         if ($collectorSurvivors.Count -eq 0 -and !$exactSessionAlive) { break }
-        if ($collectorState.Stopwatch.Elapsed.TotalSeconds -ge $PresentMonTimeoutSeconds) {
+        if ($finalizationWatch.Elapsed.TotalSeconds -ge $PresentMonFinalizationTimeoutSeconds) {
             $collectorTimedOut = $true
             if ($collectorSurvivors.Count -ne 0) {
                 throw "PresentMon collector descendants survived finalization timeout: PIDs=$($collectorSurvivors -join ',')"

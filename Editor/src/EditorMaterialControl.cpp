@@ -1063,6 +1063,7 @@ namespace
                 return false;
             }
             std::istringstream fieldStream(line);
+            fieldStream.imbue(Engine::TextLocale());
             std::string key;
             if (!(fieldStream >> key))
             {

@@ -519,6 +519,23 @@ namespace EditorHistory
 
         HistoryRevision HeadRevision() const { return m_Cursor == 0 ? m_Base.Revision : m_Entries[m_Cursor - 1].Info.Revision; }
         size_t Cursor() const { return m_Cursor; }
+        // The state at the cursor; empty when nothing was recorded since the base row.
+        Snapshot HeadState() const
+        {
+            if (m_Cursor != 0)
+                return m_Entries[m_Cursor - 1].After;
+            return m_Entries.empty() ? Snapshot() : m_Entries.front().Before;
+        }
+        // Names of the applied entries recorded after a revision, newest first.
+        std::vector<std::string> AppliedSince(HistoryRevision revision, size_t limit, size_t& outCount) const
+        {
+            std::vector<std::string> names;
+            outCount = 0;
+            for (size_t index = m_Cursor; index != 0 && m_Entries[index - 1].Info.Revision > revision; --index)
+                if (++outCount <= limit)
+                    names.push_back(m_Entries[index - 1].Info.Label.Display());
+            return names;
+        }
         size_t UndoDepth() const { return m_Cursor; }
         size_t RedoDepth() const { return m_Entries.size() - m_Cursor; }
         size_t EntryCount() const { return m_Entries.size(); }

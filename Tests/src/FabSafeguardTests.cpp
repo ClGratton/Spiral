@@ -42,6 +42,16 @@
 
 namespace
 {
+    // Every temporary file of a save starts with the target's name and ".tmp".
+    bool HasTemporaryBeside(const std::filesystem::path& path)
+    {
+        const std::string prefix = path.filename().string() + ".tmp";
+        for (const auto& entry : std::filesystem::directory_iterator(path.parent_path()))
+            if (entry.path().filename().string().starts_with(prefix))
+                return true;
+        return false;
+    }
+
     using namespace Fab;
     namespace fs = std::filesystem;
 
@@ -309,7 +319,7 @@ namespace SpiralTests
 
         check.Expect(SaveFabNoticeDismissalFile(path, 1, error) && error.empty(), "save: " + error);
         check.Expect(fs::is_regular_file(path, code) && ReadAll(path) == "{\"schema\":1,\"notice\":1}\n", "content is the exact record");
-        check.Expect(!fs::exists(fs::path(path).concat(".tmp"), code), "no temporary is left");
+        check.Expect(!HasTemporaryBeside(path), "no temporary is left");
 #ifndef _WIN32
         check.Expect((fs::status(path, code).permissions() & fs::perms::all) == (fs::perms::owner_read | fs::perms::owner_write),
             "the file is exactly 0600");
@@ -391,7 +401,7 @@ namespace SpiralTests
             check.Expect(SaveFabNoticeDismissalFile(real, 1, error), "save beside a stale temporary link: " + error);
             check.Expect(ReadAll(staleTarget) == "KEEP2", "the stale link's target was not written");
             check.Expect(fs::is_regular_file(real, code) && !fs::is_symlink(real, code) && ReadAll(real) == "{\"schema\":1,\"notice\":1}\n"
-                    && !fs::exists(fs::path(real).concat(".tmp"), code),
+                    && !HasTemporaryBeside(real),
                 "the record is a regular file and no temporary remains");
         }
         return check.Ok;

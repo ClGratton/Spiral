@@ -160,6 +160,8 @@ namespace SpiralTests
             { EditProperty::MaterialEmissiveColor, "Stone", "Edit Material.Emissive Color of Stone" },
             { EditProperty::MaterialEmissiveStrength, "Stone", "Edit Material.Emissive Strength of Stone" },
             { EditProperty::MaterialAlphaCutoff, "Stone", "Edit Material.Alpha Cutoff of Stone" },
+            { EditProperty::MaterialOpacity, "Stone", "Edit Material.Opacity of Stone" },
+            { EditProperty::MaterialTransmission, "Stone", "Edit Material.Glass (Transmission) of Stone" },
             { EditProperty::MaterialTextureBaseColor, "Stone", "Edit Material.Base Color Texture of Stone" },
             { EditProperty::MaterialTextureNormal, "Stone", "Edit Material.Normal Texture of Stone" },
             { EditProperty::MaterialTextureOrm, "Stone", "Edit Material.Orm Texture of Stone" },
@@ -194,6 +196,9 @@ namespace SpiralTests
             { EditProperty::RenderingShadows, "Project", "Edit Rendering.Shadows of Project" },
             { EditProperty::RenderingShadowResolution, "Project", "Edit Rendering.Shadow Resolution of Project" },
             { EditProperty::RenderingShadowFilter, "Project", "Edit Rendering.Shadow Edges of Project" },
+            { EditProperty::RenderingAmbientOcclusion, "Project", "Edit Rendering.Ambient Occlusion of Project" },
+            { EditProperty::RenderingAmbientOcclusionRadius, "Project", "Edit Rendering.Occlusion Radius of Project" },
+            { EditProperty::RenderingAmbientOcclusionStrength, "Project", "Edit Rendering.Occlusion Strength of Project" },
         };
         // The table covers every property exactly once: None is unnamed and Count is the size.
         check.Expect(sizeof(rows) / sizeof(rows[0]) == static_cast<size_t>(EditProperty::Count) - 1,
@@ -374,6 +379,8 @@ namespace SpiralTests
             { "material emissive color", [&](EditorHistoryState& s) { material(s)->EmissiveColor.X = 0.5f; } },
             { "material emissive strength", [&](EditorHistoryState& s) { material(s)->EmissiveStrength = 3.0f; } },
             { "material alpha cutoff", [&](EditorHistoryState& s) { material(s)->AlphaCutoff = 0.25f; } },
+            { "material opacity", [&](EditorHistoryState& s) { material(s)->Opacity = 0.25f; } },
+            { "material transmission", [&](EditorHistoryState& s) { material(s)->Transmission = 0.25f; } },
             { "material diffuse fresnel", [&](EditorHistoryState& s) { material(s)->DiffuseFresnelIntensity = 2.0f; } },
             { "material retroreflection", [&](EditorHistoryState& s) { material(s)->RetroreflectionIntensity = 2.0f; } },
             { "material diffuse falloff", [&](EditorHistoryState& s) { material(s)->DiffuseFresnelFalloff = 0.1f; } },
@@ -394,6 +401,7 @@ namespace SpiralTests
             { "rendering samples", [&](EditorHistoryState& s) { s.ProjectSceneRendering.SampleCount = 2; } },
             { "rendering cleanup", [&](EditorHistoryState& s) {
                   s.ProjectSceneRendering.Cleanup = Engine::SceneEdgeCleanup::Fxaa; } },
+            { "rendering ambient occlusion radius", [&](EditorHistoryState& s) { s.ProjectSceneRendering.AmbientOcclusionRadius = 3.0; } },
             { "rendering shadows", [&](EditorHistoryState& s) { s.ProjectSceneRendering.Shadows = false; } },
             { "color manual exposure", [&](EditorHistoryState& s) { s.ProjectColorPipelineSettings.ManualExposureEV100 = 1.0; } },
             { "color saturation", [&](EditorHistoryState& s) { s.ProjectColorPipelineSettings.PostToneMapSaturation = 1.5; } },

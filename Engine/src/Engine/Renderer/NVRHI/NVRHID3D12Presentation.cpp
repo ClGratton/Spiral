@@ -328,13 +328,15 @@ namespace Engine
             const FramePacingWaitResult pacing = Renderer::ApplySmoothFrametimeCandidate(SmoothFrametimeCandidate::SubmissionGate);
             const bool submissionGateActive = Renderer::GetLastFrameTiming().FramePacingPolicy.EffectiveMode == FramePacingMode::SmoothFrametime
                 && Renderer::GetLastFrameTiming().FramePacingPolicy.Candidate == SmoothFrametimeCandidate::SubmissionGate;
-            // Nothing runs between the pacer's release and the native submit;
+            // Nothing but a clock read runs between the pacer's release and the native submit;
             // the marker below is written once the submit has returned.
+            const auto submitBegan = std::chrono::steady_clock::now();
             m_GraphicsQueue->ExecuteCommandLists(1, commandLists);
             if (submissionGateActive)
             {
                 Log::Info("SmoothFrametimeNativeV1 backend=D3D12 candidate=SubmissionGate control=pre-ExecuteCommandLists ",
                     "waitMs=", pacing.WaitMilliseconds, " missed=", pacing.DeadlineMissed ? "yes" : "no",
+                    " releaseToSubmitMs=", std::chrono::duration<double, std::milli>(submitBegan - pacing.Released).count(),
                     " frame=", Renderer::GetLastFrameTiming().FrameIndex);
             }
             Renderer::RecordFrameLifecyclePhase(Renderer::GetLastFrameTiming().FrameIndex, RendererFrameLifecyclePhase::RenderSubmission);
@@ -368,6 +370,11 @@ namespace Engine
             frame.FenceValue = fenceValue;
             frame.ApplicationFrameIndex = applicationFrameIndex;
             m_InFlightSerials.push_back({ ++m_SubmittedSerial, fenceValue });
+        }
+
+        bool ReadbackViewportColor(RHI::TextureReadback& outReadback)
+        {
+            return m_ViewportTexture && m_ViewportSceneRenderer.ReadbackColor(*m_ViewportTexture, outReadback);
         }
 
         bool PrepareViewportTexture(u32 width, u32 height)
@@ -1328,6 +1335,16 @@ namespace Engine
 #else
         (void)width;
         (void)height;
+        return false;
+#endif
+    }
+
+    bool NVRHID3D12Presentation::ReadbackViewportColor(RHI::TextureReadback& outReadback)
+    {
+#if defined(GE_HAS_NVRHI_D3D12)
+        return m_Impl->ReadbackViewportColor(outReadback);
+#else
+        (void)outReadback;
         return false;
 #endif
     }

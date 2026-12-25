@@ -503,7 +503,7 @@ namespace SpiralEditor
             return LayoutLoadStatus::Rejected;
         }
 
-        std::ifstream input(path, std::ios::binary);
+        std::ifstream input = Engine::OpenAtomicallyReplacedFile(path, std::ios::in | std::ios::binary);
         std::string text(static_cast<size_t>(size) + 1, '\0');
         input.read(text.data(), static_cast<std::streamsize>(text.size()));
         if (input.bad() || static_cast<size_t>(input.gcount()) != size)

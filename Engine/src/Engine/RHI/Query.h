@@ -102,10 +102,11 @@ namespace Engine::RHI
     {
     public:
         // P3A retains SubmittedRenderGraphFrameOwner::Capacity (4) production
-        // frames, each bounded to nine Graphics pass transactions when edge
-        // cleanup and the optional selected-bounds overlay are active: 4 * 9 = 36.
+        // frames, each bounded to fourteen Graphics pass transactions when three
+        // ambient occlusion passes, see-through surfaces, exposure metering, edge
+        // cleanup and the optional selected-bounds overlay are active: 4 * 14 = 56.
         // Keep this numeric RHI-local; RHI must not depend upward on RenderGraph.
-        static constexpr size_t kMaximumPendingRetirements = 36;
+        static constexpr size_t kMaximumPendingRetirements = 56;
 
         explicit TimestampQueryRetirementQueue(u64 ownerDeviceId) : m_OwnerDeviceId(ownerDeviceId) {}
 

@@ -1,5 +1,6 @@
 #pragma once
 
+#include "Engine/Core/AtomicFile.h"
 #include "Engine/Renderer/Renderer.h"
 
 #include <algorithm>
@@ -426,12 +427,7 @@ namespace Engine
 
         static bool WriteAtomically(const std::filesystem::path& path, const std::string& content, std::string& error)
         {
-            const std::filesystem::path temp = path.string() + ".tmp";
-            { std::ofstream out(temp, std::ios::binary | std::ios::trunc); out << content; if (!out) { error = "could not write benchmark artifact"; return false; } }
-            std::error_code ec; std::filesystem::rename(temp, path, ec);
-            if (ec) { std::filesystem::remove(path, ec); ec.clear(); std::filesystem::rename(temp, path, ec); }
-            if (ec) { error = "could not publish benchmark artifact"; return false; }
-            return true;
+            return WriteFileAtomically(path, content, error);
         }
 
         size_t m_Capacity;

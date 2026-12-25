@@ -95,13 +95,17 @@ namespace Engine
 #endif
     }
 
+    bool ResolveBackgroundWindow(bool requested)
+    {
+        return ResolveBackgroundWindow(requested, std::getenv("GE_BACKGROUND_WINDOW"),
+            std::getenv("CLAUDECODE") || std::getenv("CODEX_THREAD_ID"));
+    }
+
     GLFWWindow::GLFWWindow(WindowSpecification specification)
         : m_Specification(std::move(specification))
     {
         // Supervised script children and agent shells, including direct Window users.
-        m_Specification.Background = ResolveBackgroundWindow(m_Specification.Background,
-            std::getenv("GE_BACKGROUND_WINDOW"),
-            std::getenv("CLAUDECODE") || std::getenv("CODEX_THREAD_ID"));
+        m_Specification.Background = ResolveBackgroundWindow(m_Specification.Background);
 
         Initialize();
     }
@@ -136,7 +140,7 @@ namespace Engine
         WindowGraphicsAPI graphicsAPI = m_Specification.GraphicsAPI;
         if (graphicsAPI == WindowGraphicsAPI::Default)
         {
-#if defined(GE_HAS_NVRHI_D3D12)
+#if defined(GE_HAS_NVRHI_D3D12) || defined(GE_HAS_NVRHI_VULKAN)
             graphicsAPI = WindowGraphicsAPI::None;
 #else
             graphicsAPI = WindowGraphicsAPI::OpenGL;
@@ -205,6 +209,11 @@ namespace Engine
                 x = requestedX;
                 y = requestedY;
             }
+            // Windows holds a framed window to the size of the desktop; a capture may ask for more.
+            glfwSetWindowSizeLimits(m_Window, GLFW_DONT_CARE, GLFW_DONT_CARE,
+                static_cast<int>(m_Data.Width), static_cast<int>(m_Data.Height));
+            glfwSetWindowSize(m_Window, static_cast<int>(m_Data.Width), static_cast<int>(m_Data.Height));
+            glfwSetWindowSizeLimits(m_Window, GLFW_DONT_CARE, GLFW_DONT_CARE, 16384, 16384);
             SetWindowPos(handle, HWND_BOTTOM, x, y, 0, 0, SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW);
         }
         glfwWindowHint(GLFW_VISIBLE, GLFW_TRUE);

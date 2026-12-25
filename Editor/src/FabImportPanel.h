@@ -171,7 +171,7 @@ private:
     Engine::u64 m_FormJob = 0;
     std::string m_FormDigest;
     Form m_Form;
-    std::array<char, 1024> m_PathField {};
+    std::array<char, Engine::kMaximumProjectManifestPathBytes + 1> m_PathField {};
     std::vector<std::string> m_Messages;
     std::string m_Note;
 };

@@ -24,6 +24,20 @@ namespace Engine
     // Accepts exactly none, cmaa2 or fxaa.
     bool ParseSceneEdgeCleanup(std::string_view text, SceneEdgeCleanup& outCleanup);
 
+    // Share of the surroundings each surface sees, found in the picture's own depth.
+    // The levels differ in the number of directions and distances they look at.
+    enum class SceneAmbientOcclusion : u8
+    {
+        Off,
+        Low,
+        Medium,
+        High
+    };
+
+    const char* ToString(SceneAmbientOcclusion quality);
+    // Accepts exactly off, low, medium or high.
+    bool ParseSceneAmbientOcclusion(std::string_view text, SceneAmbientOcclusion& outQuality);
+
     // Image quality and cost of the scene view. The defaults are the project's
     // approved baseline: multisampling and CMAA2 together.
     struct SceneRenderingSettings
@@ -34,9 +48,22 @@ namespace Engine
         u32 ShadowResolution = 1024;
         // Width in texels of the square of depth comparisons averaged per pixel.
         u32 ShadowFilterTexels = 3;
+        // Off here, so that a project saved before the setting existed looks the same.
+        SceneAmbientOcclusion AmbientOcclusion = SceneAmbientOcclusion::Off;
+        // How far away, in world units, a surface can still darken another one.
+        double AmbientOcclusionRadius = 1.0;
+        // Exponent on the visible share: 1 is the physical amount.
+        double AmbientOcclusionStrength = 1.0;
 
         bool operator==(const SceneRenderingSettings&) const = default;
     };
+
+    inline SceneRenderingSettings NewProjectSceneRenderingSettings()
+    {
+        SceneRenderingSettings settings;
+        settings.AmbientOcclusion = SceneAmbientOcclusion::Medium;
+        return settings;
+    }
 
     bool IsValidSceneRenderingSettings(const SceneRenderingSettings& settings);
 

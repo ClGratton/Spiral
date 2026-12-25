@@ -67,19 +67,33 @@ foreach ($Candidate in @("inter-frame", "submission-gate")) {
     $CandidateMarker = if ($Candidate -eq "inter-frame") { "InterFrame" } else { "SubmissionGate" }
     if (($PacingLog -notmatch "SmoothFrametimeCandidateSmokeV1 backend=NVRHI D3D12") -or ($PacingLog -notmatch "candidate=$CandidateMarker")) { throw "D3D12 pacing smoke did not emit candidate telemetry for $Candidate." }
     if ($Candidate -eq "submission-gate" -and $PacingLog -notmatch "SmoothFrametimeNativeV1 backend=D3D12 candidate=SubmissionGate control=pre-ExecuteCommandLists") { throw "D3D12 submission-gate smoke did not prove the pre-submit seam." }
+    # The Editor decides how long each frame took and checks every wait; see FramePacingSmoke.h.
+    if ($PacingLog -notmatch "SmoothFrametimeScriptedFramesV1 backend=NVRHI D3D12 candidate=$CandidateMarker waited=4 late=1 onTime=\d+ .+ result=pass") { throw "D3D12 pacing smoke did not check its scripted frames for $Candidate." }
+    if ($Candidate -eq "submission-gate" -and ($PacingLog -notmatch "releaseToSubmitMs=\d" -or $PacingLog -match "releaseToSubmitMs=-")) { throw "D3D12 submission gate waited after the native submit." }
 }
 
-foreach ($TargetChange in @(@{ Name = "below"; NewTarget = 10 }, @{ Name = "above"; NewTarget = 1000 })) {
+foreach ($TargetChange in @(@{ Name = "below"; NewTarget = 2; Frames = "waited=4 late=1" }, @{ Name = "above"; NewTarget = 1000; Frames = "waited=1 late=4" })) {
     $ChangeResult = Invoke-BoundedProcess -FilePath $Editor -Arguments @("--smoke-test", "--smooth-frametime-candidate-smoke", "--smooth-frametime-target-change-smoke", "--smooth-frametime-candidate=inter-frame", "--smooth-frametime-target-fps=5", "--smooth-frametime-target-change-fps=$($TargetChange.NewTarget)") -Label "D3D12 Smooth Frametime target change $($TargetChange.Name)" -TimeoutSeconds $ChildTimeoutSeconds
     if ($ChangeResult.TimedOut -or $ChangeResult.ExitCode -ne 0) { throw "D3D12 Smooth Frametime target-change $($TargetChange.Name) smoke failed." }
     $ChangeLog = $ChangeResult.Output -join "`n"
     if (($ChangeLog -notmatch "SmoothFrametimeTargetChangeV1 state=published oldTargetFps=5") -or ($ChangeLog -notmatch "newTargetFps=$($TargetChange.NewTarget).+firstControlPoint=next-valid-frame-boundary") -or ($ChangeLog -notmatch "targetChange=applied.+newTargetFps=$($TargetChange.NewTarget)")) { throw "D3D12 target-change smoke did not prove the live policy transition for $($TargetChange.Name)." }
+    if ($ChangeLog -notmatch "SmoothFrametimeScriptedFramesV1 backend=NVRHI D3D12 candidate=InterFrame $($TargetChange.Frames) onTime=(\d+) .+ result=pass") { throw "D3D12 target-change smoke did not check its scripted frames for $($TargetChange.Name)." }
     if ($TargetChange.Name -eq "below") {
-        if ($ChangeLog -notmatch "frame=(\d+).+effectiveLimiter=RequestedTargetCadence.+limitingSourceFrame=\1") { throw "D3D12 below-target smoke did not report an InterFrame requested-cadence source on its terminal cadence frame." }
+        # The Editor requires RequestedTargetCadence for the scripted times of every frame, and for the real times of those that arrived on time.
+        if ($Matches[1] -eq "0") { Write-Host "D3D12: this computer was too slow to deliver a frame on time, so the limiter was checked with the scripted times only." }
     } else {
         $Match = [regex]::Match($ChangeLog, "frame=(\d+).+effectiveLimiter=(CpuActiveWork|GpuWork|D3D12SynchronizedPresent|Unresolved).+limitingSourceFrame=(\d+|unavailable)")
         if (!$Match.Success -or $ChangeLog -match "effectiveLimiter=RequestedTargetCadence" -or ($Match.Groups[2].Value -eq "Unresolved" -and $Match.Groups[3].Value -ne "unavailable") -or ($Match.Groups[2].Value -ne "Unresolved" -and [UInt64]$Match.Groups[3].Value -ne ([UInt64]$Match.Groups[1].Value - 1))) { throw "D3D12 above-target smoke did not report a source-qualified non-target result aligned to its cadence interval." }
     }
+}
+
+# Every see-through frame of this run is also compared with the direct reference recording.
+$TransparencyResult = Invoke-BoundedProcess -FilePath $Editor -Arguments @($NewProject, "--smoke-test", "--scene-transparency-smoke", "--scene-viewport-render-graph-smoke") -Label "Editor D3D12 transparency smoke" -TimeoutSeconds $ChildTimeoutSeconds
+$TransparencyLog = $TransparencyResult.Output -join "`n"
+if ($TransparencyResult.TimedOut -or $TransparencyResult.ExitCode -ne 0 `
+    -or $TransparencyLog -notmatch 'SceneTransparencyReadbackV1 backend=D3D12 settings=msaa4-cmaa2,fxaa,none oracle=hand-computed-and-opaque-renders result=pass' `
+    -or $TransparencyLog -notmatch 'SceneViewportRenderGraphV1 backend=D3D12 .+raster,transparency,tone-map,.+comparator=exact-byte-pass') {
+    throw "D3D12 transparency smoke failed with exit code $($TransparencyResult.ExitCode)."
 }
 
 $InlineRecordingResult = Invoke-BoundedProcess -FilePath $Editor -Arguments @($NewProject, "--smoke-test", "--scene-raster-preparation-smoke", "--scene-viewport-render-graph-smoke", "--frame-task-single-thread") -Label "Editor render graph inline recording smoke" -TimeoutSeconds $ChildTimeoutSeconds
@@ -135,6 +149,7 @@ $RequiredMarkers = @(
     "SceneMaterialTextureShaderReadbackV1 backend=D3D12 roles=exact-pass colorSpace=sRGB-linear-pass samplers=declared-pass mip1=pass missing=semantic-defaults-pass invalid=error-resource-pass retention=exact-token-pass result=pass"
     "SceneNormalMapReadbackV1 backend=D3D12 cases=13 oracle=positions-and-uvs result=pass",
     "SceneReliefReadbackV1 backend=D3D12 cases=6 reference=modelled-dome result=pass",
+    "SceneAmbientOcclusionReadbackV1 backend=D3D12 scenes=5 reference=cpu-ray-traced result=pass",
     "SceneExposureReadbackV1 backend=D3D12 samples=4,1 flats=7"
     "exposureMode=Automatic"
     "SceneMaterialSlotReadbackV1 backend=D3D12 mesh=one materials=opaque,cut-out,two-sided-mapped result=pass"
@@ -144,7 +159,7 @@ $RequiredMarkers = @(
     "receiverExclusions=deferred graphLabel=Scene-Primary-Directional-Shadow-Map result=pass"
     "SceneSkyAtmosphereV1 backend=D3D12 model=Hillaire2020"
     "skyDome=procedural-fullscreen diffuseIrradiance=first-order-zonal graphLabel=Scene-Sky-Atmosphere result=pass"
-    "SceneViewportRenderGraphV1 backend=D3D12 passes=10 labels=light-payload-copy,primary-directional-shadow-map,clear,sky-atmosphere,raster,exposure-metering,tone-map,spatial-antialiasing,debug-overlay,output-handoff execution=pass reference=direct comparator=exact-byte-pass"
+    "SceneViewportRenderGraphV1 backend=D3D12 passes=13 labels=light-payload-copy,primary-directional-shadow-map,ambient-occlusion-geometry,ambient-occlusion,ambient-occlusion-denoise,clear,sky-atmosphere,raster,exposure-metering,tone-map,spatial-antialiasing,debug-overlay,output-handoff execution=pass reference=direct comparator=exact-byte-pass"
     "SceneColorPipelineV2 backend=D3D12 sceneLinear=pre-exposed-finite-RGBA16F exposurePlacement=before-storage toneMapExposure=none finiteClamp=65504 manualExposureEV100=13"
     "ColorPipelineSettingsSmokeV1 default=pass bounds=pass nonfinite=pass v3Migration=pass v4GradingMigration=pass v5SaveReopen=pass historyUndoRedo=pass restoreFailureAtomic=pass rendererPublication=pass"
     "v6Calibration=pass"
@@ -177,23 +192,23 @@ $InputLatencyMatch = [regex]::Match($JoinedLog, 'FrameLifecycleTelemetryV1 backe
 if (!$InputLatencyMatch.Success -or [uint64]$InputLatencyMatch.Groups[2].Value -ne [uint64]$InputLatencyMatch.Groups[1].Value -or [double]$InputLatencyMatch.Groups[3].Value -lt 0.0 -or [double]$InputLatencyMatch.Groups[4].Value -lt [double]$InputLatencyMatch.Groups[3].Value -or [double]$InputLatencyMatch.Groups[5].Value -lt [double]$InputLatencyMatch.Groups[4].Value) {
     throw "D3D12 render smoke did not publish ordered exact-frame input-to-simulation/submit/Present intervals."
 }
-if ($JoinedLog -notmatch 'RenderGraphRecordingV1 backend=D3D12 mode=worker workerPasses=2 overlap=(yes|no) submitted=10 result=pass') {
+if ($JoinedLog -notmatch 'RenderGraphRecordingV1 backend=D3D12 mode=worker workerPasses=2 overlap=(yes|no) submitted=13 result=pass') {
     throw "D3D12 render smoke did not prove the parallel RenderGraph recording marker."
 }
-$RetirementMatches = [regex]::Matches($JoinedLog, 'ProductionRenderGraphRetirementV1 backend=D3D12 frame=\d+ passes=10 cpuWaitBetween=no pending=\d+ result=pass')
+$RetirementMatches = [regex]::Matches($JoinedLog, 'ProductionRenderGraphRetirementV1 backend=D3D12 frame=\d+ passes=13 cpuWaitBetween=no pending=\d+ result=pass')
 if ($RetirementMatches.Count -lt 2) {
     throw "D3D12 render smoke did not prove asynchronous RenderGraph retirement across consecutive frames."
 }
-$TimestampScopeMatches = [regex]::Matches($JoinedLog, 'RenderGraphTimestampScopesV1 backend=D3D12 frame=\d+ scopes=10 raw=ready cpuWaitBetween=no result=pass')
+$TimestampScopeMatches = [regex]::Matches($JoinedLog, 'RenderGraphTimestampScopesV1 backend=D3D12 frame=\d+ scopes=13 raw=ready cpuWaitBetween=no result=pass')
 if ($TimestampScopeMatches.Count -lt 2) {
     throw "D3D12 render smoke did not prove completion-gated raw timestamp scopes across consecutive frames."
 }
-$GpuTimingMatches = [regex]::Matches($JoinedLog, 'RendererGpuTimingV1 backend=NVRHI D3D12 frame=\d+ passes=10 wholeMs=[0-9]+(?:\.[0-9]+)? status=Ready capability=GpuTimestamps result=pass')
+$GpuTimingMatches = [regex]::Matches($JoinedLog, 'RendererGpuTimingV1 backend=NVRHI D3D12 frame=\d+ passes=13 wholeMs=[0-9]+(?:\.[0-9]+)? status=Ready capability=GpuTimestamps result=pass')
 if ($GpuTimingMatches.Count -lt 2) {
     throw "D3D12 render smoke did not publish exact-frame GPU durations and promote the exercised capability path."
 }
 $InlineRecordingJoinedLog = $InlineRecordingLog -join "`n"
-if (($InlineRecordingJoinedLog -notmatch 'SceneRasterPreparationV1 mode=single-thread task=Frame.PrepareSceneRaster worker=caller') -or ($InlineRecordingJoinedLog -notmatch 'RenderGraphRecordingV1 backend=D3D12 mode=inline workerPasses=2 overlap=no submitted=9 result=pass') -or ($InlineRecordingJoinedLog -notmatch 'SceneViewportRenderGraphV1 backend=D3D12 passes=9 labels=light-payload-copy,primary-directional-shadow-map,clear,sky-atmosphere,raster,exposure-metering,tone-map,spatial-antialiasing,output-handoff execution=pass reference=direct comparator=exact-byte-pass') -or ($InlineRecordingJoinedLog -notmatch 'ProductionRenderGraphRetirementV1 backend=D3D12 frame=\d+ passes=9 cpuWaitBetween=no pending=\d+ result=pass')) {
+if (($InlineRecordingJoinedLog -notmatch 'SceneRasterPreparationV1 mode=single-thread task=Frame.PrepareSceneRaster worker=caller') -or ($InlineRecordingJoinedLog -notmatch 'RenderGraphRecordingV1 backend=D3D12 mode=inline workerPasses=2 overlap=no submitted=12 result=pass') -or ($InlineRecordingJoinedLog -notmatch 'SceneViewportRenderGraphV1 backend=D3D12 passes=12 labels=light-payload-copy,primary-directional-shadow-map,ambient-occlusion-geometry,ambient-occlusion,ambient-occlusion-denoise,clear,sky-atmosphere,raster,exposure-metering,tone-map,spatial-antialiasing,output-handoff execution=pass reference=direct comparator=exact-byte-pass') -or ($InlineRecordingJoinedLog -notmatch 'ProductionRenderGraphRetirementV1 backend=D3D12 frame=\d+ passes=12 cpuWaitBetween=no pending=\d+ result=pass')) {
     throw "D3D12 inline recording smoke did not preserve the deterministic recording and exact-byte viewport markers."
 }
 if ($JoinedLog -notmatch 'RHICompletionSmokeV1 backend=D3D12, tokenValidation=pass, query=nonblocking-(incomplete|complete), wait=pass, reuse=pass, result=pass') {
@@ -417,6 +432,11 @@ $CloseSmoke = Invoke-BoundedProcess -FilePath $Editor -Arguments @("--editor-clo
 # A close that does not ask ends the Editor with exit code 0, so the marker is required.
 if ($CloseSmoke.TimedOut -or $CloseSmoke.ExitCode -ne 0 -or
     ($CloseSmoke.Output -join "`n") -notmatch "EditorCloseSmokeV1 .*result=pass") { throw "The window close smoke failed." }
+. (Join-Path $PSScriptRoot "TestSupport/SceneAmbientOcclusion.ps1")
+Assert-SceneAmbientOcclusion $Editor "d3d12" (Join-Path $Root "output/captures/editor-viewport.bmp") $ChildTimeoutSeconds {
+    param($FilePath, $Arguments, $Label, $Timeout)
+    Invoke-BoundedProcess -FilePath $FilePath -Arguments $Arguments -Label $Label -TimeoutSeconds $Timeout
+}
 . (Join-Path $PSScriptRoot "TestSupport/SceneEnvironment.ps1")
 Assert-SceneEnvironment $Editor "d3d12" (Join-Path $Root "output/captures/editor-viewport.bmp") $ChildTimeoutSeconds {
     param($FilePath, $Arguments, $Label, $Timeout)
@@ -429,3 +449,7 @@ Write-Host "Scene origin captures passed: A/C identical, B centroid shift=$('{0:
 } finally {
     Restore-EditorState $Root
 }
+
+# These two set the Editor state aside themselves, so they start after it is back.
+& (Join-Path $PSScriptRoot "TestProjectLoadFailure.ps1") -Configuration $Configuration -ChildTimeoutSeconds $ChildTimeoutSeconds
+& (Join-Path $PSScriptRoot "TestRendererStartFailure.ps1") -Configuration $Configuration -Action $Action -Backend D3D12 -ChildTimeoutSeconds $ChildTimeoutSeconds

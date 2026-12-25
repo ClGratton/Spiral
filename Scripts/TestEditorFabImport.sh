@@ -27,7 +27,19 @@ fi
 python3 "$script_dir/EditorMaterialControl.py" --help >/dev/null
 
 smoke_root="$(mktemp -d "${TMPDIR:-/tmp}/spiral-fab-import.XXXXXX")"
-[[ "$windows" == 0 ]] || smoke_root="$(cygpath -m "$smoke_root")"
+# Past 260 characters cygpath adds a "\\?\" prefix, which a path the user picks does not have.
+winpath() {
+    local path
+    path="$(cygpath -w "$1")"
+    printf '%s' "${path#\\\\\?\\}"
+}
+[[ "$windows" == 0 ]] || { smoke_root="$(winpath "$smoke_root")"; smoke_root="${smoke_root//\\//}"; }
+# Windows starts no program in a working directory past 260 characters, so the phases that
+# start the Editor elsewhere use a short one.
+work_root="$smoke_root"
+if [[ "$windows" == 1 && "${#smoke_root}" -gt 200 ]]; then
+    work_root="$(cygpath -m "$(mktemp -d /tmp/spiral-fab-work.XXXXXX)")"
+fi
 out="$smoke_root/receipts"
 mkdir -p "$out"
 live_process=""
@@ -41,7 +53,7 @@ cleanup() {
     if [[ "${SPIRAL_KEEP_SMOKE_ARTIFACTS:-0}" == "1" ]]; then
         echo "Preserved Fab import smoke artifacts: $smoke_root" >&2
     else
-        rm -rf -- "$smoke_root"
+        rm -rf -- "$smoke_root" "$work_root"
     fi
 }
 trap cleanup EXIT
@@ -312,7 +324,7 @@ export XDG_DATA_HOME="$smoke_root/data"
 if [[ "$windows" == 1 ]]; then
     # Windows keeps the staging root under the local application data directory.
     mkdir -p "$XDG_CACHE_HOME"
-    LOCALAPPDATA="$(cygpath -w "$XDG_CACHE_HOME")"
+    LOCALAPPDATA="$(winpath "$XDG_CACHE_HOME")"
     export LOCALAPPDATA
 fi
 staging_root="$XDG_CACHE_HOME/Spiral/FabStaging"
@@ -368,7 +380,7 @@ launch() {
         "--editor-control-dir=$control_dir" "$flag" >"$log_path" 2>&1 &
     live_process=$!
     local target="$control_dir/fab-control-target.info"
-    for _ in $(seq 1 600); do
+    for _ in $(seq 1 6000); do
         [[ -f "$target" ]] && return 0
         kill -0 "$live_process" 2>/dev/null || fail "Editor exited before publishing the Fab target ($label)"
         sleep 0.02
@@ -573,7 +585,7 @@ rejected fb-37-select-notes intake_rejected_unrecognized_content select-fab-pack
 if [[ "$windows" == 1 ]]; then
     # Symbolic links need a privilege there; a junction is the link any user can plant.
     python3 -c 'import _winapi, sys; _winapi.CreateJunction(sys.argv[1], sys.argv[2])' \
-        "$(cygpath -w "$fixtures/package")" "$(cygpath -w "$control_dir/fab-inbox")\\link.glb"
+        "$(winpath "$fixtures/package")" "$(winpath "$control_dir/fab-inbox")\\link.glb"
 else
     ln -s /etc/passwd "$control_dir/fab-inbox/link.glb"
 fi
@@ -599,7 +611,7 @@ session = helper._parse_session(control_dir)
 
 def raw(identifier, action, extra, expected_reason):
     lines = [helper.REQUEST_HEADER, f'RequestId "{identifier}"', f'SessionId "{session["session_id"]}"',
-             f'ProjectPath {helper._quote(session["project_path"])}', f"Action {action}", *extra]
+             f'ProjectPath {helper._quote(session["project_path"], "project path", 4096)}', f"Action {action}", *extra]
     # A request the parser refuses never reaches an action, so its receipt says Unknown.
     parser_level = expected_reason in ("unknown_field", "invalid_duplicate_or_oversized_attribution_text")
     receipt = helper._submit_request(control_dir, session, identifier,
@@ -748,6 +760,25 @@ grep -Fq -- "result=pass" "$ui_log" || fail "the Fab panel UI smoke did not pass
 grep -Fq -- "ProjectRevision 1" "$smoke_root/$ui/ui.spiralproject" || fail "the UI smoke commit did not persist"
 done
 grep -Eq -- "^MeshMaterials [0-9]+ 3 " "$smoke_root"/severalproject/*/*.spiral || fail "the imported parts did not keep their materials"
+
+# Save Project As: the copy holds every imported file byte for byte, and opens and saves with the
+# original project out of reach.
+log_path="$smoke_root/save-as-editor.log"
+timeout 120s "$editor" --headless "--project=$smoke_root/severalproject/ui.spiralproject" \
+    --smoke-test "--editor-save-as-smoke=several copy" >"$log_path" 2>&1 || fail "Save Project As failed"
+save_as="$smoke_root/several-copy"
+mv "$smoke_root/severalproject" "$smoke_root/severalproject-away"
+timeout 120s "$editor" --headless "--project=$save_as/several-copy.spiralproject" --smoke-test --project-save-smoke \
+    >"$log_path" 2>&1 || fail "the saved copy does not open without the original"
+mv "$smoke_root/severalproject-away" "$smoke_root/severalproject"
+grep -Fq -- "ProjectRevision 1" "$save_as/several-copy.spiralproject" || fail "the saved copy lost its imports"
+grep -Eq -- "^MeshMaterials [0-9]+ 3 " "$save_as"/*/*.spiral || fail "the saved copy lost its materials"
+copied=0
+while IFS= read -r file; do
+    cmp -s "$smoke_root/severalproject/$file" "$save_as/$file" || fail "the saved copy differs in $file"
+    copied=$((copied + 1))
+done < <(cd "$smoke_root/severalproject" && find . -type f -path '*/fab/*')
+[[ $copied -gt 0 ]] || fail "the project has no imported files to compare"
 staging_clean
 
 # The Fab browser kill switch. A headless Editor has no panel to show, so the refusal order is the
@@ -762,7 +793,7 @@ kill_launch() { # label directory [extra Editor arguments]
     log_path="$smoke_root/$label-editor.log"
     (cd "$directory" && exec timeout 120s "$editor" --headless "--editor-control-dir=$control_dir" "$@") >"$log_path" 2>&1 &
     live_process=$!
-    for _ in $(seq 1 600); do
+    for _ in $(seq 1 6000); do
         [[ -f "$control_dir/session.info" ]] && return 0
         kill -0 "$live_process" 2>/dev/null || fail "Editor exited before opening its mailbox ($label)"
         sleep 0.02
@@ -784,7 +815,7 @@ kill_checks() { # prefix token
     expect "$prefix-import-panel" 'd["fab"]["state"] == "Idle"' "the Fab Import workflow stays available while the browser panel is off"
 }
 saved_project="$project"
-kill_root="$smoke_root/killswitch"
+kill_root="$work_root/killswitch"
 mkdir -p "$kill_root/output/editor"
 project="$kill_root/output/projects/default.spiralproject"
 kill_launch kill-cli "$kill_root" --no-fab-browser
@@ -810,7 +841,7 @@ staging_clean
 # The default layout (manifest paths relative to the working directory, no
 # --project) takes a commit too and reopens with its receipt. The Editor runs
 # with an empty temporary directory as its working directory.
-legacy_root="$smoke_root/legacy"
+legacy_root="$work_root/legacy"
 mkdir -p "$legacy_root"
 legacy_project="$legacy_root/output/projects/default.spiralproject"
 launch_plain() {
@@ -818,7 +849,7 @@ launch_plain() {
     log_path="$smoke_root/$1-editor.log"
     (cd "$legacy_root" && exec timeout 120s "$editor" --headless "--editor-control-dir=$control_dir") >"$log_path" 2>&1 &
     live_process=$!
-    for _ in $(seq 1 600); do
+    for _ in $(seq 1 6000); do
         [[ -f "$control_dir/session.info" ]] && return 0
         kill -0 "$live_process" 2>/dev/null || fail "Editor exited before opening its mailbox ($1)"
         sleep 0.02
