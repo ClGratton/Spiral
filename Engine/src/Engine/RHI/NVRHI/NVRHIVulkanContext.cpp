@@ -165,7 +165,7 @@ namespace Engine::RHI
             glfwInitVulkanLoader(m_GetInstanceProcAddr);
             if (!glfwVulkanSupported())
             {
-                Log::Warn("GLFW reports that the Vulkan loader or a Vulkan ICD is unavailable");
+                Log::Warn("No Vulkan driver is installed (GLFW found no usable Vulkan loader)");
                 return false;
             }
             VULKAN_HPP_DEFAULT_DISPATCHER.init(m_GetInstanceProcAddr);
@@ -174,7 +174,7 @@ namespace Engine::RHI
             const char** requiredExtensions = glfwGetRequiredInstanceExtensions(&requiredExtensionCount);
             if (!requiredExtensions || requiredExtensionCount == 0)
             {
-                Log::Error("GLFW did not provide Vulkan surface extensions");
+                Log::Error("No installed Vulkan driver can draw into a window (GLFW got no surface extensions)");
                 return false;
             }
             m_InstanceExtensions.assign(requiredExtensions, requiredExtensions + requiredExtensionCount);
@@ -486,7 +486,7 @@ namespace Engine::RHI
             u32 deviceCount = 0;
             if (VULKAN_HPP_DEFAULT_DISPATCHER.vkEnumeratePhysicalDevices(m_Instance, &deviceCount, nullptr) != VK_SUCCESS || deviceCount == 0)
             {
-                Log::Error("No Vulkan physical device is available");
+                Log::Error("No graphics card with a Vulkan driver was found");
                 return false;
             }
 
@@ -748,7 +748,7 @@ namespace Engine::RHI
 
             if (!selection.HasSelection())
             {
-                Log::Error("No Vulkan adapter satisfies capability profile '", profile.Name, "'",
+                Log::Error("No graphics card has what the engine needs from Vulkan (capability profile '", profile.Name, "')",
                     description.RequirePreferredAdapter ? " with the name " + description.PreferredAdapterName : std::string());
                 return false;
             }

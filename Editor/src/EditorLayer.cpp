@@ -3426,6 +3426,50 @@ void EditorLayer::CaptureSceneOriginRasterSmoke()
     }
 }
 
+// A strip above the panels: it covers nothing, takes no focus, and stays until it is closed.
+void EditorLayer::DrawStartFallbackNotice()
+{
+    const Engine::RendererStartFallback* fallback = Engine::Renderer::GetStartFallback();
+    if (!fallback || m_StartFallbackNoticeClosed)
+        return;
+
+    const ImGuiStyle& style = ImGui::GetStyle();
+    const float closeWidth = ImGui::CalcTextSize("Close").x + style.FramePadding.x * 2.0f;
+    ImGui::PushStyleColor(ImGuiCol_ChildBg, style.Colors[ImGuiCol_PopupBg]);
+    ImGui::BeginChild("Graphics API notice", ImVec2(0.0f, 0.0f), ImGuiChildFlags_Borders | ImGuiChildFlags_AutoResizeY);
+    const float closeX = ImGui::GetContentRegionMax().x - closeWidth;
+    ImGui::BeginGroup();
+    ImGui::PushTextWrapPos(closeX - style.ItemSpacing.x);
+    ImGui::Text("%s could not start, so the Editor runs on %s.", fallback->FailedName, fallback->RunningName);
+    ImGui::Text("Reason: %s", fallback->Reason.c_str());
+    ImGui::Text("Your settings are unchanged. The next start tries %s again; a newer graphics driver may help.", fallback->FailedName);
+    ImGui::PopTextWrapPos();
+    ImGui::EndGroup();
+    ImGui::SameLine(closeX);
+    if (ImGui::Button("Close"))
+        m_StartFallbackNoticeClosed = true;
+
+    if (!Engine::Application::Get().GetSpecification().CommandLineArgs.GetOptionValue("--renderer-fallback-smoke").empty())
+    {
+        if (m_FrameCounter == 3)
+            Engine::Log::Info("RendererStartFallbackNoticeV1 state=shown failed=", fallback->FailedName, " running=", fallback->RunningName,
+                " active=", Engine::Renderer::GetActiveBackendName(), " reason=", fallback->Reason);
+        // A capture shows the notice; any other run closes it as a person does, with the mouse.
+        if (!m_CaptureViewportRequested)
+        {
+            const ImVec2 low = ImGui::GetItemRectMin();
+            const ImVec2 high = ImGui::GetItemRectMax();
+            ImGui::GetIO().AddMousePosEvent((low.x + high.x) * 0.5f, (low.y + high.y) * 0.5f);
+            if (m_FrameCounter == 5 || m_FrameCounter == 6)
+                ImGui::GetIO().AddMouseButtonEvent(0, m_FrameCounter == 5);
+        }
+        if (m_StartFallbackNoticeClosed)
+            Engine::Log::Info("RendererStartFallbackNoticeV1 state=closed frame=", m_FrameCounter);
+    }
+    ImGui::EndChild();
+    ImGui::PopStyleColor();
+}
+
 void EditorLayer::DrawDockspace()
 {
     static bool dockspaceOpen = true;
@@ -3452,6 +3496,7 @@ void EditorLayer::DrawDockspace()
         ImGui::PopStyleVar(2);
 
     DrawMainMenuBar();
+    DrawStartFallbackNotice();
 
     const ImGuiID dockspaceId = ImGui::GetID("MainEditorDockspace");
     if (m_ResetDockLayout)
@@ -6141,13 +6186,16 @@ void EditorLayer::RunGltfImportSmoke()
 })";
     // A project of its own: this one is saved, copied and reopened.
     namespace fs = std::filesystem;
-    const fs::path fixture = fs::temp_directory_path()
+    const fs::path top = fs::temp_directory_path()
         / ("spiral-gltf-import-" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
+    fs::path fixture = top; // longer than the 260 characters Windows allows a path without help
+    while (fixture.native().size() < 270)
+        fixture /= std::string(60, 'd');
     const auto cleanUp = [&]
     {
         std::error_code ignored;
         m_HeldImports.clear();
-        fs::remove_all(fixture, ignored);
+        fs::remove_all(top, ignored);
     };
     const auto expect = [&](bool condition, const std::string& what)
     {
@@ -6181,7 +6229,7 @@ void EditorLayer::RunGltfImportSmoke()
     expect(CreateNewProject("Import Smoke", fixture), "could not create the fixture project");
     const fs::path root = m_ProjectRoot;
     // The name is unique because the last check puts a file named by it into the Editor's shared folder.
-    const fs::path model = root / "Models" / (fixture.filename().string() + ".gltf");
+    const fs::path model = root / "Models" / (top.filename().string() + ".gltf");
     const auto writeModel = [&](float width)
     {
         const std::array<float, 9> positions { 0.0f, 0.0f, 0.0f, width, 0.0f, 0.0f, 0.0f, 1.0f, 0.0f };

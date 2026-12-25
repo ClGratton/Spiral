@@ -70,6 +70,7 @@ private:
     };
 
     void DrawDockspace();
+    void DrawStartFallbackNotice();
     void DrawMainMenuBar();
     void BuildDefaultDockLayout(unsigned int dockspaceId, const ImVec2& dockspaceSize);
     void DrawSceneHierarchyPanel();
@@ -240,6 +241,7 @@ private:
     bool m_OpenUnsavedPrompt = false;
     std::string m_UnsavedPromptError;
     bool m_UnsavedPromptPreview = false;
+    bool m_StartFallbackNoticeClosed = false;
     std::string m_UnreadableProjectPath;
     std::string m_UnreadableReason;
     bool m_OpenUnreadablePrompt = false;

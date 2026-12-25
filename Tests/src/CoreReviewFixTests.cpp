@@ -27,6 +27,7 @@
 #include <cstdint>
 #include <filesystem>
 #include <fstream>
+#include <future>
 #include <iomanip>
 #include <iostream>
 #include <limits>
@@ -757,6 +758,31 @@ namespace SpiralTests
             exercise(share / deep.relative_path().parent_path() / "network" / deep.filename());
         else
             std::cout << "  network share not reachable from this account; UNC not exercised\n";
+
+        // Windows itself looks for the temp folder without end when the flag is on and the folder is past
+        // MAX_PATH. The search reads TMP again on every turn, so giving TMP back ends it.
+        const fs::path usual = fs::temp_directory_path();
+        const fs::path deepTemp = deep / "temp";
+        fs::create_directories(deepTemp, error);
+        _wputenv_s(L"TMP", deepTemp.c_str());
+        EnableLongPaths();
+        size_t shortFormSize = 0;
+        _wgetenv_s(&shortFormSize, nullptr, 0, L"TMP");
+        std::promise<fs::path> found;
+        std::future<fs::path> answer = found.get_future();
+        std::thread search([found = std::move(found)]() mutable
+        {
+            std::error_code ignored;
+            found.set_value(fs::temp_directory_path(ignored));
+        });
+        const bool answered = answer.wait_for(std::chrono::seconds(60)) == std::future_status::ready;
+        _wputenv_s(L"TMP", usual.c_str());
+        search.join();
+        check(answered, "Windows finds a temp folder when TMP is past MAX_PATH");
+        if (shortFormSize == 0)
+            std::cout << "  this volume has no short names; a long TMP is passed over\n";
+        else
+            check(answered && fs::equivalent(answer.get(), deepTemp, error), "a TMP past MAX_PATH is the temp folder");
 
         fs::remove_all(top, error);
         check(!error, "long trees are removed");

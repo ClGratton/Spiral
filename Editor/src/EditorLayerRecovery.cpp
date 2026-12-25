@@ -76,7 +76,7 @@ void EditorLayer::InitializeRecovery(const Engine::ApplicationCommandLineArgs& a
     const std::string_view folder = args.GetOptionValue("--editor-recovery-root");
     // Nobody can answer the question in a script's run, and its edits are not work to keep:
     // such a run takes part only when it names a folder of its own.
-    m_AttendedRun = !folder.empty() || !Engine::Application::Get().IsUnattended();
+    m_AttendedRun = !folder.empty() || !Engine::Application::IsUnattended();
     std::error_code error;
     const fs::path root = !folder.empty() ? fs::absolute(fs::path(std::string(folder)), error)
         : UserDataFolder().empty() ? fs::path() : UserDataFolder() / "Recovery";

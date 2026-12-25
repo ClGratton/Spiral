@@ -109,8 +109,11 @@ void EditorLayer::RunRecoverySmoke()
         UpdateRecovery();
     };
 
-    const fs::path fixture = fs::weakly_canonical(fs::temp_directory_path())
+    const fs::path top = fs::weakly_canonical(fs::temp_directory_path())
         / ("spiral-recovery-" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
+    fs::path fixture = top; // longer than the 260 characters Windows allows a path without help
+    while (fixture.native().size() < 270)
+        fixture /= std::string(60, 'd');
     const fs::path copies = fixture / "Recovery";
     // Opened once, so that every comparison below is between opened projects.
     expect(CreateNewProject("Recovery Smoke", fixture) && LoadProject(), "could not create the fixture project");
@@ -444,7 +447,7 @@ void EditorLayer::RunRecoverySmoke()
     m_Recovery.SetRoot({});
     m_AttendedRun = attended;
     std::error_code ignored;
-    fs::remove_all(fixture, ignored);
+    fs::remove_all(top, ignored);
     Engine::Log::Info("RecoverySmokeV1 offered=yes recover=all-unsaved-and-marked decline=gone later=kept off=none"
         " saveAs=complete-undo-kept replace=asked-old-kept unreadable=untouched-renamed result=pass");
 }

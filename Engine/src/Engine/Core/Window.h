@@ -57,8 +57,6 @@ namespace Engine
         // Withdraws a close request that a layer refused.
         virtual void CancelClose() = 0;
         virtual bool ShouldClose() const = 0;
-        // A window kept off screen and unfocused, for a run nobody is watching.
-        virtual bool IsBackground() const { return false; }
         virtual void RequestClose() = 0;
         virtual void SetSize(u32 width, u32 height) = 0;
         virtual void SwapBuffers() = 0;

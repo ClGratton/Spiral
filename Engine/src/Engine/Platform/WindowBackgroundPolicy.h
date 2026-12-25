@@ -13,4 +13,8 @@ namespace Engine
             return std::string_view(override_) != "0";
         return requested || agentShell;
     }
+
+    // The same decision for this process: supervised script children and agent shells
+    // are recognised by their environment.
+    bool ResolveBackgroundWindow(bool requested);
 }

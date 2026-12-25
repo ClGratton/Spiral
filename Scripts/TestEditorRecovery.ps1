@@ -119,7 +119,11 @@ try {
         $Killed = Invoke-KilledEdit "$($Case.Name)-killed" $Case.Entities
         Assert-That ((Get-ProjectHashes) -eq $Before) "$($Case.Name): the project's files changed without a save"
 
-        $Lines = Invoke-Editor "$($Case.Name)-accept" @("--editor-recovery-test=accept")
+        # The small case comes back on the other graphics API, because the first one cannot start.
+        $Fallback = if ($Case.Name -eq "small") { @("--renderer-fallback-smoke=D3D12", "--renderer-fail-at=device@D3D12") } else { @() }
+        $Lines = Invoke-Editor "$($Case.Name)-accept" (@("--editor-recovery-test=accept") + $Fallback)
+        Assert-That (!$Fallback -or [bool]($Lines -match "RendererStartFallbackNoticeV1 state=shown failed=Direct3D 12 running=Vulkan")) `
+            "$($Case.Name): the Editor did not start on the other graphics API"
         $Answer = Get-Answer $Lines
         $Counter = $Answer[2].Value
         Assert-That ($Answer[1].Value -eq "accepted" -and [bool]($Lines -match "RecoveryTestV1 beforeSave=unsaved closed=yes")) `

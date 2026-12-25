@@ -27,8 +27,7 @@ int main(int argc, char** argv)
     try
     {
         Engine::JobSystem::Get().Initialize();
-        application = Engine::CreateApplication({ argc, argv });
-        Engine::CrashHandler::SetApplicationName(application->GetSpecification().Name);
+        application = Engine::StartApplication({ argc, argv }, &Engine::CreateApplication);
         application->Run();
     }
     catch (const std::exception& exception)
@@ -37,7 +36,7 @@ int main(int argc, char** argv)
         // The engine states a start that failed, or a check that failed in an automated run,
         // as a plain runtime_error. Anything else is a defect and gets a crash report.
         const bool stated = typeid(exception) == typeid(std::runtime_error)
-            && (!application || application->IsUnattended());
+            && (!application || Engine::Application::IsUnattended());
         if (!stated)
         {
             Engine::Log::Error("Unhandled exception: ", failure);
@@ -55,11 +54,15 @@ int main(int argc, char** argv)
         exitCode = 1;
     }
 
+    const bool started = application != nullptr;
     Engine::DestroyApplicationThenShutdownJobs(application);
     Engine::CrashHandler::Shutdown();
     Engine::Log::Shutdown();
     // After the teardown, so that the reason is the last line anyone sees.
     if (exitCode != 0)
+    {
+        Engine::ShowFailureToPerson(failure, started);
         Engine::Log::Error("Stopped: ", failure);
+    }
     return exitCode;
 }

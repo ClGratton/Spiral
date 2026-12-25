@@ -10,6 +10,7 @@
     #endif
 #endif
 
+#include "Engine/Core/Application.h"
 #include "Engine/Platform/WindowBackgroundPolicy.h"
 #include "Engine/Core/Log.h"
 #include "Engine/Core/LongPaths.h"
@@ -2956,7 +2957,8 @@ namespace
         std::string error;
         const bool wrote = Engine::FramePacingBenchmarkCapture::WriteAttachmentReadiness(readiness, path / "ready.json", error);
         const std::string ready = wrote ? [&] { std::ifstream input(path / "ready.json"); return std::string(std::istreambuf_iterator<char>(input), {}); }() : std::string();
-        const std::filesystem::path noParentPath = "frame-pacing-attachment-ready.json";
+        // In the working folder, which two runs may share.
+        const std::filesystem::path noParentPath = Spiral::Tests::PrivateTempFolder::Name() + "-ready.json";
         const bool wroteWithoutParent = Engine::FramePacingBenchmarkCapture::WriteAttachmentReadiness(readiness, noParentPath, error);
         const bool valid = Engine::FramePacingBenchmarkCapture::IsValidAttachmentRelease(readiness, "schema=1\nrunId=run-attachment-7\npid=77\n", error);
         const bool staleRejected = !Engine::FramePacingBenchmarkCapture::IsValidAttachmentRelease(readiness, "schema=1\nrunId=old-run\npid=77\n", error);
@@ -14088,9 +14090,69 @@ static bool TestSceneShaderDoesNotQueryRootDescriptorSize()
     return !source.empty() && source.find("SceneLightPayload.GetDimensions") == std::string::npos;
 }
 
+// A person's launch may change its graphics API and opens a message window, so nothing
+// a script starts may count as one.
+static bool TestUnattendedLaunchDecision()
+{
+    const auto unattended = [](const char* argument, bool headless, bool background)
+    {
+        char program[] = "Editor";
+        std::string text = argument;
+        char* values[] = { program, text.data() };
+        Engine::ApplicationSpecification specification;
+        specification.CommandLineArgs = { 2, values };
+        specification.Window.Headless = headless;
+        return Engine::IsUnattendedLaunch(specification, background);
+    };
+    using Engine::ResolveBackgroundWindow;
+    return !unattended("--project=Game", false, ResolveBackgroundWindow(false, nullptr, false))
+        && !unattended("--renderer-vulkan", false, ResolveBackgroundWindow(false, "0", true))
+        && unattended("--project=Game", true, false)
+        && unattended("--project=Game", false, ResolveBackgroundWindow(false, nullptr, true))
+        && unattended("--project=Game", false, ResolveBackgroundWindow(false, "1", false))
+        // Also when somebody asked to see the window of an automated run.
+        && unattended("--smoke-test", false, ResolveBackgroundWindow(true, "0", false))
+        && unattended("--capture-viewport", false, false)
+        && unattended("--frame-pacing-benchmark", false, false)
+        && unattended("--renderer-fallback-smoke=D3D12", false, false);
+}
+
 static bool TestProcessHasItsOwnTempFolder()
 {
-    return (std::filesystem::temp_directory_path() / "file").parent_path().filename() == Spiral::Tests::PrivateTempFolder::Name();
+    // Canonical, because Windows gets a folder past MAX_PATH by its short name.
+    return (std::filesystem::canonical(std::filesystem::temp_directory_path()) / "file").parent_path().filename()
+        == Spiral::Tests::PrivateTempFolder::Name();
+}
+
+// The API of a start, for builds this machine cannot make. Rows: build, argument, expected.
+static bool TestNativeApiChoice()
+{
+    constexpr auto D3D12 = Engine::RHI::Backend::NVRHID3D12;
+    constexpr auto Vulkan = Engine::RHI::Backend::NVRHIVulkan;
+    const struct { bool HasD3D12; bool HasVulkan; const char* Argument; Engine::RHI::Backend Expected; } rows[] = {
+        { true, true, "--project=Game", D3D12 },
+        { true, true, "--renderer-vulkan", Vulkan },
+        { true, true, "--vulkan-render-smoke", Vulkan },
+        { true, true, "--renderer-d3d12", D3D12 },
+        { true, true, "--renderer-fallback-smoke=Vulkan", Vulkan },
+        { true, true, "--renderer-fallback-smoke=D3D12", D3D12 },
+        { true, false, "--project=Game", D3D12 },
+        { true, false, "--renderer-fallback-smoke=Vulkan", D3D12 },
+        { true, false, "--renderer-vulkan", Vulkan },
+        { false, true, "--project=Game", Vulkan },
+        { false, true, "--smoke-test", Vulkan },
+        { false, true, "--renderer-fallback-smoke=D3D12", Vulkan },
+        { false, true, "--renderer-d3d12", D3D12 },
+    };
+    for (const auto& row : rows)
+    {
+        char program[] = "Editor";
+        std::string text = row.Argument;
+        char* values[] = { program, text.data() };
+        if (Engine::Renderer::ChooseNativeApi({ 2, values }, row.HasD3D12, row.HasVulkan) != row.Expected)
+            return false;
+    }
+    return true;
 }
 
 static bool TestBackgroundWindowDecision()
@@ -14209,6 +14271,8 @@ int main(int argc, char** argv)
         FAST_TEST("New project exposure shows the default scene unclipped", TestNewProjectExposureShowsDefaultSceneUnclipped),
         FAST_TEST("Scene shader never queries a root descriptor size", TestSceneShaderDoesNotQueryRootDescriptorSize),
         FAST_TEST("Background window decision honours the on-screen override", TestBackgroundWindowDecision),
+        FAST_TEST("Only a launch by a person counts as attended", TestUnattendedLaunchDecision),
+        FAST_TEST("A start without a named backend uses an API the build has", TestNativeApiChoice),
         FAST_TEST("Every test process has a temp folder of its own", TestProcessHasItsOwnTempFolder),
         FAST_TEST("Core SHA-256 matches independent vectors and streaming boundaries", TestCoreSha256VectorsAndStreaming),
         FAST_TEST("External HTTPS navigation accepts only the declared host", TestExternalHttpsUrlPolicy),

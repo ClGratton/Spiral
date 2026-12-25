@@ -48,15 +48,12 @@ namespace Engine
 
         Window& GetWindow() { return *m_Window; }
         const ApplicationSpecification& GetSpecification() const { return m_Specification; }
-        // Nobody is there to answer a question. The specification knows an automated run by its
-        // arguments, also when GE_BACKGROUND_WINDOW=0 shows its window.
-        bool IsUnattended() const
-        {
-            return m_Specification.Window.Headless || m_Specification.Window.Background || m_Window->IsBackground();
-        }
         u64 GetFrameIndex() const { return m_FrameIndex; }
 
         static Application& Get();
+        // Nobody is there to answer a question or to read a message. Set before the window and
+        // the renderer start, and kept when they fail and no Application exists.
+        static bool IsUnattended();
 
     private:
         void Run();
@@ -97,6 +94,19 @@ namespace Engine
     };
 
     Application* CreateApplication(ApplicationCommandLineArgs args);
+
+    // A run without a window, one for a smoke, capture or benchmark, and one whose window
+    // stays in the background (scripts, agent shells) have nobody in front of them. An automated
+    // run is known by its arguments, also when GE_BACKGROUND_WINDOW=0 shows its window.
+    bool IsUnattendedLaunch(const ApplicationSpecification& specification, bool backgroundWindow);
+
+    // Creates the application. When its graphics API cannot start and the renderer allows it,
+    // everything of the first try is gone before the second one starts with the other API.
+    Application* StartApplication(ApplicationCommandLineArgs args, Application* (*create)(ApplicationCommandLineArgs));
+
+    // Puts the reason of a failed run in front of the person: a native message window on
+    // Windows. Elsewhere it is the last line on standard error, which main() writes anyway.
+    void ShowFailureToPerson(std::string_view reason, bool started);
 
     // Process teardown order owned by main(). Layers raise their job
     // cancellation in OnDetach (Fab import, project validation), so the

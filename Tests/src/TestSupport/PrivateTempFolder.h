@@ -1,5 +1,7 @@
 #pragma once
 
+#include "Engine/Core/LongPaths.h"
+
 #include <cstdlib>
 #include <filesystem>
 #include <string>
@@ -31,6 +33,7 @@ namespace Spiral::Tests
             if (!used)
                 throw std::filesystem::filesystem_error("could not select the temp folder", m_Path,
                     std::make_error_code(std::errc::invalid_argument));
+            Engine::EnableLongPaths(); // the name just added may have taken the folder past MAX_PATH
         }
 
         ~PrivateTempFolder()
